@@ -1,0 +1,27 @@
+version: 1
+targets:
+  server:
+    kind: web-service
+    # Dockerfile builds parcel-server from Cargo.lock (backend stage: COPY Cargo.toml
+    # Cargo.lock; cargo build --locked -p parcel-server) and the SPA from
+    # frontend/bun.lock (frontend stage: COPY frontend/package.json frontend/bun.lock;
+    # bun install --frozen-lockfile). release.yml pushes the image on date tags;
+    # deploy/env.production sets SERVICE_NAME=parcel. The service runs one container.
+    cloud_run: { service: parcel, container: parcel }
+    ships: [Cargo.lock, frontend/bun.lock]
+  cli:
+    kind: cli
+    # release-cli.yml builds `cargo build --locked --release -p parcel-cli` from the
+    # shared Cargo.lock on semver tags (v[0-9]+.[0-9]+.[0-9]+, not v2[0-9][0-9][0-9].*)
+    # and its homebrew job pushes Formula/parcel.rb to charliek/homebrew-tap.
+    released: { tag_pattern: '^v\d{1,3}\.\d+\.\d+$', homebrew: parcel }
+    ships: [Cargo.lock]
+lockfiles:
+  # pyproject.toml: `parcel-tools`, [tool.uv] package = false; groups are `test`
+  # (pytest, httpx; ci.yml runs `uv run --locked --group test pytest tests/functional`)
+  # and `docs` (zensical; no docs site exists in the tree). No Dockerfile or release
+  # workflow uses uv.
+  uv.lock: { role: test, note: "functional test suite; its docs group has no site yet" }
+services_ignored:
+  # deploy/env.staging sets SERVICE_NAME=parcel-staging (owner: staging is ignored).
+  - parcel-staging
