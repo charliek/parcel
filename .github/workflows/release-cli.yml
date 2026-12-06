@@ -188,6 +188,33 @@ jobs:
         if: ${{ matrix.deb }}
         run: cargo deb -p parcel-cli --no-build --target ${{ matrix.target }}
 
+      - name: Install nfpm
+        if: ${{ matrix.deb }}
+        run: |
+          set -euo pipefail
+          ver="2.46.3"
+          case "${{ matrix.arch }}" in
+            amd64) nfpm_arch="x86_64" ;;
+            arm64) nfpm_arch="arm64" ;;
+          esac
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${ver}/nfpm_${ver}_Linux_${nfpm_arch}.tar.gz" \
+            -o /tmp/nfpm.tgz
+          sudo tar -C /usr/local/bin -xzf /tmp/nfpm.tgz nfpm
+          nfpm --version
+
+      - name: Build Arch .pkg.tar.zst
+        if: ${{ matrix.deb }}
+        env:
+          PARCEL_ARCH: ${{ matrix.arch }}
+          PARCEL_VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          export PARCEL_VERSION="${PARCEL_VERSION#v}"
+          mkdir -p dist out
+          install -m 0755 "target/${{ matrix.target }}/release/parcel" dist/parcel
+          nfpm pkg --packager archlinux --config packaging/nfpm-arch.yaml --target out/
+          ls -la out/
+
       - name: Upload assets to the Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -197,6 +224,9 @@ jobs:
           assets=( "parcel_${{ matrix.os }}_${{ matrix.arch }}.tar.gz" )
           for d in "target/${{ matrix.target }}/debian/"parcel_*.deb; do
             assets+=( "$d" )
+          done
+          for p in out/parcel-*.pkg.tar.zst; do
+            assets+=( "$p" )
           done
           gh release upload "${GITHUB_REF_NAME}" "${assets[@]}" --clobber
 
