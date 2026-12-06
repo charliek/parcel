@@ -1,0 +1,18 @@
+# nfpm config for the parcel Arch Linux package (.pkg.tar.zst).
+# Built by .github/workflows/release-cli.yml on ubuntu-24.04 (amd64 -> x86_64)
+# and ubuntu-24.04-arm (arm64 -> aarch64).
+name: parcel
+arch: ${PARCEL_ARCH}
+version: ${PARCEL_VERSION}
+platform: linux
+maintainer: Charlie Knudsen <charlie.knudsen@gmail.com>
+vendor: charliek
+homepage: https://github.com/charliek/parcel
+license: MIT
+description: "Command-line client for Parcel: publish and read HTML artifacts"
+depends:
+  - glibc
+  - gcc-libs
+contents:
+  - src: ./dist/parcel
+    dst: /usr/bin/parcel
