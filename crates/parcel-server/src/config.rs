@@ -573,7 +573,7 @@ impl Config {
     /// signing key with a per-purpose label, so there is one secret to
     /// manage and a value signed for one purpose never verifies as another.
     pub fn cookie_key(&self, purpose: &str) -> Vec<u8> {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&self.content_signing_key)
             .expect("HMAC accepts keys of any length");
         mac.update(b"parcel-cookie-v1:");
