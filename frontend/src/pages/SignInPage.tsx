@@ -61,7 +61,7 @@ export function SignInPage() {
       footer={
         <Link
           to={returnTo}
-          className="rounded text-muted-foreground text-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="rounded text-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           {returnTo === '/' ? 'Back to Parcel' : 'Go back'}
         </Link>

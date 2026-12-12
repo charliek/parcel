@@ -8,7 +8,7 @@ export function Brand({ className, compact }: { className?: string; compact?: bo
       <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm">
         <Package className="h-4 w-4" strokeWidth={2.25} aria-hidden="true" />
       </span>
-      {!compact && <span className="font-semibold text-[15px] tracking-tight">Parcel</span>}
+      {!compact && <span className="text-[15px] font-semibold tracking-tight">Parcel</span>}
     </span>
   );
 }

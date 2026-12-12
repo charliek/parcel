@@ -30,17 +30,17 @@ export function SignInScreen({
       <div className="flex w-full max-w-sm flex-col items-center gap-6 text-center">
         <Brand className="scale-110" />
         <div className="space-y-2">
-          <h1 className="font-semibold text-xl tracking-tight">{title}</h1>
-          {description && <p className="text-muted-foreground text-sm">{description}</p>}
+          <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+          {description && <p className="text-sm text-muted-foreground">{description}</p>}
         </div>
         {notice}
         {devAuth ? (
-          <p className="rounded-lg border bg-muted/50 px-4 py-3 text-muted-foreground text-sm">
+          <p className="rounded-lg border bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
             The server runs in dev auth mode, so there is nothing to sign in to — but it did not
             accept this request. Check the backend logs.
           </p>
         ) : providers.length === 0 ? (
-          <p className="rounded-lg border bg-muted/50 px-4 py-3 text-muted-foreground text-sm">
+          <p className="rounded-lg border bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
             No sign-in providers are configured on this server.
           </p>
         ) : (

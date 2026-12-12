@@ -80,11 +80,11 @@ export function FileDropZone({ onItems, compact, disabled, className }: FileDrop
         <Upload className="h-5 w-5" aria-hidden="true" />
       </div>
       <div className="space-y-1">
-        <p className="font-medium text-sm">
+        <p className="text-sm font-medium">
           {dragging ? 'Drop to add' : 'Drag and drop files or a folder'}
         </p>
         {!compact && (
-          <p className="mx-auto max-w-md text-muted-foreground text-xs">
+          <p className="mx-auto max-w-md text-xs text-muted-foreground">
             An HTML or Markdown entry page plus any CSS, JavaScript, images, fonts or data it uses.
             Up to {formatBytes(info.limits.max_upload_bytes)} and {info.limits.max_files_per_upload}{' '}
             files per upload.

@@ -195,10 +195,10 @@ installs them with `try_init_logging_with` and refuses to start if it can't.
 
 - **sqlx** (stridelabs-postgres's `LOG_CAPS`, all off): a raw `sqlx::Error`
   quotes the value the server rejected; also server notices and URL values.
-- **`rmcp` at ERROR.** Below it rmcp logs each MCP request and result whole
-  (tool arguments, page HTML, file contents, comment text, page data, and
-  the serde error that quotes a malformed argument) and, at TRACE, every
-  transport message. Its ERROR lines are transport and task failures (a
+- **`rmcp` at ERROR.** Below it rmcp logs, at TRACE (DEBUG before 3.13),
+  each MCP request and result whole (tool arguments, page HTML, file
+  contents, comment text, page data, and the serde error that quotes a
+  malformed argument) and every transport message. Its ERROR lines are transport and task failures (a
   task's panic message included; none on parcel's path carries input).
 - **`rmcp::transport::worker` and `rmcp::transport::streamable_http_server::tower`
   off:** their ERROR lines can quote a client message, on session paths the

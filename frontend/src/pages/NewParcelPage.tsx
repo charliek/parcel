@@ -40,14 +40,14 @@ function Section({
   return (
     <section className="space-y-4" aria-labelledby={`step-${step}`}>
       <div className="flex items-baseline gap-3">
-        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted font-medium text-muted-foreground text-xs">
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground">
           {step}
         </span>
         <div>
-          <h2 id={`step-${step}`} className="font-medium text-base">
+          <h2 id={`step-${step}`} className="text-base font-medium">
             {title}
           </h2>
-          {description && <p className="text-muted-foreground text-sm">{description}</p>}
+          {description && <p className="text-sm text-muted-foreground">{description}</p>}
         </div>
       </div>
       <div className="sm:pl-9">{children}</div>
@@ -115,14 +115,14 @@ export function NewParcelPage() {
     <AppShell>
       <Link
         to="/"
-        className="mb-6 inline-flex items-center gap-1.5 rounded text-muted-foreground text-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="mb-6 inline-flex items-center gap-1.5 rounded text-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         My parcels
       </Link>
       <div className="mb-8 space-y-1">
-        <h1 className="font-semibold text-2xl tracking-tight">New parcel</h1>
-        <p className="text-muted-foreground text-sm">
+        <h1 className="text-2xl font-semibold tracking-tight">New parcel</h1>
+        <p className="text-sm text-muted-foreground">
           Upload a page and anything it references. Relative links keep working because folder
           structure is preserved.
         </p>
@@ -186,7 +186,7 @@ export function NewParcelPage() {
               />
             </div>
             <div className="space-y-2">
-              <span className="font-medium text-sm" aria-hidden="true">
+              <span className="text-sm font-medium" aria-hidden="true">
                 Who can open it
               </span>
               <VisibilityPicker
@@ -196,7 +196,7 @@ export function NewParcelPage() {
                 allowPublic={allowPublic}
                 disabled={submitting}
               />
-              <p className="text-muted-foreground text-xs">
+              <p className="text-xs text-muted-foreground">
                 You can share it with people by email once it’s published.
               </p>
             </div>
@@ -232,7 +232,7 @@ export function NewParcelPage() {
 
         <div className="flex flex-col-reverse items-stretch gap-3 border-t pt-6 sm:flex-row sm:items-center sm:justify-end">
           {submitting && (
-            <span className="text-muted-foreground text-sm sm:mr-auto" aria-live="polite">
+            <span className="text-sm text-muted-foreground sm:mr-auto" aria-live="polite">
               {progress !== null && progress < 1
                 ? `Uploading… ${Math.round(progress * 100)}%`
                 : 'Processing…'}

@@ -131,26 +131,27 @@ fn mcp_content_stays_out_of_the_log() {
     let uncapped = run_child("uncapped");
 
     // The control: without the caps the content does reach the log, through
-    // rmcp's DEBUG lines: the request with its arguments, the result with
-    // the page, and the malformed-argument result quoting serde's error
-    // over the caller's value.
+    // rmcp's TRACE payload lines (DEBUG before rmcp 3.13): the request with
+    // its arguments, the result with the page, and the malformed-argument
+    // result quoting serde's error over the caller's value.
     for (kind, message) in [
-        ("ARG", "received request"),
-        ("RESULT", "response message"),
-        ("BAD", "response message"),
+        ("ARG", "received request payload"),
+        ("RESULT", "response message payload"),
+        ("BAD", "response message payload"),
     ] {
         let canary = uncapped.canary(kind);
         assert!(
-            uncapped.rmcp_lines().any(|l| l["level"] == "DEBUG"
+            uncapped.rmcp_lines().any(|l| l["level"] == "TRACE"
                 && l["fields"]["message"] == message
                 && l.to_string().contains(&canary)),
             "no rmcp {message:?} line with {canary}\n{}",
             uncapped.excerpt()
         );
     }
-    // And `RUST_LOG=trace` took: rmcp's TRACE transport lines are there.
+    // And DEBUG took too: rmcp's per-request DEBUG lines (method and id,
+    // no content) are there.
     assert!(
-        uncapped.rmcp_lines().any(|l| l["level"] == "TRACE"),
+        uncapped.rmcp_lines().any(|l| l["level"] == "DEBUG"),
         "{}",
         uncapped.excerpt()
     );

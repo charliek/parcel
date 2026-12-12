@@ -108,7 +108,7 @@ export function CommentsPanel({
       aria-label="Comments"
     >
       <div className="flex h-11 shrink-0 items-center gap-2 border-b px-4">
-        <h2 className="font-medium text-sm">Comments</h2>
+        <h2 className="text-sm font-medium">Comments</h2>
         <fieldset className="ml-auto inline-flex h-7 items-center rounded-md bg-muted p-0.5 text-xs">
           <legend className="sr-only">Show comments</legend>
           {(['open', 'resolved'] as const).map((value) => (
@@ -118,7 +118,7 @@ export function CommentsPanel({
               aria-pressed={filter === value}
               onClick={() => onFilterChange(value)}
               className={cn(
-                'h-6 rounded px-2 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                'h-6 rounded px-2 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                 filter === value
                   ? 'bg-background text-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground',
@@ -162,7 +162,7 @@ export function CommentsPanel({
             <Skeleton className="h-24" />
           </div>
         ) : shown.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-muted-foreground text-sm">
+          <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm text-muted-foreground">
             <MessageSquare className="h-6 w-6" aria-hidden="true" />
             {filter === 'open' ? (
               <p>
@@ -217,7 +217,7 @@ export function CommentsPanel({
             textareaRef={composerRef}
             context={
               draftAnchor ? (
-                <p className="flex items-start gap-1.5 text-muted-foreground text-xs">
+                <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
                   <Crosshair className="mt-0.5 h-3 w-3 shrink-0 text-primary" aria-hidden="true" />
                   <span className="min-w-0 break-words">
                     Commenting on {anchorLabel(draftAnchor, framePath)}
@@ -231,7 +231,7 @@ export function CommentsPanel({
           />
         ) : (
           <p
-            className="flex items-start gap-2 text-muted-foreground text-xs"
+            className="flex items-start gap-2 text-xs text-muted-foreground"
             data-testid="view-only-note"
           >
             <Eye className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />

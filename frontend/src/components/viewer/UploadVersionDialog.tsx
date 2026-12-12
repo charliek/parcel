@@ -158,8 +158,8 @@ function UploadVersionForm({ parcel, currentFiles, onOpenChange }: UploadVersion
               onChange={() => setMode(option.value)}
               className="sr-only"
             />
-            <span className="font-medium text-sm">{option.label}</span>
-            <span className="text-muted-foreground text-xs">{option.hint}</span>
+            <span className="text-sm font-medium">{option.label}</span>
+            <span className="text-xs text-muted-foreground">{option.hint}</span>
           </label>
         ))}
       </fieldset>
@@ -171,7 +171,7 @@ function UploadVersionForm({ parcel, currentFiles, onOpenChange }: UploadVersion
 
       {mode === 'merge' && currentFiles.length > 0 && (
         <details className="group rounded-lg border">
-          <summary className="cursor-pointer select-none px-3 py-2 text-sm hover:bg-muted/50">
+          <summary className="cursor-pointer px-3 py-2 text-sm select-none hover:bg-muted/50">
             Remove files from version {parcel.current_version}
             {removed.size > 0 && (
               <span className="ml-1 text-muted-foreground">({removed.size} selected)</span>
@@ -196,7 +196,7 @@ function UploadVersionForm({ parcel, currentFiles, onOpenChange }: UploadVersion
                   >
                     {file.path}
                   </span>
-                  <span className="text-muted-foreground text-xs">
+                  <span className="text-xs text-muted-foreground">
                     {formatBytes(file.size_bytes)}
                   </span>
                 </label>
@@ -229,7 +229,7 @@ function UploadVersionForm({ parcel, currentFiles, onOpenChange }: UploadVersion
             ))}
           </NativeSelect>
           {removingEntry && (
-            <p className="text-destructive text-xs">
+            <p className="text-xs text-destructive">
               You're removing the entry page; choose another page to open on.
             </p>
           )}
@@ -249,7 +249,7 @@ function UploadVersionForm({ parcel, currentFiles, onOpenChange }: UploadVersion
 
       <DialogFooter className="items-center">
         {submitting && (
-          <span className="text-muted-foreground text-sm sm:mr-auto" aria-live="polite">
+          <span className="text-sm text-muted-foreground sm:mr-auto" aria-live="polite">
             {progress !== null && progress < 1
               ? `Uploading… ${Math.round(progress * 100)}%`
               : 'Processing…'}

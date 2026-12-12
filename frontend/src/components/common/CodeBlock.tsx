@@ -31,7 +31,7 @@ export function CodeBlock({ code, prompt = true, className, label }: CodeBlockPr
           {lines.map(({ key, line }) => (
             <span key={key} className="block whitespace-pre">
               {prompt && line && !line.startsWith(' ') && (
-                <span className="select-none text-muted-foreground">$ </span>
+                <span className="text-muted-foreground select-none">$ </span>
               )}
               {line}
             </span>

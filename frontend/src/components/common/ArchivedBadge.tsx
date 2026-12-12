@@ -6,7 +6,7 @@ export function ArchivedBadge({ className, ...props }: ComponentProps<'span'>) {
   return (
     <span
       className={cn(
-        'rounded bg-muted px-1.5 py-0.5 font-mono font-semibold text-[10px] text-muted-foreground uppercase tracking-wide',
+        'rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide text-muted-foreground uppercase',
         className,
       )}
       {...props}

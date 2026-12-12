@@ -106,7 +106,7 @@ export function TagInput({
               option.kind === 'existing' ? (
                 <>
                   <TagChip tag={option.tag} />
-                  <span className="shrink-0 text-muted-foreground text-xs">
+                  <span className="shrink-0 text-xs text-muted-foreground">
                     {pluralize(option.count, 'parcel')}
                   </span>
                 </>
@@ -115,7 +115,7 @@ export function TagInput({
                   <span className="min-w-0 truncate">
                     Create <TagChip tag={option.tag} />
                   </span>
-                  <span className="shrink-0 text-muted-foreground text-xs">new</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">new</span>
                 </>
               )
             }
@@ -123,7 +123,7 @@ export function TagInput({
         )}
       </div>
       {hint && (
-        <p className="text-muted-foreground text-xs" aria-live="polite">
+        <p className="text-xs text-muted-foreground" aria-live="polite">
           {hint}
         </p>
       )}

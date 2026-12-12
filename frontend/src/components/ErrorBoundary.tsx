@@ -32,11 +32,11 @@ export class ErrorBoundary extends Component<Props, State> {
       return (
         <div className="flex min-h-dvh items-center justify-center bg-background px-4">
           <div className="max-w-md space-y-4 text-center">
-            <h1 className="font-semibold text-2xl">Something broke</h1>
-            <p className="text-muted-foreground text-sm">
+            <h1 className="text-2xl font-semibold">Something broke</h1>
+            <p className="text-sm text-muted-foreground">
               An unexpected error occurred while rendering this page.
             </p>
-            <pre className="overflow-x-auto rounded-md border bg-muted/50 p-3 text-left text-muted-foreground text-xs">
+            <pre className="overflow-x-auto rounded-md border bg-muted/50 p-3 text-left text-xs text-muted-foreground">
               {this.state.error.message}
             </pre>
             <Button onClick={this.handleReset}>Reload Parcel</Button>

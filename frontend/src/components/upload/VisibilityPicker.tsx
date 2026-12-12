@@ -66,11 +66,11 @@ export function VisibilityPicker({
             <span className="space-y-0.5">
               <span
                 id={`${id}-${option}-label`}
-                className={cn('block font-medium text-sm', off && 'text-muted-foreground')}
+                className={cn('block text-sm font-medium', off && 'text-muted-foreground')}
               >
                 {label}
               </span>
-              <span id={`${id}-${option}-hint`} className="block text-muted-foreground text-xs">
+              <span id={`${id}-${option}-hint`} className="block text-xs text-muted-foreground">
                 {disabledReason ?? hint}
               </span>
             </span>

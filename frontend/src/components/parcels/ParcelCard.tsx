@@ -25,7 +25,7 @@ function OpenComments({ count }: { count: number }) {
   const label = pluralize(count, 'open comment');
   return (
     <span
-      className="inline-flex shrink-0 items-center gap-1 rounded bg-primary/12 px-1.5 py-0.5 font-medium text-[11px] text-primary"
+      className="inline-flex shrink-0 items-center gap-1 rounded bg-primary/12 px-1.5 py-0.5 text-[11px] font-medium text-primary"
       title={label}
       data-testid="open-comments"
     >
@@ -43,19 +43,19 @@ function OpenComments({ count }: { count: number }) {
 function Subtitle({ parcel }: { parcel: ParcelListItem }) {
   if (parcel.shared) {
     return (
-      <p className="truncate text-muted-foreground text-xs" data-testid="shared-by">
+      <p className="truncate text-xs text-muted-foreground" data-testid="shared-by">
         {parcel.shared.owner_name} · {ROLE_LABEL[parcel.shared.role]}
       </p>
     );
   }
   if (parcel.slug && parcel.owner_handle) {
     return (
-      <p className="truncate font-mono text-muted-foreground text-xs">
+      <p className="truncate font-mono text-xs text-muted-foreground">
         @{parcel.owner_handle}/{parcel.slug}
       </p>
     );
   }
-  return <p className="truncate font-mono text-muted-foreground text-xs">{parcel.id}</p>;
+  return <p className="truncate font-mono text-xs text-muted-foreground">{parcel.id}</p>;
 }
 
 interface ParcelItemProps {
@@ -72,7 +72,7 @@ function Tags({ parcel, activeTags, onTagClick }: ParcelItemProps) {
   return (
     <ul className="relative z-10 flex flex-wrap gap-1" aria-label="Tags">
       {tags.map((tag) => (
-        <li key={tag} className="min-w-0 max-w-full">
+        <li key={tag} className="max-w-full min-w-0">
           <TagChipButton tag={tag} on={activeTags.includes(tag)} onClick={() => onTagClick(tag)} />
         </li>
       ))}
@@ -97,7 +97,7 @@ export function ParcelCard(props: ParcelItemProps) {
           {/* Two lines before it's cut: the badges beside it take room. */}
           <h3
             className={cn(
-              'line-clamp-2 break-words font-medium text-[15px] leading-tight group-hover:text-primary',
+              'line-clamp-2 text-[15px] leading-tight font-medium break-words group-hover:text-primary',
               parcel.archived_at && 'text-muted-foreground',
             )}
             data-testid="card-title"
@@ -114,16 +114,16 @@ export function ParcelCard(props: ParcelItemProps) {
         <VisibilityBadge visibility={parcel.visibility} />
       </div>
       {parcel.description && (
-        <p className="line-clamp-2 text-muted-foreground text-sm">{parcel.description}</p>
+        <p className="line-clamp-2 text-sm text-muted-foreground">{parcel.description}</p>
       )}
       {parcel.match && <Snippet segments={parcel.match.segments} />}
       <Tags {...props} />
       {/* Each item stays whole; a narrow card wraps between them, not inside. */}
       <div
-        className="mt-auto flex flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap text-muted-foreground text-xs"
+        className="mt-auto flex flex-wrap items-center gap-x-2 gap-y-1 text-xs whitespace-nowrap text-muted-foreground"
         data-testid="card-footer"
       >
-        <span className="rounded bg-muted px-1.5 py-0.5 font-medium font-mono text-[11px]">
+        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium">
           v{parcel.current_version}
         </span>
         <span>{formatBytes(parcel.total_bytes)}</span>
@@ -152,7 +152,7 @@ export function ParcelRow(props: ParcelItemProps) {
           <div className="flex items-center gap-2">
             <h3
               className={cn(
-                'truncate font-medium text-sm group-hover:text-primary',
+                'truncate text-sm font-medium group-hover:text-primary',
                 parcel.archived_at && 'text-muted-foreground',
               )}
             >
@@ -166,13 +166,13 @@ export function ParcelRow(props: ParcelItemProps) {
           </div>
           <Subtitle parcel={parcel} />
         </div>
-        <span className="hidden w-12 text-right font-mono text-muted-foreground text-xs sm:block">
+        <span className="hidden w-12 text-right font-mono text-xs text-muted-foreground sm:block">
           v{parcel.current_version}
         </span>
-        <span className="hidden w-16 text-right text-muted-foreground text-xs md:block">
+        <span className="hidden w-16 text-right text-xs text-muted-foreground md:block">
           {formatBytes(parcel.total_bytes)}
         </span>
-        <span className="w-24 text-right text-muted-foreground text-xs">
+        <span className="w-24 text-right text-xs text-muted-foreground">
           <RelativeTime value={parcel.updated_at} />
         </span>
       </div>

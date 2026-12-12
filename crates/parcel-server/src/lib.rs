@@ -29,12 +29,12 @@ use tracing::level_filters::LevelFilter;
 /// - stridelabs-postgres's sqlx targets, which can print a raw `sqlx::Error`
 ///   (the server's message quotes the value it rejected), a URL parameter's
 ///   value or a server notice.
-/// - `rmcp`, at ERROR: below that it logs MCP content whole, at DEBUG each
-///   request (a `tools/call`'s arguments: page HTML, queries, page data) and
-///   each result (file contents, comment text, page data, and for malformed
-///   arguments serde's error quoting the caller's value), at TRACE every
-///   transport message. Its ERROR lines carry only transport and task
-///   failures.
+/// - `rmcp`, at ERROR: below that it logs MCP content whole, at TRACE (DEBUG
+///   before 3.13) each request (a `tools/call`'s arguments: page HTML,
+///   queries, page data) and each result (file contents, comment text, page
+///   data, and for malformed arguments serde's error quoting the caller's
+///   value), and every transport message. Its ERROR lines carry only
+///   transport and task failures.
 /// - Two rmcp modules at OFF, whose ERROR lines can quote a client message
 ///   whole (`{:?}` of an unexpected session event, or of whatever came
 ///   instead of `initialize`). Both sit on rmcp's session paths, which

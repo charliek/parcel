@@ -73,8 +73,11 @@ pub fn parse_file_arg(value: &str) -> std::result::Result<(String, PathBuf), Str
 /// outside the folder into a publish.
 pub fn walk_dir(root: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut out = Vec::new();
+    // walkdir 3 leaves open directory handles unbounded; 10 is walkdir 2's
+    // default, so a deep tree can't run out of file descriptors.
     let walker = walkdir::WalkDir::new(root)
         .follow_links(false)
+        .max_open(10)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|entry| entry.depth() == 0 || !is_skipped_name(entry.file_name()));

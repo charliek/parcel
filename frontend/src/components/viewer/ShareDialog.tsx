@@ -102,7 +102,7 @@ export function ShareDialog({
 function Avatar({ name, email }: { name: string | null | undefined; email: string }) {
   return (
     <span
-      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/12 font-semibold text-primary text-xs"
+      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/12 text-xs font-semibold text-primary"
       aria-hidden="true"
     >
       {initials(name, email)}
@@ -222,7 +222,7 @@ function PeopleWithAccess({ parcelId, visibility }: { parcelId: string; visibili
           <p
             id={errorId}
             role="alert"
-            className="flex items-start gap-1.5 text-destructive text-sm"
+            className="flex items-start gap-1.5 text-sm text-destructive"
           >
             <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {addError}
@@ -250,10 +250,10 @@ function PeopleWithAccess({ parcelId, visibility }: { parcelId: string; visibili
             <li className="flex items-center gap-3 px-3 py-2">
               <Avatar name={me.name} email={me.email} />
               <div className="min-w-0 flex-1">
-                <p className="truncate font-medium text-sm">{me.name || me.email} (you)</p>
-                {me.name && <p className="truncate text-muted-foreground text-xs">{me.email}</p>}
+                <p className="truncate text-sm font-medium">{me.name || me.email} (you)</p>
+                {me.name && <p className="truncate text-xs text-muted-foreground">{me.email}</p>}
               </div>
-              <span className="shrink-0 pr-1 text-muted-foreground text-sm">Owner</span>
+              <span className="shrink-0 pr-1 text-sm text-muted-foreground">Owner</span>
             </li>
           )}
           {list.map((share) => (
@@ -270,12 +270,12 @@ function PeopleWithAccess({ parcelId, visibility }: { parcelId: string; visibili
       )}
 
       {list !== null && list.length === 0 && visibility === 'private' && (
-        <p className="text-muted-foreground text-xs">
+        <p className="text-xs text-muted-foreground">
           Not shared with anyone yet: only you can open it.
         </p>
       )}
       {list !== null && list.length > 0 && visibility !== 'private' && (
-        <p className="text-muted-foreground text-xs">
+        <p className="text-xs text-muted-foreground">
           While general access is open to everyone signed in, everyone here can comment, whatever
           their role.
         </p>
@@ -325,13 +325,13 @@ function ShareRow({
         <Avatar name={share.name} email={share.email} />
         {/* Wide enough to read; on phones the controls wrap below instead. */}
         <div className="min-w-0 flex-1 basis-40">
-          <p className="truncate font-medium text-sm" title={display.primary}>
+          <p className="truncate text-sm font-medium" title={display.primary}>
             {display.primary}
           </p>
           {display.secondary && (
-            <p className="truncate text-muted-foreground text-xs">{display.secondary}</p>
+            <p className="truncate text-xs text-muted-foreground">{display.secondary}</p>
           )}
-          {display.pending && <p className="text-muted-foreground text-xs">Hasn’t signed in yet</p>}
+          {display.pending && <p className="text-xs text-muted-foreground">Hasn’t signed in yet</p>}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <div className="w-36">
@@ -364,7 +364,7 @@ function ShareRow({
         </div>
       </div>
       {error && (
-        <p id={errorId} role="alert" className="mt-1.5 text-destructive text-xs">
+        <p id={errorId} role="alert" className="mt-1.5 text-xs text-destructive">
           {error}
         </p>
       )}

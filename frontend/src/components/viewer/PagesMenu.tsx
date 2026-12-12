@@ -30,7 +30,7 @@ export function PagesMenu({
         <Button
           variant="ghost"
           size="sm"
-          className="h-7 min-w-0 max-w-48 shrink gap-1 px-2 text-xs"
+          className="h-7 max-w-48 min-w-0 shrink gap-1 px-2 text-xs"
           aria-label={`Page: ${label}. Choose another page`}
           data-testid="pages-menu"
         >
@@ -46,7 +46,7 @@ export function PagesMenu({
             <DropdownMenuRadioItem key={page.path} value={page.path} className="items-start">
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate">{pageLabel(page)}</span>
-                <span className="truncate font-mono text-muted-foreground text-xs">
+                <span className="truncate font-mono text-xs text-muted-foreground">
                   {page.path}
                 </span>
               </span>

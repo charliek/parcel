@@ -85,8 +85,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 
 # Crypto: content-token HMAC, blob hashing, device codes
-hmac = "0.12"
-sha2 = "0.10"
+hmac = "0.13"
+sha2 = "0.11"
 subtle = "2"
 rand = "0.10"
 base64 = "0.22"
@@ -128,29 +128,32 @@ utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"], optional 
 # StrideLabs shared crates (public git dep, lockstep-versioned), all at one
 # tag. v0.11.x has `GcsClient::exists`, the empty-key-set fix (an empty
 # JWKS is a failed fetch) and, from v0.11.1, `Content-Length: 0` on an empty
-# upload (Google's front end refuses an HTTP/1.1 POST without one).
-stridelabs-config = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.1" }
-stridelabs-observability = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.1" }
-stridelabs-http = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.1", features = ["openapi"] }
+# upload (Google's front end refuses an HTTP/1.1 POST without one). v0.11.3
+# is the sqlx 0.9.1 release: `require_local_url` refuses a non-loopback
+# `PGHOSTADDR`, and the Neon pooler check reads the SNI host on purpose.
+stridelabs-config = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3" }
+stridelabs-observability = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3" }
+stridelabs-http = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3", features = ["openapi"] }
 # `http`: the `AuthError -> AppError` bridge (`bearer_token` in auth/mod.rs).
-stridelabs-auth = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.1", features = ["axum", "http"] }
-stridelabs-mcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.1" }
+stridelabs-auth = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3", features = ["axum", "http"] }
+stridelabs-mcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3" }
 # DATABASE_URL checks before sqlx parses it, the lazy pool, Neon pooler
 # detection (migrations refuse it) and the sqlx log targets main.rs caps off.
 # It names no TLS feature: parcel's own sqlx `tls-rustls-aws-lc-rs` unifies in.
-stridelabs-postgres = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.1" }
+stridelabs-postgres = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3" }
 # The blob store's GCS client and its access tokens (storage/gcs.rs). It
 # builds no HTTP client: it takes parcel's reqwest (rustls on aws-lc-rs).
 # `service-account-key` signs a `GOOGLE_CREDENTIALS` key's RS256 assertion
 # through jsonwebtoken's `aws_lc_rs` backend, the one parcel already has.
-stridelabs-gcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.1", features = ["service-account-key"] }
+stridelabs-gcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3", features = ["service-account-key"] }
 # MCP server at /mcp (tools as an rmcp ServerHandler; stridelabs-mcp supplies
 # the auth boundary and the stateless transport). Same major as stridelabs-mcp,
 # whose API is rmcp's types. Never the `local` feature: it compiles the HTTP
 # service out. 3.12 is the floor cargo deny passes: RUSTSEC-2026-0461 (fixed in
 # 3.6), -0457 (3.7), -0462 (3.9), and -0543 (chrono unmaintained; 3.12 moves
-# to jiff and makes chrono opt-in).
-rmcp = { version = "3.12", default-features = false, features = ["server", "macros"] }
+# to jiff and makes chrono opt-in). 3.13 moves request and result payloads
+# from DEBUG to TRACE, which tests/mcp_logs.rs's control asserts.
+rmcp = { version = "3.13", default-features = false, features = ["server", "macros"] }
 schemars = "1"
 
 [dev-dependencies]
@@ -160,6 +163,6 @@ tempfile = "3"
 # Capturing log output in tests (tests/search.rs: nothing a failed indexing
 # logs may carry page text).
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
-stridelabs-testing = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.1", features = ["postgres"] }
-stridelabs-auth = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.1", features = ["test-support"] }
-stridelabs-mcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.1", features = ["test-support"] }
+stridelabs-testing = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3", features = ["postgres"] }
+stridelabs-auth = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3", features = ["test-support"] }
+stridelabs-mcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3", features = ["test-support"] }

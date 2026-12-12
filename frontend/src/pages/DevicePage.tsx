@@ -51,8 +51,8 @@ function StatusCard({
           <Icon className="h-6 w-6" aria-hidden="true" />
         </div>
         <div className="space-y-1.5">
-          <h1 className="font-semibold text-xl tracking-tight">{title}</h1>
-          {children && <div className="text-muted-foreground text-sm">{children}</div>}
+          <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+          {children && <div className="text-sm text-muted-foreground">{children}</div>}
         </div>
       </CardContent>
     </Card>
@@ -74,8 +74,8 @@ function CodeEntry({ initial, onSubmit }: { initial: string; onSubmit: (code: st
             <Terminal className="h-6 w-6" aria-hidden="true" />
           </div>
           <div className="space-y-1.5">
-            <h1 className="font-semibold text-xl tracking-tight">Connect the Parcel CLI</h1>
-            <p className="text-muted-foreground text-sm">
+            <h1 className="text-xl font-semibold tracking-tight">Connect the Parcel CLI</h1>
+            <p className="text-sm text-muted-foreground">
               Enter the code shown in your terminal after running{' '}
               <code className="font-mono text-xs">parcel login</code>.
             </p>
@@ -93,10 +93,10 @@ function CodeEntry({ initial, onSubmit }: { initial: string; onSubmit: (code: st
               autoCapitalize="characters"
               spellCheck={false}
               autoFocus
-              className="h-12 text-center font-mono text-xl uppercase tracking-[0.3em]"
+              className="h-12 text-center font-mono text-xl tracking-[0.3em] uppercase"
               aria-describedby="user-code-hint"
             />
-            <p id="user-code-hint" className="text-center text-muted-foreground text-xs">
+            <p id="user-code-hint" className="text-center text-xs text-muted-foreground">
               Eight letters or digits. Case and the dash don't matter.
             </p>
           </div>
@@ -227,8 +227,8 @@ export function DevicePage() {
             <Terminal className="h-6 w-6" aria-hidden="true" />
           </div>
           <div className="space-y-1.5">
-            <h1 className="font-semibold text-xl tracking-tight">Approve CLI login?</h1>
-            <p className="text-muted-foreground text-sm">
+            <h1 className="text-xl font-semibold tracking-tight">Approve CLI login?</h1>
+            <p className="text-sm text-muted-foreground">
               <span className="font-medium text-foreground">{device?.client_name}</span> wants to
               sign in to Parcel
               {me ? (
@@ -242,21 +242,21 @@ export function DevicePage() {
           </div>
           <div className="w-full rounded-lg border bg-muted/40 px-4 py-3">
             <p
-              className="font-mono font-semibold text-2xl tracking-[0.2em]"
+              className="font-mono text-2xl font-semibold tracking-[0.2em]"
               data-testid="device-code"
             >
               {device?.user_code ?? code}
             </p>
-            <p className="mt-1 text-muted-foreground text-xs">
+            <p className="mt-1 text-xs text-muted-foreground">
               Check that this matches the code in your terminal.
             </p>
           </div>
-          <p className="text-muted-foreground text-xs" data-testid="device-warning">
+          <p className="text-xs text-muted-foreground" data-testid="device-warning">
             Only approve a login you just started yourself with <code>parcel login</code>. Never
             approve a code someone sent you.
           </p>
           {device && (
-            <p className="text-muted-foreground text-xs">
+            <p className="text-xs text-muted-foreground">
               {expired ? (
                 'This code has expired.'
               ) : (

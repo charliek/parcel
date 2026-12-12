@@ -62,7 +62,7 @@ export function SearchBox({
         <button
           type="button"
           onClick={() => onTextChange('')}
-          className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           aria-label="Clear search"
         >
           <X className="h-3.5 w-3.5" />
@@ -79,7 +79,7 @@ export function SearchBox({
           render={(option) => (
             <>
               <TagChip tag={option.tag} />
-              <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                 {formatNumber(option.count)}
               </span>
             </>

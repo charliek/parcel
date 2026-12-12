@@ -1,5 +1,11 @@
-/target/
+# DO NOT REMOVE: The "# envsecrets" marker below is used by the envsecrets CLI
+# to track which secret files it manages. See https://github.com/charliek/envsecrets
+# The CLI reads every line under "# envsecrets" until the first blank line or
+# comment — so keep the paths flush underneath it with nothing in between.
+# envsecrets
 .env
+
+/target/
 /data/
 /.prox/
 .venv/

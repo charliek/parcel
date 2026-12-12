@@ -58,7 +58,7 @@ export function SlugField({
             {error}
           </p>
         ) : preview ? (
-          <p className="break-all font-mono text-muted-foreground" data-testid="slug-preview">
+          <p className="font-mono break-all text-muted-foreground" data-testid="slug-preview">
             {preview}
           </p>
         ) : (

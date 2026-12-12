@@ -29,7 +29,7 @@ function Step({
         <Icon className="h-4 w-4" aria-hidden="true" />
       </div>
       <div className="min-w-0 flex-1 space-y-3 pb-2">
-        <h2 className="pt-1 font-medium text-base">{title}</h2>
+        <h2 className="pt-1 text-base font-medium">{title}</h2>
         {children}
       </div>
     </section>
@@ -37,7 +37,7 @@ function Step({
 }
 
 function Prose({ children }: { children: ReactNode }) {
-  return <p className="text-muted-foreground text-sm leading-relaxed">{children}</p>;
+  return <p className="text-sm leading-relaxed text-muted-foreground">{children}</p>;
 }
 
 function Code({ children }: { children: ReactNode }) {

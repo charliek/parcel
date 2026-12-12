@@ -28,13 +28,13 @@ export function LandingPage() {
   return (
     <AppShell wide className="py-12 sm:py-20">
       <section className="mx-auto flex max-w-2xl flex-col items-center text-center">
-        <span className="mb-5 rounded-full border bg-muted/50 px-3 py-1 text-muted-foreground text-xs">
+        <span className="mb-5 rounded-full border bg-muted/50 px-3 py-1 text-xs text-muted-foreground">
           Self-hosted artifacts
         </span>
-        <h1 className="text-balance font-semibold text-4xl tracking-tight sm:text-5xl">
+        <h1 className="text-4xl font-semibold tracking-tight text-balance sm:text-5xl">
           Publish a page. <span className="text-primary">Get a private link.</span>
         </h1>
-        <p className="mt-5 max-w-xl text-pretty text-base text-muted-foreground sm:text-lg">
+        <p className="mt-5 max-w-xl text-base text-pretty text-muted-foreground sm:text-lg">
           Parcel hosts the HTML that you and your agents produce — a single file or a whole folder —
           and renders it safely in a sandbox. Private by default; share it with people by email,
           with everyone signed in, or with anyone who has the link.
@@ -50,7 +50,7 @@ export function LandingPage() {
             <span className="h-2.5 w-2.5 rounded-full bg-foreground/15" />
             <span className="h-2.5 w-2.5 rounded-full bg-foreground/15" />
             <span className="h-2.5 w-2.5 rounded-full bg-foreground/15" />
-            <span className="ml-2 text-muted-foreground text-xs">terminal</span>
+            <span className="ml-2 text-xs text-muted-foreground">terminal</span>
           </div>
           <pre className="overflow-x-auto p-5 font-mono text-[13px] leading-7">
             <code>
@@ -76,8 +76,8 @@ export function LandingPage() {
             <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
             </div>
-            <h2 className="font-medium text-sm">{title}</h2>
-            <p className="mt-1.5 text-muted-foreground text-sm leading-relaxed">{body}</p>
+            <h2 className="text-sm font-medium">{title}</h2>
+            <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{body}</p>
           </div>
         ))}
       </section>

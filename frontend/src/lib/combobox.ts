@@ -89,8 +89,7 @@ export function matchingTags(
 
 /** One option in a tag chip input's list. */
 export type TagOption =
-  | { kind: 'existing'; tag: string; count: number }
-  | { kind: 'create'; tag: string };
+  { kind: 'existing'; tag: string; count: number } | { kind: 'create'; tag: string };
 
 /**
  * The options for a tag chip input: existing tags first (with counts), then

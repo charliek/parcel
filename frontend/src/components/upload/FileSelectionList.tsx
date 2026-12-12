@@ -21,8 +21,8 @@ export function FileSelectionList({
   return (
     <div className="overflow-hidden rounded-xl border bg-card">
       <div className="flex items-center gap-3 border-b px-4 py-2.5">
-        <span className="font-medium text-sm">{pluralize(files.length, 'file')}</span>
-        <span className="text-muted-foreground text-xs">
+        <span className="text-sm font-medium">{pluralize(files.length, 'file')}</span>
+        <span className="text-xs text-muted-foreground">
           {formatBytes(check.totalBytes)} of {formatBytes(limits.max_upload_bytes)}
         </span>
         <Button
@@ -61,13 +61,13 @@ export function FileSelectionList({
                   )}
                 </div>
                 {problem && (
-                  <p className="mt-0.5 flex items-center gap-1 text-destructive text-xs">
+                  <p className="mt-0.5 flex items-center gap-1 text-xs text-destructive">
                     <AlertCircle className="h-3 w-3" aria-hidden="true" />
                     {problem}
                   </p>
                 )}
               </div>
-              <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                 {formatBytes(file.size)}
               </span>
               <Button
@@ -88,7 +88,7 @@ export function FileSelectionList({
       {check.errors.length > 0 && (
         <div className="space-y-1 border-t bg-destructive/5 px-4 py-2.5" role="alert">
           {check.errors.map((message) => (
-            <p key={message} className="flex items-center gap-1.5 text-destructive text-xs">
+            <p key={message} className="flex items-center gap-1.5 text-xs text-destructive">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               {message}
             </p>
