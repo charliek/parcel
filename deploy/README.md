@@ -84,8 +84,9 @@ Shown for production; substitute `staging` / `parcel-staging` names.
    ```
 7. **Sign-in provider** — register parcel with each OIDC provider it uses
    before the first sign-in in that environment (see
-   [Sign-in providers](#sign-in-providers-okta-keycloak-) below). Who may sign
-   in is the provider's decision: give people access to parcel there.
+   [Sign-in providers](#sign-in-providers-okta-keycloak-) below). Give people
+   access to parcel at the provider; parcel then applies its own checks (the
+   provider's `AUTH_<ID>_ALLOWED_DOMAINS`, a disabled user).
 
 ## Sign-in providers (Okta, Keycloak, …)
 

@@ -237,8 +237,9 @@ What parcel needs from its sign-in provider: a web client (redirect
 `parcel:write`, both grantable to MCP connectors; and, for MCP, the resource
 `<app>/mcp` as an access token audience, with connector clients for the AI
 tools that connect (a hosted callback, and a loopback one for local tools).
-Who may sign in is the provider's decision. `deploy/README.md` ("Sign-in
-providers") has the per-provider steps.
+Who may sign in starts at the provider; parcel then applies its own checks
+(the provider's allowed domains, a disabled user). `deploy/README.md`
+("Sign-in providers") has the per-provider steps.
 
 ## MCP server (v0.4)
 
