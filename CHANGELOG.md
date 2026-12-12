@@ -1,5 +1,35 @@
 # Changelog
 
+## v2026.12.12
+
+Dependency and security updates since v2026.10.27.2. No migration, and no
+environment variable changes.
+
+### Security
+- rmcp 3.9 and later fix RUSTSEC-2026-0461 (an unbounded tool cache that
+  made-up tool names could grow), -0457 and -0462; the server now runs
+  3.13. pulldown-cmark 0.13.6 (RUSTSEC-2026-0433), the serde_json
+  advisory fixes, and libsqlite3-sys 0.40 (RUSTSEC-2026-0459, in the lock
+  only) are also in.
+
+### Updates
+- stridelabs-rust v0.11.3 and sqlx 0.9.1. Operator note: from sqlx 0.9.1, a
+  `PGHOSTADDR` in the environment redirects the database connection even
+  when `DATABASE_URL` names a host. The Cloud Run manifest sets none.
+- rmcp 3.13 logs MCP payloads at TRACE (DEBUG before). Parcel caps rmcp at
+  ERROR, so production logs are unchanged.
+- hmac 0.13 and sha2 0.11. Signatures and hashes are unchanged, so existing
+  sessions and content links keep working.
+- Frontend: Vite 8, React 19.3, lucide-react 1.x and Biome 2.6, plus the
+  rest of the dependencies at their newest versions. No visible change.
+- Image: bun 1.4.5 for the SPA build, on the current distroless base.
+
+### Tooling
+- CI: setup-rust-toolchain v2, cargo-deny 0.22.3, current action pins.
+- Test harness: with `DATABASE_URL` unset, the suite refuses a non-loopback
+  `PGHOSTADDR` before it creates or drops anything.
+- `.env` is tracked through envsecrets (`# envsecrets` in `.gitignore`).
+
 ## v0.2.2
 
 A CLI fix for `parcel restore` against production. Nothing changes in the
