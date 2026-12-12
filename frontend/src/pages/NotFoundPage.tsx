@@ -13,9 +13,9 @@ export function NotFoundPage() {
           <Compass className="h-6 w-6" aria-hidden="true" />
         </div>
         <div className="space-y-1.5">
-          <p className="font-mono text-muted-foreground text-xs">404</p>
-          <h1 className="font-semibold text-xl tracking-tight">This page doesn't exist</h1>
-          <p className="text-muted-foreground text-sm">
+          <p className="font-mono text-xs text-muted-foreground">404</p>
+          <h1 className="text-xl font-semibold tracking-tight">This page doesn't exist</h1>
+          <p className="text-sm text-muted-foreground">
             The link may be mistyped, or the page may have moved.
           </p>
         </div>

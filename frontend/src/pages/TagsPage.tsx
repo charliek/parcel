@@ -72,7 +72,7 @@ function RenameRow({
     <form onSubmit={submit} className="space-y-2 py-2" aria-label={`Rename ${item.tag}`}>
       <div className="flex flex-wrap items-center gap-2">
         <TagChip tag={item.tag} />
-        <span className="text-muted-foreground text-xs">to</span>
+        <span className="text-xs text-muted-foreground">to</span>
         <Input
           ref={input}
           value={mode.to}
@@ -98,7 +98,7 @@ function RenameRow({
           Cancel
         </Button>
       </div>
-      <p className="text-muted-foreground text-xs" aria-live="polite">
+      <p className="text-xs text-muted-foreground" aria-live="polite">
         {!mode.to.trim()
           ? 'Type the new name.'
           : normalized === null
@@ -174,7 +174,7 @@ export function TagsPage() {
     <AppShell>
       <Link
         to="/"
-        className="mb-6 inline-flex items-center gap-1.5 rounded text-muted-foreground text-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="mb-6 inline-flex items-center gap-1.5 rounded text-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         My parcels
@@ -219,7 +219,7 @@ export function TagsPage() {
                 {hints.map((hint) => (
                   <li key={hint.from} className="flex flex-wrap items-center gap-2">
                     <TagChip tag={hint.from} />
-                    <span className="text-muted-foreground text-xs">looks like</span>
+                    <span className="text-xs text-muted-foreground">looks like</span>
                     <TagChip tag={hint.to} />
                     <Button
                       size="sm"
@@ -240,7 +240,7 @@ export function TagsPage() {
             <section key={group.namespace} aria-labelledby={`tags-${group.namespace || 'plain'}`}>
               <h2
                 id={`tags-${group.namespace || 'plain'}`}
-                className="mb-2 flex items-center justify-between font-mono font-semibold text-muted-foreground text-xs uppercase tracking-wider"
+                className="mb-2 flex items-center justify-between font-mono text-xs font-semibold tracking-wider text-muted-foreground uppercase"
               >
                 <span>{group.label}</span>
                 <span className="tabular-nums">{formatNumber(group.items.length)}</span>
@@ -269,7 +269,7 @@ export function TagsPage() {
                             />
                           </span>
                           <span
-                            className="shrink-0 text-muted-foreground text-xs tabular-nums"
+                            className="shrink-0 text-xs text-muted-foreground tabular-nums"
                             title={pluralize(item.count, 'parcel')}
                           >
                             {formatNumber(item.count)}

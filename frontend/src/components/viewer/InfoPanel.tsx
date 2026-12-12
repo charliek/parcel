@@ -86,7 +86,7 @@ function SourceSection({ source }: { source: SourceInfo }) {
     <section className="space-y-2" aria-label="Source">
       <h3 className={cn(SECTION_HEADING, 'flex items-center gap-2')}>
         Source
-        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] normal-case tracking-normal">
+        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tracking-normal normal-case">
           owner only
         </span>
       </h3>
@@ -94,7 +94,7 @@ function SourceSection({ source }: { source: SourceInfo }) {
         {rows.map(([label, value]) => (
           <div key={label} className="contents">
             <dt className="text-muted-foreground">{label}</dt>
-            <dd className="min-w-0 break-all text-right font-mono text-xs leading-5">{value}</dd>
+            <dd className="min-w-0 text-right font-mono text-xs leading-5 break-all">{value}</dd>
           </div>
         ))}
       </dl>
@@ -118,7 +118,7 @@ function DataSection({ parcelId }: { parcelId: string }) {
             style={{ width: `${percent}%` }}
           />
         </div>
-        <p className="text-muted-foreground text-xs">
+        <p className="text-xs text-muted-foreground">
           {formatBytes(data.usage_bytes)} of {formatBytes(data.limit_bytes)} used
         </p>
       </div>
@@ -129,7 +129,7 @@ function DataSection({ parcelId }: { parcelId: string }) {
             <span className="min-w-0 flex-1 truncate font-mono text-xs" title={c.name}>
               {c.name}
             </span>
-            <span className="shrink-0 text-muted-foreground text-xs">
+            <span className="shrink-0 text-xs text-muted-foreground">
               {pluralize(c.count, 'item')} · {formatBytes(c.usage_bytes)}
             </span>
           </li>
@@ -172,7 +172,7 @@ export function InfoPanel({
       aria-label="Parcel details"
     >
       <div className="flex h-11 shrink-0 items-center justify-between border-b px-4">
-        <h2 className="font-medium text-sm">Details</h2>
+        <h2 className="text-sm font-medium">Details</h2>
         <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close details">
           <X />
         </Button>
@@ -180,7 +180,7 @@ export function InfoPanel({
       <div className="flex-1 space-y-6 overflow-y-auto p-4">
         <section className="space-y-2">
           <div className="flex items-start gap-2">
-            <h3 className="min-w-0 flex-1 break-words font-semibold text-base leading-snug">
+            <h3 className="min-w-0 flex-1 text-base leading-snug font-semibold break-words">
               {parcel.title}
             </h3>
             {isOwner && (
@@ -197,22 +197,22 @@ export function InfoPanel({
           </div>
           {parcel.archived_at && <ArchivedBadge className="inline-flex" />}
           {parcel.description ? (
-            <p className="whitespace-pre-wrap text-muted-foreground text-sm">
+            <p className="text-sm whitespace-pre-wrap text-muted-foreground">
               {parcel.description}
             </p>
           ) : (
-            <p className="text-muted-foreground text-sm italic">No description.</p>
+            <p className="text-sm text-muted-foreground italic">No description.</p>
           )}
           {tags.length > 0 ? (
             <ul className="flex flex-wrap gap-1 pt-1" aria-label="Tags">
               {tags.map((tag) => (
-                <li key={tag} className="min-w-0 max-w-full">
+                <li key={tag} className="max-w-full min-w-0">
                   <TagChip tag={tag} to={tagHref?.(tag)} />
                 </li>
               ))}
             </ul>
           ) : (
-            isOwner && <p className="text-muted-foreground text-xs">No tags.</p>
+            isOwner && <p className="text-xs text-muted-foreground">No tags.</p>
           )}
         </section>
 
@@ -326,7 +326,7 @@ export function InfoPanel({
                         onClick={() => onOpenPage(file.path)}
                         aria-current={open ? 'page' : undefined}
                         aria-label={`Open page ${file.path}`}
-                        className="min-w-0 flex-1 rounded text-left hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="min-w-0 flex-1 rounded text-left hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                       >
                         {details}
                       </button>
@@ -368,11 +368,11 @@ export function InfoPanel({
                       onClick={(event) => onVersionLinkClick?.(event, versionHref(v.version))}
                       aria-current={active ? 'page' : undefined}
                       className={cn(
-                        'flex items-start gap-3 rounded-md px-2 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        'flex items-start gap-3 rounded-md px-2 py-1.5 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                         active ? 'bg-muted' : 'hover:bg-muted/50',
                       )}
                     >
-                      <span className="w-8 shrink-0 font-mono text-muted-foreground text-xs leading-5">
+                      <span className="w-8 shrink-0 font-mono text-xs leading-5 text-muted-foreground">
                         v{v.version}
                       </span>
                       <span className="min-w-0 flex-1">
@@ -382,7 +382,7 @@ export function InfoPanel({
                               ? 'Current version'
                               : 'Untitled version')}
                         </span>
-                        <span className="block text-muted-foreground text-xs">
+                        <span className="block text-xs text-muted-foreground">
                           <RelativeTime value={v.created_at} /> · {formatBytes(v.total_bytes)}
                         </span>
                       </span>

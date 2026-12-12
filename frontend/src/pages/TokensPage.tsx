@@ -39,10 +39,10 @@ function WebSignIn() {
       aria-labelledby="web-sign-in"
     >
       <div className="min-w-0 flex-1 space-y-1">
-        <h2 id="web-sign-in" className="font-medium text-base">
+        <h2 id="web-sign-in" className="text-base font-medium">
           Web sign-in
         </h2>
-        <p className="text-muted-foreground text-sm">
+        <p className="text-sm text-muted-foreground">
           Signed in as <span className="font-medium text-foreground">{me.email}</span>
           {me.signed_in_with && (
             <>
@@ -134,7 +134,7 @@ export function TokensPage() {
       ) : (
         <div className="overflow-hidden rounded-xl border bg-card">
           <table className="w-full text-sm">
-            <thead className="border-b bg-muted/40 text-left text-muted-foreground text-xs">
+            <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
               <tr>
                 <th scope="col" className="px-4 py-2.5 font-medium">
                   Name
@@ -164,11 +164,11 @@ export function TokensPage() {
                       <span className="font-medium">{token.name}</span>
                       <Badge variant="muted">{createdViaLabel(token.created_via)}</Badge>
                     </div>
-                    <p className="mt-0.5 font-mono text-muted-foreground text-xs md:hidden">
+                    <p className="mt-0.5 font-mono text-xs text-muted-foreground md:hidden">
                       {token.prefix}…
                     </p>
                   </td>
-                  <td className="hidden px-4 py-3 font-mono text-muted-foreground text-xs md:table-cell">
+                  <td className="hidden px-4 py-3 font-mono text-xs text-muted-foreground md:table-cell">
                     {token.prefix}…
                   </td>
                   <td className="hidden px-4 py-3 text-muted-foreground sm:table-cell">

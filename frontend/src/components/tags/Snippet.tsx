@@ -15,7 +15,7 @@ export function Snippet({ segments, className }: { segments: MatchSegment[]; cla
   if (segments.length === 0) return null;
   return (
     <p
-      className={cn('line-clamp-2 text-muted-foreground text-xs', className)}
+      className={cn('line-clamp-2 text-xs text-muted-foreground', className)}
       data-testid="snippet"
     >
       <span aria-hidden="true">…</span>

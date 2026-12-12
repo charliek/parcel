@@ -58,7 +58,7 @@ export function TokenCreatedDialog({
           />
         </div>
         <div className="space-y-1.5">
-          <p className="text-muted-foreground text-xs">Use it from a script or CI job:</p>
+          <p className="text-xs text-muted-foreground">Use it from a script or CI job:</p>
           <CodeBlock
             code={`PARCEL_TOKEN=${created?.secret ?? ''} parcel publish index.html`}
             label="token usage"

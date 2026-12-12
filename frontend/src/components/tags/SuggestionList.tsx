@@ -75,7 +75,7 @@ export function SuggestionList<T>({
           </div>
         ))}
       </div>
-      {footer && <div className="border-t px-3 py-1.5 text-muted-foreground text-xs">{footer}</div>}
+      {footer && <div className="border-t px-3 py-1.5 text-xs text-muted-foreground">{footer}</div>}
     </div>
   );
 }

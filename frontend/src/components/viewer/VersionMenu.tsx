@@ -55,21 +55,21 @@ export function VersionMenu({
             >
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex items-center gap-2">
-                  <span className="font-medium font-mono text-xs">v{v.version}</span>
+                  <span className="font-mono text-xs font-medium">v{v.version}</span>
                   {v.version === current && (
-                    <span className="rounded bg-primary/12 px-1.5 text-[10px] text-primary uppercase tracking-wide">
+                    <span className="rounded bg-primary/12 px-1.5 text-[10px] tracking-wide text-primary uppercase">
                       Current
                     </span>
                   )}
                   <span
-                    className="ml-auto text-muted-foreground text-xs"
+                    className="ml-auto text-xs text-muted-foreground"
                     title={formatDateTime(v.created_at)}
                   >
                     {formatRelativeTime(v.created_at)}
                   </span>
                 </span>
                 {v.label && (
-                  <span className="truncate text-muted-foreground text-xs">{v.label}</span>
+                  <span className="truncate text-xs text-muted-foreground">{v.label}</span>
                 )}
               </span>
             </DropdownMenuRadioItem>

@@ -31,9 +31,9 @@ export function EmptyState({
         <Icon className="h-6 w-6" aria-hidden="true" />
       </div>
       <div className="space-y-1.5">
-        <h2 className="font-semibold text-base">{title}</h2>
+        <h2 className="text-base font-semibold">{title}</h2>
         {description && (
-          <div className="mx-auto max-w-md text-muted-foreground text-sm">{description}</div>
+          <div className="mx-auto max-w-md text-sm text-muted-foreground">{description}</div>
         )}
       </div>
       {children}

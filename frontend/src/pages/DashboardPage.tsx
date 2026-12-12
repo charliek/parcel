@@ -119,7 +119,7 @@ function LayoutToggle({ layout, onChange }: { layout: Layout; onChange: (next: L
           aria-label={label}
           title={label}
           className={cn(
-            'rounded-md p-1.5 text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            'rounded-md p-1.5 text-muted-foreground transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
             layout === value ? 'bg-muted text-foreground' : 'hover:text-foreground',
           )}
         >
@@ -425,7 +425,7 @@ export function DashboardPage() {
               }
               vocabulary={vocabulary.data ?? []}
             />
-            <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-muted-foreground text-sm">
+            <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-sm text-muted-foreground">
               <input
                 type="checkbox"
                 className="h-4 w-4 accent-primary"
@@ -448,7 +448,7 @@ export function DashboardPage() {
             </div>
           </div>
 
-          <div className="mt-3 flex min-h-6 flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
+          <div className="mt-3 flex min-h-6 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             {query.tags.length > 0 && (
               <>
                 <span>Filtering by</span>
@@ -466,7 +466,7 @@ export function DashboardPage() {
                 <button
                   type="button"
                   onClick={clearFilters}
-                  className="rounded px-1 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="rounded px-1 text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
                   Clear
                 </button>
@@ -479,7 +479,7 @@ export function DashboardPage() {
 
           {!list.isLoading && !list.isError && parcels.length > 0 && (
             <p
-              className="mt-1 mb-3 text-muted-foreground text-xs"
+              className="mt-1 mb-3 text-xs text-muted-foreground"
               aria-live="polite"
               data-testid="result-count"
             >
@@ -489,7 +489,7 @@ export function DashboardPage() {
           )}
           {relaxed && !list.isError && (
             <p
-              className="mb-3 flex items-center gap-1.5 text-muted-foreground text-sm"
+              className="mb-3 flex items-center gap-1.5 text-sm text-muted-foreground"
               role="status"
               data-testid="relaxed-notice"
             >

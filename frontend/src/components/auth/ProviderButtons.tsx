@@ -41,7 +41,7 @@ export function ProviderButtons({
                 {isLast && (
                   <>
                     <span
-                      className="ml-auto rounded-full bg-background/20 px-2 py-0.5 font-medium text-[11px]"
+                      className="ml-auto rounded-full bg-background/20 px-2 py-0.5 text-[11px] font-medium"
                       aria-hidden="true"
                     >
                       Last used

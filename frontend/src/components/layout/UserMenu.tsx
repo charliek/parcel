@@ -37,7 +37,7 @@ export function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" className="h-9 gap-2 px-1.5" aria-label="Account menu">
-            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/12 font-semibold text-primary text-xs">
+            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/12 text-xs font-semibold text-primary">
               {initials(me.name, me.email)}
             </span>
             {!compact && (
@@ -53,18 +53,18 @@ export function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-64">
           <div className="flex flex-col gap-0.5 px-2 py-2">
-            <span className="truncate font-medium text-sm">{me.name || me.email}</span>
-            {me.name && <span className="truncate text-muted-foreground text-xs">{me.email}</span>}
+            <span className="truncate text-sm font-medium">{me.name || me.email}</span>
+            {me.name && <span className="truncate text-xs text-muted-foreground">{me.email}</span>}
             {me.handle && (
               <span
-                className="truncate font-mono text-muted-foreground text-xs"
+                className="truncate font-mono text-xs text-muted-foreground"
                 data-testid="user-handle"
               >
                 @{me.handle}
               </span>
             )}
             {me.signed_in_with && (
-              <span className="truncate text-muted-foreground text-xs" data-testid="signed-in-with">
+              <span className="truncate text-xs text-muted-foreground" data-testid="signed-in-with">
                 Signed in with {me.signed_in_with}
               </span>
             )}

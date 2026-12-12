@@ -192,7 +192,7 @@ export function CommentThread({
   const numberBadge = (
     <span
       className={cn(
-        'inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1.5 font-semibold text-[11px]',
+        'inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold',
         thread.resolved ? 'bg-muted text-muted-foreground' : 'bg-primary text-primary-foreground',
       )}
     >
@@ -206,7 +206,7 @@ export function CommentThread({
       tabIndex={-1}
       aria-label={`Comment #${thread.number} by ${thread.author.name}`}
       className={cn(
-        'space-y-2 rounded-lg border bg-card p-3 outline-none transition-shadow',
+        'space-y-2 rounded-lg border bg-card p-3 transition-shadow outline-none',
         active && 'border-primary/50 ring-2 ring-primary/30',
       )}
     >
@@ -224,7 +224,7 @@ export function CommentThread({
             type="button"
             onClick={onActivate}
             aria-label={`Show #${thread.number} on the page`}
-            className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
             {numberBadge}
           </button>
@@ -255,7 +255,7 @@ export function CommentThread({
             <button
               type="button"
               onClick={onActivate}
-              className="group flex w-full items-start gap-1.5 rounded-md border-primary/40 border-l-2 bg-muted/50 px-2 py-1 text-left text-muted-foreground text-xs hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="group flex w-full items-start gap-1.5 rounded-md border-l-2 border-primary/40 bg-muted/50 px-2 py-1 text-left text-xs text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               title="Show on the page"
             >
               <span className="sr-only">Show on the page: </span>
@@ -269,7 +269,7 @@ export function CommentThread({
             <button
               type="button"
               onClick={onOpenPage}
-              className="group flex w-full items-start gap-1.5 rounded-md border-l-2 bg-muted/50 px-2 py-1 text-left text-muted-foreground text-xs hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="group flex w-full items-start gap-1.5 rounded-md border-l-2 bg-muted/50 px-2 py-1 text-left text-xs text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               title={`Open ${pageLabel(otherPage)} and show it`}
             >
               <span className="sr-only">Open the page and show it: </span>
@@ -280,7 +280,7 @@ export function CommentThread({
               <AnchorText text={anchor.text} page={anchor.page} />
             </button>
           ) : (
-            <div className="flex items-start gap-1.5 rounded-md border-l-2 bg-muted/50 px-2 py-1 text-muted-foreground text-xs">
+            <div className="flex items-start gap-1.5 rounded-md border-l-2 bg-muted/50 px-2 py-1 text-xs text-muted-foreground">
               <Crosshair className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
               <AnchorText
                 text={anchor.text}
@@ -290,7 +290,7 @@ export function CommentThread({
             </div>
           )}
           {missing && onThisPage && (
-            <p className="mt-1 flex items-center gap-1.5 text-amber-700 text-xs dark:text-amber-400">
+            <p className="mt-1 flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400">
               <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
               Can't find this spot on v{viewedVersion}
             </p>
@@ -342,7 +342,7 @@ export function CommentThread({
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-7 px-2 text-muted-foreground text-xs"
+                className="h-7 px-2 text-xs text-muted-foreground"
                 onClick={() => setReplying(true)}
                 aria-label={`Reply to #${thread.number}`}
               >
@@ -352,7 +352,7 @@ export function CommentThread({
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-7 px-2 text-muted-foreground text-xs"
+                  className="h-7 px-2 text-xs text-muted-foreground"
                   onClick={() => setResolved(!thread.resolved)}
                   disabled={update.isPending}
                   aria-label={`${thread.resolved ? 'Reopen' : 'Resolve'} #${thread.number}`}
@@ -452,7 +452,7 @@ function CommentEntry({
               </Badge>
             ))}
           </div>
-          <p className="text-muted-foreground text-xs">
+          <p className="text-xs text-muted-foreground">
             {/* Replies are numbered too (the CLI addresses comments by number). */}
             {badge === undefined && <span className="font-mono">#{number} · </span>}
             <RelativeTime value={created} />
@@ -503,7 +503,7 @@ function CommentEntry({
             autoFocus
           />
         ) : (
-          <p className="whitespace-pre-wrap break-words text-sm">{body}</p>
+          <p className="text-sm break-words whitespace-pre-wrap">{body}</p>
         )}
       </div>
     </div>

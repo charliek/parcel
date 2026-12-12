@@ -34,7 +34,7 @@ function Facet({
     <section aria-labelledby={headingId} className="space-y-1">
       <h3
         id={headingId}
-        className="flex items-center justify-between px-1.5 font-mono font-semibold text-[11px] text-muted-foreground uppercase tracking-wider"
+        className="flex items-center justify-between px-1.5 font-mono text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
       >
         <span>{label}</span>
         <span className="tabular-nums">{formatNumber(items.length)}</span>
@@ -60,7 +60,7 @@ function Facet({
                 aria-pressed={on}
                 title={on ? `Remove the ${tag} filter` : `Filter by ${tag}`}
                 className={cn(
-                  'flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[13px] transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                   on ? 'bg-primary/12 font-semibold text-foreground' : 'hover:bg-muted',
                 )}
                 data-tag={tag}
@@ -74,14 +74,14 @@ function Facet({
           );
         })}
         {shown.length === 0 && (
-          <li className="px-1.5 py-1 text-muted-foreground text-xs">None here</li>
+          <li className="px-1.5 py-1 text-xs text-muted-foreground">None here</li>
         )}
       </ul>
       {matching.length > FACET_ROWS && (
         <button
           type="button"
           onClick={() => setExpanded((on) => !on)}
-          className="rounded px-1.5 py-0.5 text-primary text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="rounded px-1.5 py-0.5 text-xs text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           {expanded ? 'Show fewer' : `Show all ${formatNumber(matching.length)}`}
         </button>
@@ -131,14 +131,14 @@ export function FacetSidebar({
         />
       ))}
       {groups.length === 0 && (
-        <p className="px-1.5 text-muted-foreground text-xs">
+        <p className="px-1.5 text-xs text-muted-foreground">
           No tags here yet. Add them in a parcel’s details, or publish with{' '}
           <code className="font-mono">--tag</code>.
         </p>
       )}
       <Link
         to="/tags"
-        className="inline-flex items-center gap-1.5 rounded px-1.5 text-muted-foreground text-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex items-center gap-1.5 rounded px-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
         <Tags className="h-3.5 w-3.5" aria-hidden="true" />
         Manage tags

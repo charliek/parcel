@@ -23,7 +23,7 @@ export function AppHeader() {
       <div className="mx-auto flex h-14 max-w-6xl items-center gap-4 px-4 sm:px-6">
         <Link
           to="/"
-          className="rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           aria-label="Parcel home"
         >
           <Brand />
@@ -38,7 +38,7 @@ export function AppHeader() {
                 end={item.end}
                 className={({ isActive }) =>
                   cn(
-                    'rounded-md px-2.5 py-1.5 text-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    'rounded-md px-2.5 py-1.5 text-sm transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                     isActive ? 'font-medium text-foreground' : 'text-muted-foreground',
                   )
                 }

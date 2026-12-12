@@ -14,7 +14,7 @@ export function Splash({ message }: { message?: string }) {
     >
       <Brand />
       <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" aria-hidden="true" />
-      <span className={cn(message ? 'text-muted-foreground text-sm' : 'sr-only')}>
+      <span className={cn(message ? 'text-sm text-muted-foreground' : 'sr-only')}>
         {message ?? 'Loading'}
       </span>
     </div>
@@ -52,7 +52,7 @@ export function FullPageMessage({
       {showBrand && (
         <Link
           to="/"
-          className="mb-10 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="mb-10 rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           <Brand />
         </Link>
@@ -69,8 +69,8 @@ export function FullPageMessage({
           <Icon className="h-6 w-6" aria-hidden="true" />
         </div>
         <div className="space-y-1.5">
-          <h1 className="font-semibold text-xl tracking-tight">{title}</h1>
-          {description && <div className="text-muted-foreground text-sm">{description}</div>}
+          <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+          {description && <div className="text-sm text-muted-foreground">{description}</div>}
         </div>
         {actions && <div className="mt-2 flex flex-wrap justify-center gap-2">{actions}</div>}
       </div>

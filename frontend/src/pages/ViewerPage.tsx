@@ -402,8 +402,7 @@ const NO_NUMBERS: ReadonlySet<number> = new Set();
 
 /** Where the viewer goes once an unsent comment may be discarded. */
 type PendingSwitch =
-  | { kind: 'page'; page: string; focus?: number }
-  | { kind: 'href'; href: string };
+  { kind: 'page'; page: string; focus?: number } | { kind: 'href'; href: string };
 
 /** How the viewer moves between pages and keeps its address in step (from `ParcelView`). */
 interface PageControl {
@@ -1040,14 +1039,14 @@ function ParcelViewer({
           <Link
             to="/"
             aria-label="Parcel home"
-            className="mr-1 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="mr-1 rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
             <Brand compact />
           </Link>
         )}
 
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <h1 className="truncate font-medium text-sm" title={parcel.title}>
+          <h1 className="truncate text-sm font-medium" title={parcel.title}>
             {parcel.title}
           </h1>
           {parcel.archived_at && (
@@ -1062,13 +1061,13 @@ function ParcelViewer({
                 </li>
               ))}
               {tags.length > 3 && (
-                <li className="shrink-0 text-muted-foreground text-xs">+{tags.length - 3}</li>
+                <li className="shrink-0 text-xs text-muted-foreground">+{tags.length - 3}</li>
               )}
             </ul>
           )}
           {!isOwner && grant.owner_name && (
             <span
-              className="hidden min-w-0 max-w-48 shrink truncate text-muted-foreground text-xs lg:inline"
+              className="hidden max-w-48 min-w-0 shrink truncate text-xs text-muted-foreground lg:inline"
               title={`Shared by ${grant.owner_name}`}
               data-testid="shared-by"
             >
@@ -1084,7 +1083,7 @@ function ParcelViewer({
               onOpen={openVersion}
             />
           ) : (
-            <span className="shrink-0 px-2 font-mono text-muted-foreground text-xs">
+            <span className="shrink-0 px-2 font-mono text-xs text-muted-foreground">
               v{version.version}
             </span>
           )}
@@ -1133,7 +1132,7 @@ function ParcelViewer({
               <MessageSquare />
               {canReadComments && openCount > 0 && (
                 <span
-                  className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-semibold text-[10px] text-primary-foreground tabular-nums"
+                  className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground tabular-nums"
                   aria-hidden="true"
                   data-testid="open-comment-count"
                 >

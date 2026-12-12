@@ -78,7 +78,7 @@ function HandleForm({ me, onOpenChange }: HandleDialogProps) {
       <div className="space-y-2">
         <Label htmlFor="handle">Handle</Label>
         <div className="flex items-center gap-1.5">
-          <span className="font-mono text-muted-foreground text-sm" aria-hidden="true">
+          <span className="font-mono text-sm text-muted-foreground" aria-hidden="true">
             @
           </span>
           <Input
@@ -104,7 +104,7 @@ function HandleForm({ me, onOpenChange }: HandleDialogProps) {
             </p>
           ) : (
             checked.ok && (
-              <p className="break-all font-mono text-muted-foreground" data-testid="handle-preview">
+              <p className="font-mono break-all text-muted-foreground" data-testid="handle-preview">
                 {cleanUrl(origin, checked.value, 'your-slug')}
               </p>
             )
