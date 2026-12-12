@@ -82,10 +82,10 @@ Shown for production; substitute `staging` / `parcel-staging` names.
    gcloud logging sinks update _Default --project projects-413401 \
      --add-exclusion='name=parcel-content-capabilities,filter=resource.type="cloud_run_revision" AND resource.labels.service_name=~"^parcel" AND (httpRequest.requestUrl:"/v/" OR httpRequest.requestUrl:"/d/")'
    ```
-7. **slauth** — the `parcel` client and app are on slauth's
-   `feature/add-parcel-app` branch (redirects for all three envs). Merge and
-   deploy slauth before parcel's first login in that environment, and hand out
-   the `parcel-…` invite code (or `scripts/admin-cli.sh grants add --app parcel`).
+7. **Sign-in provider** — register parcel with each OIDC provider it uses
+   before the first sign-in in that environment (see
+   [Sign-in providers](#sign-in-providers-okta-keycloak-) below). Who may sign
+   in is the provider's decision: give people access to parcel there.
 
 ## Sign-in providers (Okta, Keycloak, …)
 

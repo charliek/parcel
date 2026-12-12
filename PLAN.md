@@ -230,16 +230,15 @@ GCP: project `projects-413401`, region `us-central1`, image
 `{staging|prod}-parcel-{purpose}`, WIF for CI (the tapper pattern), Neon with a
 pooled URL for the service and a direct URL for the migrate job.
 
-## slauth registration
+## Provider registration
 
-`apps.yaml`: app `parcel`, invite-only, scopes `parcel:read` / `parcel:write`
-(both `connector_allowed`), and `mcp_resources` (`https://parcel.local.stridelabs.ai/mcp`,
-`https://parcel.stridelabs.ai/mcp`; a staging URL only for slauth's seeder).
-`hydra/clients.json`: the first-party `parcel` web client (redirect
-`/auth/callback`, post-logout `/`) and two MCP connectors, `parcel-claude`
-(claude.ai callback) and `parcel-claude-code` (loopback), with
-`audience_from_app`. `invite_codes.yaml`: a `parcel-…` code, and `parcel` in
-`early-access-2026`.
+What parcel needs from its sign-in provider: a web client (redirect
+`/auth/callback`, post-logout `/`); the scopes `parcel:read` and
+`parcel:write`, both grantable to MCP connectors; and, for MCP, the resource
+`<app>/mcp` as an access token audience, with connector clients for the AI
+tools that connect (a hosted callback, and a loopback one for local tools).
+Who may sign in is the provider's decision. `deploy/README.md` ("Sign-in
+providers") has the per-provider steps.
 
 ## MCP server (v0.4)
 
