@@ -61,8 +61,29 @@ pub fn database_url() -> String {
     if database_url_set() {
         stridelabs_testing::require_local_url("DATABASE_URL")
     } else {
+        refuse_remote_pghostaddr();
         format!("postgres://postgres:localdev@localhost:5439/{TEST_DB}")
     }
+}
+
+/// The default URLs name `localhost`, but since sqlx 0.9.1 a `PGHOSTADDR` in
+/// the environment is dialled instead (`require_local_url` checks this only
+/// for a set `DATABASE_URL`). Refuse one that is not a loopback IP, without
+/// printing it, before this harness creates or drops anything.
+fn refuse_remote_pghostaddr() {
+    let Some(value) = std::env::var_os("PGHOSTADDR").filter(|v| !v.is_empty()) else {
+        return;
+    };
+    let loopback = value
+        .to_str()
+        .and_then(|v| v.parse::<std::net::IpAddr>().ok())
+        .is_some_and(|ip| ip.is_loopback());
+    assert!(
+        loopback,
+        "PGHOSTADDR is set to something other than a loopback IP address, and sqlx \
+         dials it instead of the default test URL's localhost: unset it, or set \
+         DATABASE_URL to a local Postgres"
+    );
 }
 
 /// Create `parcel_test` if it doesn't exist (only when using the default URL).
@@ -70,6 +91,7 @@ async fn ensure_test_database() {
     if database_url_set() {
         return;
     }
+    refuse_remote_pghostaddr();
     let admin = stridelabs_testing::require_postgres_at(ADMIN_URL_DEFAULT).await;
     for attempt in 0..10 {
         let exists: bool =
