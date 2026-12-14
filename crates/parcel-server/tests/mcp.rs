@@ -459,6 +459,94 @@ async fn a_first_connection_signs_in_only_when_the_provider_is_trusted() {
     assert_eq!(me["email"], "new@example.com");
 }
 
+/// What slauth's connector tokens look like from its plan 032 on: no
+/// `email` and no `name`, only the subject and scopes.
+fn mcp_token_without_email(app: &TestApp, sub: &str, scopes: &[&str]) -> String {
+    access_token(&resource(app))
+        .subject(sub)
+        .without_email()
+        .claim("name", Value::Null)
+        .scopes(scopes.iter().copied())
+        .client_id("parcel-claude")
+        .mint()
+}
+
+/// slauth's settings: trusted to vouch for the email, one office domain.
+async fn slauth_mcp_app() -> TestApp {
+    mcp_app(|c| {
+        c.providers[0].trust_email = true;
+        c.providers[0].allowed_domains = vec!["example.com".into()];
+    })
+    .await
+}
+
+/// The stored user behind (provider, subject): (users.email, users.name,
+/// user_identities.email), or `None` when parcel has never seen it.
+async fn stored_identity(app: &TestApp, sub: &str) -> Option<(String, String, String)> {
+    sqlx::query_as(
+        "SELECT u.email, u.name, i.email FROM user_identities i
+         JOIN users u ON u.id = i.user_id
+         WHERE i.provider = $1 AND i.subject = $2",
+    )
+    .bind(PROVIDER)
+    .bind(sub)
+    .fetch_optional(&app.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_stranger_without_an_email_is_told_to_sign_in_on_the_web_once() {
+    let app = slauth_mcp_app().await;
+    let token = mcp_token_without_email(&app, "sub-stranger", &["parcel:read"]);
+    let (err, refused) = call(&app, &token, "whoami", json!({})).await;
+    assert!(err, "{refused}");
+    let message = refused.as_str().unwrap();
+    assert!(
+        message.contains("sign in to Parcel on the web") && message.contains("once"),
+        "{refused}"
+    );
+    // Nobody was created.
+    assert_eq!(stored_identity(&app, "sub-stranger").await, None);
+}
+
+#[tokio::test]
+async fn a_known_user_without_an_email_in_the_token_is_untouched() {
+    let app = slauth_mcp_app().await;
+    known_user(&app, "sub-k", "kay@example.com").await;
+    let before = stored_identity(&app, "sub-k").await.unwrap();
+    let token = mcp_token_without_email(&app, "sub-k", &["parcel:read"]);
+    let (err, me) = call(&app, &token, "whoami", json!({})).await;
+    assert!(!err, "{me}");
+    // The stored profile answers, and nothing was blanked or rewritten.
+    assert_eq!(me["email"], "kay@example.com");
+    assert_eq!(me["name"], "Test User");
+    assert_eq!(stored_identity(&app, "sub-k").await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_stranger_with_an_email_is_signed_in_by_the_first_connection() {
+    let app = slauth_mcp_app().await;
+    let token = access_token(&resource(&app))
+        .subject("sub-first")
+        .email("First@Example.com")
+        .claim("name", json!("Fay First"))
+        .scopes(["parcel:read"])
+        .client_id("parcel-claude")
+        .mint();
+    let (err, me) = call(&app, &token, "whoami", json!({})).await;
+    assert!(!err, "{me}");
+    assert_eq!(me["email"], "first@example.com");
+    assert_eq!(
+        stored_identity(&app, "sub-first").await,
+        Some((
+            "first@example.com".into(),
+            "Fay First".into(),
+            "first@example.com".into()
+        ))
+    );
+}
+
 #[tokio::test]
 async fn disabled_people_and_disallowed_domains_are_refused() {
     let app = mcp_app(|c| {
