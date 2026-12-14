@@ -260,17 +260,19 @@ pub async fn mcp_user(
             user
         }
         None => {
-            let email = email.ok_or_else(|| {
-                AppError::Unauthorized("this sign-in carries no usable email".into())
-            })?;
             // Access tokens carry no `email_verified`, so a first connection
             // can only trust the address when the provider is trusted to.
-            if !provider.trust_email {
-                return Err(AppError::Unauthorized(format!(
-                    "sign in to Parcel on the web ({}) once before connecting",
-                    state.config.app_origin_str()
-                )));
-            }
+            // Without one (slauth's connector tokens carry no `email` from
+            // its plan 032 on) the person is created by a web sign-in first.
+            let email = match email {
+                Some(email) if provider.trust_email => email,
+                _ => {
+                    return Err(AppError::Unauthorized(format!(
+                        "sign in to Parcel on the web ({}) once before connecting",
+                        state.config.app_origin_str()
+                    )))
+                }
+            };
             if !provider.allows_domain(parcel_types::email_domain(&email)) {
                 return Err(domain_refused());
             }
