@@ -1,5 +1,17 @@
 # Changelog
 
+## v2026.12.14
+
+One fix since v2026.12.12. No migration, and no environment variable
+changes.
+
+### Fixes
+- MCP: a first connection from someone Parcel has never seen, with no
+  `email` in the access token, is now told to sign in to Parcel on the web
+  once (a tool error), instead of "this sign-in carries no usable email".
+  slauth's connector tokens stop carrying `email` in its plan 032; known
+  users are unaffected with or without it (#41).
+
 ## v2026.12.12
 
 Dependency and security updates since v2026.10.27.2. No migration, and no
