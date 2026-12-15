@@ -224,6 +224,29 @@ pub async fn mount_provider(server: &MockServer) {
         .await;
 }
 
+/// The `User-Agent` of each key-set fetch `idp` has answered, oldest first.
+pub async fn jwks_user_agents(idp: &MockServer) -> Vec<String> {
+    idp.received_requests()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.url.path() == "/jwks.json")
+        .map(|r| {
+            r.headers
+                .get(header::USER_AGENT)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// Whether a `User-Agent` names parcel the way stridelabs-auth's `AppName`
+/// writes it: `stridelabs-auth/<version> (parcel)`.
+pub fn names_parcel(user_agent: &str) -> bool {
+    user_agent.starts_with("stridelabs-auth/") && user_agent.ends_with(" (parcel)")
+}
+
 pub struct TestApp {
     pub router: Router,
     pub state: AppState,

@@ -20,6 +20,7 @@ use axum::http::header::CONTENT_LENGTH;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use stridelabs_auth::JwksCache;
 use stridelabs_mcp::{
     AuthMethod, McpAuthLayer, McpVerifier, Principal, ProtectedResource, ToolError, VerifyError,
 };
@@ -90,8 +91,21 @@ pub fn router(state: &AppState) -> Option<Router<AppState>> {
             async move { verify_api_token(&state, &raw).await }
         }
     };
-    let verifier = McpVerifier::new(&resource, mcp.jwks_url.as_str(), state.http.clone())
-        .with_credential(auth::TOKEN_FORMAT.prefix(), tokens);
+    // `McpVerifier::new`'s claim rules (nbf unchecked), over a key cache
+    // that names parcel to the provider. Only access tokens (RFC 9068's
+    // `typ: at+jwt`) are accepted: an ID token for this resource is refused
+    // as a bearer token. slauth types them so from v2026.12.15 (its plan
+    // 032), which this makes the oldest slauth parcel can work with.
+    let keys =
+        JwksCache::new(mcp.jwks_url.as_str(), state.http.clone()).with_app_name(&auth::APP_NAME);
+    let verifier = McpVerifier::with_cache(
+        &resource,
+        resource.claim_checks().with_nbf_validation(false),
+        keys,
+    )
+    .expect("the resource's own claim checks match it")
+    .with_access_token_type(true)
+    .with_credential(auth::TOKEN_FORMAT.prefix(), tokens);
     let config = stridelabs_mcp::server_config(&resource, Vec::<String>::new())
         .with_max_request_body_bytes(max_body_bytes(state));
 

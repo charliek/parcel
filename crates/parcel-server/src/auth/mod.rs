@@ -22,7 +22,7 @@ use axum::http::header::{AUTHORIZATION, ORIGIN};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, Method};
 use axum::response::{IntoResponse, Response};
-use stridelabs_auth::{bearer_token, PatFormat};
+use stridelabs_auth::{bearer_token, AppName, PatFormat};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -35,6 +35,12 @@ use crate::state::AppState;
 /// non-secret display prefix.
 pub static TOKEN_FORMAT: LazyLock<PatFormat> =
     LazyLock::new(|| PatFormat::new("pcl_").expect("`pcl_` is a valid token prefix"));
+
+/// Parcel's name in the `User-Agent` of the requests stridelabs-auth makes
+/// to a provider (its key fetches), so the provider's log shows which app
+/// asked: slauth reads it to see who still uses a shape it is retiring.
+pub static APP_NAME: LazyLock<AppName> =
+    LazyLock::new(|| AppName::new("parcel").expect("`parcel` is a valid app name"));
 
 /// How the caller authenticated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,7 +254,10 @@ pub async fn mcp_user(
         // The provider's allowed domains apply on every call, as they do
         // at every web sign-in, so narrowing them cuts connections off too.
         // The token's email counts only from a provider trusted to vouch
-        // for it; otherwise the one a verified sign-in stored.
+        // for it; otherwise, or when the token carries none (slauth releases
+        // `email` only to a grant holding that scope, so a connector's
+        // tokens have none), the one the last web sign-in stored. Each web
+        // sign-in asks for `email` and refreshes it.
         Some(user) => {
             let current = match email.as_deref() {
                 Some(e) if provider.trust_email => e,
