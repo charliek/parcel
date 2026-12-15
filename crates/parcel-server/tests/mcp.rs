@@ -10,7 +10,7 @@ use parcel_server::config::{Config, McpConfig};
 use parcel_types::CreatedToken;
 use serde_json::{json, Value};
 use stridelabs_auth::test_support::{TestClaims, TestKey};
-use stridelabs_mcp::test_support::access_token;
+use stridelabs_mcp::test_support::{access_token, AccessToken};
 use stridelabs_mcp::ProtectedResource;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -35,9 +35,15 @@ fn resource(app: &TestApp) -> ProtectedResource {
     ProtectedResource::new(RESOURCE, app.idp.uri(), ["parcel:read", "parcel:write"]).unwrap()
 }
 
+/// An access token for the MCP resource, typed `at+jwt` (RFC 9068) as
+/// slauth types them from v2026.12.15 (its plan 032).
+fn access(app: &TestApp) -> AccessToken {
+    access_token(&resource(app)).typ("at+jwt")
+}
+
 /// A slauth-style MCP access token for `sub`/`email` with `scopes`.
 fn mcp_token(app: &TestApp, sub: &str, email: &str, scopes: &[&str]) -> String {
-    access_token(&resource(app))
+    access(app)
         .subject(sub)
         .email(email)
         .scopes(scopes.iter().copied())
@@ -164,6 +170,75 @@ async fn metadata_and_challenge_point_at_the_provider() {
     assert_eq!(body["result"]["serverInfo"]["name"], "parcel");
 }
 
+/// Only access tokens are bearer tokens here: a JWT not typed `at+jwt`
+/// (RFC 9068) is refused even when its issuer, audience and signature are
+/// right, so an ID token can't stand in for one, nor can an access token
+/// from a slauth older than v2026.12.15.
+#[tokio::test]
+async fn only_tokens_typed_as_access_tokens_are_accepted() {
+    let app = mcp_app(|c| c.providers[0].trust_email = true).await;
+    known_user(&app, "sub-t", "tee@example.com").await;
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+
+    // An ID token's shape (typ JWT, identity claims, no scope), minted for
+    // this resource so that only its type can refuse it.
+    let id_token = TestKey::primary().mint(
+        &TestClaims::new(app.idp.uri(), RESOURCE)
+            .subject("sub-t")
+            .email("tee@example.com")
+            .build(),
+    );
+    let untyped = access(&app)
+        .subject("sub-t")
+        .scopes(["parcel:read"])
+        .without_typ()
+        .mint();
+    let older = access(&app)
+        .subject("sub-t")
+        .scopes(["parcel:read"])
+        .typ("JWT")
+        .mint();
+    for (what, token) in [
+        ("id token", id_token),
+        ("no typ", untyped),
+        ("typ JWT", older),
+    ] {
+        let (status, body, challenge) =
+            post_mcp(&app, "parcel.test", Some(&token), list.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{what}: {body}");
+        assert!(
+            challenge.is_some_and(|c| c.contains(r#"error="invalid_token""#)),
+            "{what}"
+        );
+    }
+
+    // The same subject's access token works, in either spelling of the type.
+    for typ in ["at+jwt", "application/at+jwt"] {
+        let token = access(&app)
+            .subject("sub-t")
+            .scopes(["parcel:read"])
+            .typ(typ)
+            .mint();
+        let (status, body, _) = post_mcp(&app, "parcel.test", Some(&token), list.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{typ}: {body}");
+    }
+}
+
+/// The key fetches name parcel to the provider, so slauth's log shows which
+/// app still uses a token shape it is retiring.
+#[tokio::test]
+async fn key_fetches_name_parcel() {
+    let app = mcp_app(|_| {}).await;
+    known_user(&app, "sub-n", "n@example.com").await;
+    let token = mcp_token(&app, "sub-n", "n@example.com", &["parcel:read"]);
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let (status, body, _) = post_mcp(&app, "parcel.test", Some(&token), list).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let agents = jwks_user_agents(&app.idp).await;
+    assert!(!agents.is_empty(), "the keys were fetched");
+    assert!(agents.iter().all(|a| names_parcel(a)), "{agents:?}");
+}
+
 /// A token whose `kid` the key cache has never seen, inside its refetch
 /// floor, may be a rotation not fetched yet: `503` (retry with the same
 /// token), not `401` (which would send the client back through sign-in).
@@ -184,7 +259,8 @@ async fn an_unseen_kid_is_unavailable_not_invalid() {
         .claim("scope", json!("parcel:read"))
         .claim("client_id", json!("parcel-claude"))
         .build();
-    let unseen = TestKey::secondary().mint_with_kid("never-published", &claims);
+    let unseen =
+        TestKey::secondary().mint_with_kid_and_typ("never-published", Some("at+jwt"), &claims);
     let (status, body, challenge) = post_mcp(&app, "parcel.test", Some(&unseen), list).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert!(
@@ -220,7 +296,8 @@ async fn an_empty_jwks_is_unavailable_not_invalid() {
         .claim("scope", json!("parcel:read"))
         .claim("client_id", json!("parcel-claude"))
         .build();
-    let token = TestKey::secondary().mint_with_kid("never-published", &claims);
+    let token =
+        TestKey::secondary().mint_with_kid_and_typ("never-published", Some("at+jwt"), &claims);
     let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
     let (status, body, challenge) = post_mcp(&app, "parcel.test", Some(&token), list).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
@@ -462,7 +539,7 @@ async fn a_first_connection_signs_in_only_when_the_provider_is_trusted() {
 /// What slauth's connector tokens look like from its plan 032 on: no
 /// `email` and no `name`, only the subject and scopes.
 fn mcp_token_without_email(app: &TestApp, sub: &str, scopes: &[&str]) -> String {
-    access_token(&resource(app))
+    access(app)
         .subject(sub)
         .without_email()
         .claim("name", Value::Null)
@@ -527,7 +604,7 @@ async fn a_known_user_without_an_email_in_the_token_is_untouched() {
 #[tokio::test]
 async fn a_stranger_with_an_email_is_signed_in_by_the_first_connection() {
     let app = slauth_mcp_app().await;
-    let token = access_token(&resource(&app))
+    let token = access(&app)
         .subject("sub-first")
         .email("First@Example.com")
         .claim("name", json!("Fay First"))

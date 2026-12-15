@@ -249,14 +249,17 @@ responses, `Host`-checked against the resource, RFC 9728 metadata at
 `/.well-known/oauth-protected-resource[/mcp]` naming the MCP provider, and
 RFC 6750 challenges. Off unless `PARCEL_MCP_ENABLED`; the provider is
 `PARCEL_MCP_PROVIDER` (default `slauth`), its keys `<issuer>/.well-known/jwks.json`.
-Supported with slauth: its access tokens carry the same `sub` as its ID
-tokens and register the resource as their audience. Okta or Keycloak would
-need both checked (Okta's custom servers, for one, put the login in `sub`).
+Supported with slauth from v2026.12.15 (its plan 032): its access tokens
+carry the same `sub` as its ID tokens, register the resource as their
+audience and are typed `at+jwt` (RFC 9068), which parcel requires, so an ID
+token is never a bearer token here. Okta or Keycloak would need all three
+checked (Okta's custom servers, for one, put the login in `sub`). The key
+fetches name the app (`User-Agent: stridelabs-auth/<version> (parcel)`).
 Requests are capped at 16 MiB (rmcp parses a whole request before a tool
 runs), and one over 1 MiB, or of unknown length, waits for an upload permit
 first, so concurrent publishes stay bounded as on the REST API.
 
-- **Credentials.** The provider's access tokens with `aud` = the resource URL
+- **Credentials.** The provider's access tokens (`typ: at+jwt`) with `aud` = the resource URL
   (so web-client tokens fail here and MCP tokens fail everywhere else), or a
   `pcl_` token under the REST API's rules (for clients that can only send a
   header). The token is stripped before any tool runs. A refusal is `401

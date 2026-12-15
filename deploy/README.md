@@ -144,7 +144,9 @@ shorten it for work setups) and pauses their API tokens after
 resource: slauth's `apps.yaml` lists `https://parcel.stridelabs.ai/mcp` under
 parcel's `mcp_resources` and registers the `parcel-claude` and
 `parcel-claude-code` connectors, so a slauth release carries any change to
-them. Nothing else to provision: the keys are the provider's JWKS
+them. parcel accepts only access tokens typed `at+jwt` (RFC 9068), which
+slauth issues from v2026.12.15: slauth can't roll back below that release
+while this parcel runs. Nothing else to provision: the keys are the provider's JWKS
 (`<issuer>/.well-known/jwks.json`, or `PARCEL_MCP_JWKS_URL`). Connecting
 assistants: the README's "Connect Claude". A disabled user, or one whose
 domain the provider no longer allows, is refused on the next call; people

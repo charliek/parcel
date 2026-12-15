@@ -188,6 +188,17 @@ async fn signs_in_through_the_provider() {
     assert_eq!(me.signed_in_with.as_deref(), Some("Test IdP"));
 }
 
+/// The ID token's key fetch names parcel to the provider.
+#[tokio::test]
+async fn the_key_fetch_names_parcel() {
+    let app = TestApp::new().await;
+    let r = sign_in_with(&app, &new_sub(), json!({})).await;
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    let agents = jwks_user_agents(&app.idp).await;
+    assert!(!agents.is_empty(), "the keys were fetched");
+    assert!(agents.iter().all(|a| names_parcel(a)), "{agents:?}");
+}
+
 #[tokio::test]
 async fn callbacks_that_dont_match_their_login_are_refused() {
     let app = TestApp::new().await;

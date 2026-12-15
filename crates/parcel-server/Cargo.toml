@@ -131,21 +131,24 @@ utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"], optional 
 # upload (Google's front end refuses an HTTP/1.1 POST without one). v0.11.3
 # is the sqlx 0.9.1 release: `require_local_url` refuses a non-loopback
 # `PGHOSTADDR`, and the Neon pooler check reads the SNI host on purpose.
-stridelabs-config = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3" }
-stridelabs-observability = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3" }
-stridelabs-http = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3", features = ["openapi"] }
+# v0.13.0 follows slauth's RFC 9068 access tokens (its plan 032): the
+# `typ: at+jwt` check the MCP verifier turns on, and the app name the
+# key fetches send in their `User-Agent`.
+stridelabs-config = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.13.0" }
+stridelabs-observability = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.13.0" }
+stridelabs-http = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.13.0", features = ["openapi"] }
 # `http`: the `AuthError -> AppError` bridge (`bearer_token` in auth/mod.rs).
-stridelabs-auth = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3", features = ["axum", "http"] }
-stridelabs-mcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3" }
+stridelabs-auth = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.13.0", features = ["axum", "http"] }
+stridelabs-mcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.13.0" }
 # DATABASE_URL checks before sqlx parses it, the lazy pool, Neon pooler
 # detection (migrations refuse it) and the sqlx log targets main.rs caps off.
 # It names no TLS feature: parcel's own sqlx `tls-rustls-aws-lc-rs` unifies in.
-stridelabs-postgres = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3" }
+stridelabs-postgres = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.13.0" }
 # The blob store's GCS client and its access tokens (storage/gcs.rs). It
 # builds no HTTP client: it takes parcel's reqwest (rustls on aws-lc-rs).
 # `service-account-key` signs a `GOOGLE_CREDENTIALS` key's RS256 assertion
 # through jsonwebtoken's `aws_lc_rs` backend, the one parcel already has.
-stridelabs-gcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3", features = ["service-account-key"] }
+stridelabs-gcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.13.0", features = ["service-account-key"] }
 # MCP server at /mcp (tools as an rmcp ServerHandler; stridelabs-mcp supplies
 # the auth boundary and the stateless transport). Same major as stridelabs-mcp,
 # whose API is rmcp's types. Never the `local` feature: it compiles the HTTP
@@ -163,6 +166,6 @@ tempfile = "3"
 # Capturing log output in tests (tests/search.rs: nothing a failed indexing
 # logs may carry page text).
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
-stridelabs-testing = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3", features = ["postgres"] }
-stridelabs-auth = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3", features = ["test-support"] }
-stridelabs-mcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.11.3", features = ["test-support"] }
+stridelabs-testing = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.13.0", features = ["postgres"] }
+stridelabs-auth = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.13.0", features = ["test-support"] }
+stridelabs-mcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.13.0", features = ["test-support"] }

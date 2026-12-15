@@ -206,7 +206,10 @@ impl Provider {
         // Keep the key cache across refreshes unless the JWKS moved.
         let jwks = match slot.as_ref() {
             Some(d) if d.jwks.jwks_url() == metadata.jwks_uri => d.jwks.clone(),
-            _ => Arc::new(JwksCache::new(metadata.jwks_uri.clone(), http.clone())),
+            _ => Arc::new(
+                JwksCache::new(metadata.jwks_uri.clone(), http.clone())
+                    .with_app_name(&crate::auth::APP_NAME),
+            ),
         };
         let metadata = Arc::new(metadata);
         *slot = Some(Discovered {
