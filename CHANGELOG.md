@@ -1,5 +1,23 @@
 # Changelog
 
+## v2026.12.15
+
+slauth's RFC 9068 access tokens (its plan 032, step 4 for parcel). No
+migration, and no environment variable changes.
+
+**Rollback floor:** this release accepts only access tokens typed `at+jwt`
+on `/mcp`, so slauth can't roll back below v2026.12.15 while it runs.
+
+### Changes
+- MCP: only access tokens typed `at+jwt` (RFC 9068) are bearer tokens. An
+  ID token, or an access token from a slauth older than v2026.12.15, is a
+  `401 invalid_token`. `pcl_` tokens are unchanged (#42).
+- The key fetches (MCP and the web sign-in's ID-token check) name the app:
+  `User-Agent: stridelabs-auth/0.13.0 (parcel)` (#42).
+
+### Updates
+- stridelabs-rust v0.13.0 (from v0.11.3), every stridelabs-* crate (#42).
+
 ## v2026.12.14
 
 One fix since v2026.12.12. No migration, and no environment variable
