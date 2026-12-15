@@ -154,8 +154,12 @@ async fn metadata_and_challenge_point_at_the_provider() {
         "{challenge}"
     );
 
-    // A token for the web client (aud = its client id) is no MCP token.
-    let web = TestKey::primary().mint(&TestClaims::new(app.idp.uri(), CLIENT_ID).build());
+    // A token for the web client (aud = its client id) is no MCP token. It
+    // is typed as an access token, so only its audience refuses it.
+    let web = TestKey::primary().mint_with_typ(
+        Some("at+jwt"),
+        &TestClaims::new(app.idp.uri(), CLIENT_ID).build(),
+    );
     let (status, _, challenge) = post_mcp(&app, "parcel.test", Some(&web), init.clone()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(challenge.unwrap().contains(r#"error="invalid_token""#));
