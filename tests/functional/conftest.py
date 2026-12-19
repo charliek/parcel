@@ -91,6 +91,11 @@ class Tenant:
     client_secret: str | None = None
     allowed_domains: str | None = None
     provider_logout: bool = False
+    #: slauth's two names for the app's API: the RFC 8707 ``resource`` the
+    #: server is configured to send (``AUTH_<ID>_RESOURCE``) and the older
+    #: ``audience`` word. Either asks for the same ``aud``, the word.
+    resource: str | None = None
+    audience: str | None = None
     issuer: str = ""
 
     def env(self) -> dict[str, str]:
@@ -106,6 +111,8 @@ class Tenant:
             env[f"{prefix}ALLOWED_DOMAINS"] = self.allowed_domains
         if self.provider_logout:
             env[f"{prefix}PROVIDER_LOGOUT"] = "true"
+        if self.resource:
+            env[f"{prefix}RESOURCE"] = self.resource
         return env
 
 
@@ -118,6 +125,13 @@ class MockIdp:
     what :meth:`profile` set for them; ``/token`` checks the client, the
     redirect URI and the PKCE verifier, and returns an RS256 ID token. Every
     request is recorded so tests can check what the server sent.
+
+    As slauth does: ``/authorize`` takes ``resource`` (RFC 8707) and the
+    older ``audience`` for the tenant's API, granting the same ``aud`` (the
+    audience word) for either, and the tenant's own audience when neither
+    is sent; a ``resource`` it doesn't know is a direct JSON 400
+    ``invalid_target``, never a redirect. Every answer sent back to the
+    redirect URI, success or error, carries ``iss`` (RFC 9207).
     """
 
     def __init__(self, tenants: list[Tenant]) -> None:
@@ -129,6 +143,8 @@ class MockIdp:
         self.authorize_requests: list[dict[str, str]] = []
         self.token_requests: list[dict] = []
         self.token_errors: list[str] = []
+        #: Claims of each access token issued (a JWT typed ``at+jwt``).
+        self.access_token_claims: list[dict] = []
         self._lock = threading.Lock()
         self._http = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.base = f"http://127.0.0.1:{self._http.server_port}"
@@ -144,8 +160,10 @@ class MockIdp:
     def profile(self, email: str, /, provider: str = "test", **claims) -> None:
         """How ``email`` signs in at ``provider`` from now on. Claims override
         the defaults (``sub``, ``email_verified: true``, a ``name``); special
-        keys: ``deny=True`` refuses the sign-in (``access_denied``), and
-        ``email_in_id_token=False`` leaves identity claims to ``userinfo``."""
+        keys: ``deny=True`` refuses the sign-in (``access_denied``),
+        ``email_in_id_token=False`` leaves identity claims to ``userinfo``, and
+        ``answer_iss`` is the ``iss`` the answer carries instead of the
+        issuer (``""``: none)."""
         with self._lock:
             self._profiles.setdefault((provider, email.lower()), {}).update(claims)
 
@@ -209,6 +227,17 @@ class MockIdp:
         self.authorize_requests.append({**q, "_tenant": tenant.id})
         if q.get("client_id") != tenant.client_id or not q.get("redirect_uri"):
             return 400, {}, "unknown client or no redirect_uri"
+        # slauth's one refusal that is not a redirect: the same fixed body for
+        # any resource that isn't this client's.
+        if "resource" in q and (tenant.resource is None or q["resource"] != tenant.resource):
+            return 400, {}, json.dumps(
+                {
+                    "error": "invalid_target",
+                    "error_description": "resource parameter is not a recognized MCP resource",
+                }
+            )
+        identity = self._identity(tenant.id, q.get("login_hint") or "")
+        answer_iss = identity.pop("answer_iss", tenant.issuer)
         problems = [
             q.get("response_type") != "code",
             "openid" not in q.get("scope", "").split(),
@@ -218,12 +247,19 @@ class MockIdp:
             not q.get("nonce"),
             not q.get("login_hint"),  # the mock has no login page
         ]
+        # `audience` still works, for the tenant's own API only.
+        problems.append("audience" in q and q["audience"] != tenant.audience)
         redirect = q["redirect_uri"]
+
+        def answer(**params: str) -> tuple[int, dict, str]:
+            if answer_iss:
+                params["iss"] = answer_iss
+            return 302, {"Location": f"{redirect}?{urlencode(params)}"}, ""
+
         if any(problems):
-            return 302, {"Location": f"{redirect}?{urlencode({'error': 'invalid_request', 'state': q.get('state', '')})}"}, ""
-        identity = self._identity(tenant.id, q["login_hint"])
+            return answer(error="invalid_request", state=q.get("state", ""))
         if identity.pop("deny", False):
-            return 302, {"Location": f"{redirect}?{urlencode({'error': 'access_denied', 'state': q['state']})}"}, ""
+            return answer(error="access_denied", state=q["state"])
         code = secrets.token_urlsafe(24)
         with self._lock:
             self._codes[code] = {
@@ -232,8 +268,10 @@ class MockIdp:
                 "nonce": q["nonce"],
                 "challenge": q["code_challenge"],
                 "identity": identity,
+                # Whichever parameter asked (or none): the same word.
+                "aud": [tenant.audience] if tenant.audience else [],
             }
-        return 302, {"Location": f"{redirect}?{urlencode({'code': code, 'state': q['state']})}"}, ""
+        return answer(code=code, state=q["state"])
 
     def _token(self, tenant: Tenant, form: dict[str, str], authorization: str | None) -> tuple[int, dict]:
         self.token_requests.append({**form, "_tenant": tenant.id, "_authorization": authorization})
@@ -267,9 +305,22 @@ class MockIdp:
         claims = {"sub": identity["sub"], "nonce": grant["nonce"]}
         if in_id_token:
             claims.update({k: v for k, v in identity.items() if k != "sub"})
-        access_token = secrets.token_urlsafe(24)
+        now = int(time.time())
+        at_claims = {
+            "iss": tenant.issuer,
+            "sub": identity["sub"],
+            "aud": grant["aud"],
+            "client_id": tenant.client_id,
+            "jti": secrets.token_urlsafe(12),
+            "iat": now,
+            "exp": now + 300,
+        }
+        access_token = jwt.encode(
+            at_claims, self.key, algorithm="RS256", headers={"kid": KID, "typ": "at+jwt"}
+        )
         with self._lock:
             self._access_tokens[access_token] = identity
+            self.access_token_claims.append(at_claims)
         return 200, {
             "access_token": access_token,
             "token_type": "Bearer",
@@ -341,7 +392,14 @@ class MockIdp:
 
 
 TENANTS = [
-    Tenant(id="test", label="Test IdP", client_id="parcel-functional"),
+    # Like slauth: the server names the API with `resource`.
+    Tenant(
+        id="test",
+        label="Test IdP",
+        client_id="parcel-functional",
+        resource="https://parcel.functional.test/api",
+        audience="parcel",
+    ),
     Tenant(
         id="corp",
         label="Corp SSO",

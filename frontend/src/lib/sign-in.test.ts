@@ -98,6 +98,7 @@ describe('signInError', () => {
     for (const code of [
       'denied',
       'expired',
+      'issuer',
       'domain',
       'unverified',
       'failed',
@@ -110,6 +111,11 @@ describe('signInError', () => {
     }
     expect(signInError('domain')?.description).toContain('email domain');
     expect(signInError('disabled')?.title).toBe('Your account is disabled');
+    // Its own words, not the generic failure's.
+    expect(signInError('issuer')).not.toEqual(signInError('failed'));
+    expect(signInError('issuer', 'Stride Labs')?.description).toContain(
+      'somewhere other than Stride Labs',
+    );
   });
 
   it('names the provider when the server says which one', () => {

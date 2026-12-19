@@ -69,6 +69,14 @@ async fn start_login(app: &TestApp, query: &str) -> Login {
     assert_eq!(q["client_id"], CLIENT_ID);
     assert_eq!(q["redirect_uri"], format!("{APP_ORIGIN}/auth/callback"));
     assert_eq!(q["code_challenge_method"], "S256");
+    // The API is named the RFC 8707 way only (slauth logs `audience` as a
+    // shape it will retire).
+    assert_eq!(
+        q.get("resource").map(String::as_str),
+        Some(API_RESOURCE),
+        "{authorize}"
+    );
+    assert!(!q.contains_key("audience"), "{authorize}");
     Login {
         cookie: cookie_named(&r, "__Host-parcel_login").expect("login cookie"),
         state: q["state"].clone(),
@@ -121,6 +129,16 @@ async fn sign_in_with(app: &TestApp, sub: &str, extra: Value) -> Response {
     )
     .await;
     callback(app, &login, &format!("?code=c0de&state={}", login.state)).await
+}
+
+/// How many code exchanges `idp` has answered.
+async fn token_requests(idp: &MockServer) -> usize {
+    idp.received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.url.path() == "/token")
+        .count()
 }
 
 fn new_sub() -> String {
@@ -235,7 +253,7 @@ async fn callbacks_that_dont_match_their_login_are_refused() {
     .await;
     assert_eq!(
         location(&r),
-        "/signin?return_to=%2Fp%2Fx&error=failed&provider=test"
+        "/signin?return_to=%2Fp%2Fx&error=issuer&provider=test"
     );
     // The provider said no.
     let r = callback(
@@ -248,6 +266,103 @@ async fn callbacks_that_dont_match_their_login_are_refused() {
         location(&r),
         "/signin?return_to=%2Fp%2Fx&error=denied&provider=test"
     );
+}
+
+/// A provider with no `resource` configured (Okta, Keycloak) is sent none,
+/// and no `audience` either.
+#[tokio::test]
+async fn resource_is_sent_only_when_configured() {
+    let app = TestApp::with_config(|c| c.providers[0].resource = None).await;
+    let r = get_with(&app, "/auth/login?return_to=/", None).await;
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    let authorize = url::Url::parse(&location(&r)).unwrap();
+    let keys: Vec<String> = authorize
+        .query_pairs()
+        .map(|(k, _)| k.into_owned())
+        .collect();
+    assert!(keys.iter().any(|k| k == "client_id"), "{authorize}");
+    assert!(
+        !keys.iter().any(|k| k == "resource" || k == "audience"),
+        "{authorize}"
+    );
+}
+
+/// RFC 9207 on the callback: `iss`, when the answer carries it, must be the
+/// issuer this sign-in went to, before anything else in the answer counts;
+/// success and error answers alike. Without `iss` the answer stands.
+#[tokio::test]
+async fn the_callback_checks_iss() {
+    let app = TestApp::new().await;
+    let ours = app.idp.uri();
+    let encode = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    let elsewhere = encode("https://evil.example");
+    let refused = "/signin?return_to=%2Fp%2Fx&error=issuer&provider=test";
+    let mut exchanges = 0;
+
+    // The answers that sign in come first: a refused one leaves its mounted
+    // token response unused, and it would answer a later exchange.
+    for (iss, signs_in) in [
+        (Some(encode(&ours)), true),
+        (None, true),
+        (Some(elsewhere.clone()), false),
+        // A near miss is still another issuer.
+        (Some(encode(&format!("{ours}/"))), false),
+    ] {
+        let login = start_login(&app, "?return_to=/p/x").await;
+        mount_token(
+            &app.idp,
+            &id_token(&ours, &login.nonce, &new_sub(), json!({})),
+        )
+        .await;
+        let iss_param = iss
+            .as_deref()
+            .map(|i| format!("&iss={i}"))
+            .unwrap_or_default();
+        let r = callback(
+            &app,
+            &login,
+            &format!("?code=c0de&state={}{iss_param}", login.state),
+        )
+        .await;
+        if signs_in {
+            exchanges += 1;
+            assert_eq!(location(&r), "/p/x", "success answer, iss {iss:?}");
+            assert!(cookie_named(&r, "__Host-parcel_session").is_some());
+        } else {
+            assert_eq!(location(&r), refused, "success answer, iss {iss:?}");
+            assert!(cookie_named(&r, "__Host-parcel_session").is_none());
+        }
+        // A refused answer's code is never exchanged.
+        assert_eq!(token_requests(&app.idp).await, exchanges, "iss {iss:?}");
+    }
+
+    // Error answers: the provider's own refusal is believed only from the
+    // provider this sign-in went to.
+    for (iss, expect) in [
+        (
+            Some(encode(&ours)),
+            "/signin?return_to=%2Fp%2Fx&error=denied&provider=test",
+        ),
+        (
+            None,
+            "/signin?return_to=%2Fp%2Fx&error=denied&provider=test",
+        ),
+        (Some(elsewhere.clone()), refused),
+    ] {
+        let login = start_login(&app, "?return_to=/p/x").await;
+        let iss_param = iss
+            .as_deref()
+            .map(|i| format!("&iss={i}"))
+            .unwrap_or_default();
+        let r = callback(
+            &app,
+            &login,
+            &format!("?error=access_denied&state={}{iss_param}", login.state),
+        )
+        .await;
+        assert_eq!(location(&r), expect, "error answer, iss {iss:?}");
+    }
+    assert_eq!(token_requests(&app.idp).await, exchanges);
 }
 
 #[tokio::test]

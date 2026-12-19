@@ -77,6 +77,10 @@ const ERRORS: Record<string, (provider: string) => SignInErrorText> = {
     description:
       'That sign-in expired or was already used, so it couldn’t be completed. Please start again.',
   }),
+  issuer: (provider) => ({
+    title: 'Sign-in stopped for your safety',
+    description: `The answer to that sign-in came from somewhere other than ${provider}, so Parcel didn’t trust it. Please start again; if it keeps happening, tell whoever runs this Parcel.`,
+  }),
   domain: (provider) => ({
     title: 'That account can’t sign in here',
     description: `Accounts with that email domain can’t sign in with ${provider}. Try another sign-in option, or a different account.`,

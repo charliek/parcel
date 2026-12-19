@@ -175,6 +175,21 @@ async fn callback(
     if !state_matches {
         return sign_in_page(&state, Some("expired"), Some(&tx.provider), &tx.return_to);
     }
+    let Some(provider) = state.provider(&tx.provider) else {
+        return sign_in_page(&state, Some("failed"), Some(&tx.provider), &tx.return_to);
+    };
+    // RFC 9207: an answer that names its issuer must name the one this
+    // sign-in went to, or another provider is answering in its place (the
+    // mix-up attack). Checked before anything else in the answer is
+    // believed, error answers included. An answer without `iss` passes:
+    // not every provider sends it.
+    if q.iss
+        .as_deref()
+        .is_some_and(|iss| iss != provider.config.issuer)
+    {
+        tracing::warn!(provider = %tx.provider, "sign-in refused: callback from another issuer");
+        return sign_in_page(&state, Some("issuer"), Some(&tx.provider), &tx.return_to);
+    }
     if let Some(error) = q.error.as_deref() {
         // OAuth error codes are `[a-z_]`; anything else is not worth logging raw.
         let logged: String = error
@@ -190,18 +205,9 @@ async fn callback(
         };
         return sign_in_page(&state, Some(code), Some(&tx.provider), &tx.return_to);
     }
-    let (Some(code), Some(provider)) = (q.code.as_deref(), state.provider(&tx.provider)) else {
+    let Some(code) = q.code.as_deref() else {
         return sign_in_page(&state, Some("failed"), Some(&tx.provider), &tx.return_to);
     };
-    // With several providers, a code must come back from the one this
-    // sign-in went to (RFC 9207's mix-up defense), when it names itself.
-    if q.iss
-        .as_deref()
-        .is_some_and(|iss| iss != provider.config.issuer)
-    {
-        tracing::warn!(provider = %tx.provider, "sign-in refused: callback from another issuer");
-        return sign_in_page(&state, Some("failed"), Some(&tx.provider), &tx.return_to);
-    }
 
     let signed_in = match provider
         .redeem(

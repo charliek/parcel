@@ -50,6 +50,9 @@ def test_sign_in_through_the_provider(server: Server):
     assert q["scope"].split() == ["openid", "email", "profile"]
     assert q["code_challenge_method"] == "S256"
     assert q["login_hint"] == email
+    # The API by its RFC 8707 name, never the older `audience`.
+    assert q["resource"] == tenant.resource
+    assert "audience" not in q
     assert len(q["state"]) >= 32 and len(q["nonce"]) >= 32 and q["state"] != q["nonce"]
     login_cookie = login.headers["set-cookie"]
     assert login_cookie.startswith("parcel_login=")
@@ -60,6 +63,8 @@ def test_sign_in_through_the_provider(server: Server):
     # signs the browser in.
     at_provider = httpx.get(authorize)
     assert at_provider.status_code == 302
+    # The answer names its issuer (RFC 9207), as slauth's do.
+    assert query_of(at_provider.headers["location"])["iss"] == tenant.issuer
     callback = browser.get(at_provider.headers["location"])
     assert callback.status_code == 303
     assert callback.headers["location"] == "/p/abcdefghijkm?v=2"
@@ -79,6 +84,9 @@ def test_sign_in_through_the_provider(server: Server):
     digest = hashlib.sha256(redeemed["code_verifier"].encode()).digest()
     assert base64.urlsafe_b64encode(digest).rstrip(b"=").decode() == q["code_challenge"]
 
+    # The provider's access token is for the app's API word, as before.
+    assert server.idp.access_token_claims[-1]["aud"] == ["parcel"]
+
     me = browser.me()
     assert me.status_code == 200, me.text
     assert (me.json()["email"], me.json()["name"]) == (email, "Ada Lovelace")
@@ -88,6 +96,74 @@ def test_sign_in_through_the_provider(server: Server):
     replay = browser.get(at_provider.headers["location"])
     assert signin_error(replay) == "expired"
     browser.close()
+
+
+def test_resource_goes_only_to_a_provider_configured_with_one(server: Server):
+    email = unique_email("Okta", "corp.example")
+    with Browser(server, email) as browser:
+        login = browser.get(
+            "/auth/login", params={"provider": "corp", "login_hint": email}
+        )
+        q = query_of(login.headers["location"])
+        assert q["client_id"] == "parcel-corp"
+        assert "resource" not in q and "audience" not in q
+
+
+def test_the_mock_provider_takes_resource_and_audience_like_slauth(server: Server):
+    """The fake behind every functional sign-in answers as slauth does, so a
+    wrong value would fail here rather than only in production."""
+    tenant = server.idp.tenants["test"]
+    base = {
+        "response_type": "code",
+        "client_id": tenant.client_id,
+        "redirect_uri": f"{server.app_url}/auth/callback",
+        "scope": "openid email profile",
+        "state": "s" * 32,
+        "nonce": "n" * 32,
+        "code_challenge": "c" * 43,
+        "code_challenge_method": "S256",
+        "login_hint": unique_email("Fake"),
+    }
+
+    def authorize(**extra: str) -> httpx.Response:
+        return httpx.get(f"{tenant.issuer}/authorize", params={**base, **extra})
+
+    # resource, audience or neither: a code, the same audience, and iss.
+    for extra in ({"resource": tenant.resource}, {"audience": "parcel"}, {}):
+        answer = authorize(**extra)
+        assert answer.status_code == 302, (extra, answer.text)
+        back = query_of(answer.headers["location"])
+        assert back["iss"] == tenant.issuer and "code" in back, extra
+        assert server.idp._codes[back["code"]]["aud"] == ["parcel"], extra
+    # A resource it doesn't know: raw JSON, not a redirect.
+    for wrong in ("https://parcel.stridelabs.ai/api", tenant.resource + "/"):
+        answer = authorize(resource=wrong)
+        assert answer.status_code == 400 and "location" not in answer.headers
+        assert answer.json()["error"] == "invalid_target"
+    # Another app's audience word is the provider's own error, with iss.
+    back = query_of(authorize(audience="slaudio").headers["location"])
+    assert (back["error"], back["iss"]) == ("invalid_request", tenant.issuer)
+
+
+def test_the_callback_checks_iss(server: Server):
+    """RFC 9207: an answer naming another issuer is refused before its code
+    is redeemed, and before its error is believed; one naming none stands."""
+    exchanges = len(server.idp.token_requests)
+
+    def answer(**profile) -> str | None:
+        email = unique_email("Iss")
+        server.idp.profile(email, **profile)
+        with Browser(server, email) as browser:
+            return signin_error(server.begin_sign_in(browser, email, return_to="/x"))
+
+    elsewhere = "https://auth.elsewhere.example"
+    assert answer(answer_iss=elsewhere) == "issuer"
+    assert answer(answer_iss=elsewhere, deny=True) == "issuer"
+    assert len(server.idp.token_requests) == exchanges, "no refused code was redeemed"
+    assert answer(deny=True) == "denied"
+    assert answer(answer_iss="", deny=True) == "denied"
+    assert answer(answer_iss="") is None  # signed in
+    assert answer() is None
 
 
 def test_unsafe_return_to_lands_home(server: Server):
