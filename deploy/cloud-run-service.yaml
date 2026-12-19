@@ -54,6 +54,11 @@ spec:
               value: parcel
             - name: AUTH_SLAUTH_LABEL
               value: Stride Labs
+            # RFC 8707 `resource`: slauth's apps.yaml names Parcel's API
+            # https://<app domain>/api in each environment. A value slauth
+            # doesn't know is a raw JSON 400 at sign-in (tests/resource_values.rs).
+            - name: AUTH_SLAUTH_RESOURCE
+              value: https://${APP_DOMAIN}/api
             # MCP at ${APP_DOMAIN}/mcp; slauth registers the resource and the
             # parcel-claude / parcel-claude-code connectors (apps.yaml).
             - name: PARCEL_MCP_ENABLED

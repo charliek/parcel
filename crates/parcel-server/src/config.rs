@@ -84,6 +84,12 @@ pub struct ProviderConfig {
     /// `end_session_endpoint`). Off by default: leaving Parcel shouldn't end
     /// someone's company-wide SSO session. On for `slauth`.
     pub provider_logout: bool,
+    /// RFC 8707 `resource` sent with the authorization request, naming
+    /// Parcel's API to the provider (slauth's `api.resources` entry for this
+    /// environment). Off unless set: most providers don't know the
+    /// parameter, and slauth answers a value it doesn't know with a bare
+    /// JSON 400, not a redirect back here.
+    pub resource: Option<String>,
 }
 
 impl ProviderConfig {
@@ -212,6 +218,7 @@ impl Default for Config {
                 trust_email: true,
                 scopes: DEFAULT_SCOPES.into(),
                 provider_logout: true,
+                resource: None,
             }],
             session_ttl: Duration::from_secs(7 * 24 * 3600),
             token_login_max_age: Some(Duration::from_secs(30 * 24 * 3600)),
@@ -743,6 +750,29 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
         }
         let trust_email = env.parse(&var("TRUST_EMAIL"), legacy, errs);
         let provider_logout = env.parse(&var("PROVIDER_LOGOUT"), legacy, errs);
+        let resource = env
+            .get(&var("RESOURCE"))
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty());
+        if let Some(r) = &resource {
+            // RFC 8707 §2: an absolute URI without a fragment. https, as the
+            // issuer, except in development. It is sent exactly as written,
+            // so it must also be written as the URL parser would: a value
+            // the parser repairs (`https:/host/api`, an upper-case host)
+            // would pass here and reach the provider unrepaired.
+            match Url::parse(r) {
+                Ok(url)
+                    if url.as_str() == r
+                        && url.fragment().is_none()
+                        && (url.scheme() == "https"
+                            || (url.scheme() == "http" && app_env == AppEnv::Development)) => {}
+                _ => errs.push(
+                    var("RESOURCE"),
+                    "must be an https URL in canonical form, without a fragment \
+                     (http is allowed only in development)",
+                ),
+            }
+        }
         providers.push(ProviderConfig {
             label: env.get(&var("LABEL")).unwrap_or_else(|| id.clone()),
             issuer,
@@ -756,6 +786,7 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
                 .get(&var("SCOPES"))
                 .unwrap_or_else(|| DEFAULT_SCOPES.to_string()),
             provider_logout,
+            resource,
             id,
         });
     }
@@ -978,6 +1009,65 @@ mod tests {
         );
         assert!(p.trust_email, "slauth sends no email_verified");
         assert!(p.client_secret.is_none());
+    }
+
+    #[test]
+    fn resource_is_off_unless_set() {
+        let c = load(&[]).unwrap();
+        assert_eq!(c.providers[0].resource, None);
+        let c = load(&[("AUTH_SLAUTH_RESOURCE", " ")]).unwrap();
+        assert_eq!(c.providers[0].resource, None, "empty counts as unset");
+        let c = load(&[(
+            "AUTH_SLAUTH_RESOURCE",
+            " https://parcel.local.stridelabs.ai/api ",
+        )])
+        .unwrap();
+        assert_eq!(
+            c.providers[0].resource.as_deref(),
+            Some("https://parcel.local.stridelabs.ai/api")
+        );
+        // Per provider: one with a resource, one without.
+        let c = load(&[
+            ("AUTH_PROVIDERS", "slauth,okta"),
+            ("AUTH_SLAUTH_RESOURCE", "https://parcel.example/api"),
+            ("AUTH_OKTA_ISSUER", "https://acme.okta.com"),
+            ("AUTH_OKTA_CLIENT_ID", "0oa1"),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.provider("slauth").unwrap().resource.as_deref(),
+            Some("https://parcel.example/api")
+        );
+        assert_eq!(c.provider("okta").unwrap().resource, None);
+    }
+
+    #[test]
+    fn bad_resources_are_reported() {
+        for bad in [
+            "parcel",
+            "/api",
+            "ftp://parcel.example/api",
+            "https://p.example/api#x",
+            // Repaired by the parser, then sent as written.
+            "https:/parcel.example/api",
+            "https://Parcel.example/api",
+            "https://parcel.example:443/api",
+            "https://parcel.example/a/../api",
+        ] {
+            let err = load(&[("AUTH_SLAUTH_RESOURCE", bad)])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("AUTH_SLAUTH_RESOURCE"), "{bad}: {err}");
+        }
+        // http only in development, as for the issuer.
+        assert!(load(&[("AUTH_SLAUTH_RESOURCE", "http://127.0.0.1:9/api")]).is_ok());
+        let err = load(&[
+            ("APP_ENV", "production"),
+            ("AUTH_SLAUTH_RESOURCE", "http://parcel.example/api"),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("AUTH_SLAUTH_RESOURCE"), "{err}");
     }
 
     #[test]

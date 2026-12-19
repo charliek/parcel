@@ -246,6 +246,12 @@ impl Provider {
             if let Some(hint) = login_hint {
                 q.append_pair("login_hint", hint);
             }
+            // RFC 8707, never the older `audience`: slauth grants the same
+            // `aud` (its word for Parcel) for either, and logs `audience` as
+            // a shape it will retire. Nothing here reads that token's `aud`.
+            if let Some(resource) = &self.config.resource {
+                q.append_pair("resource", resource);
+            }
         }
         Ok(url.into())
     }

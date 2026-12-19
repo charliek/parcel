@@ -110,7 +110,7 @@ authorization code flow; PKCE is used either way):
 |---|---|---|
 | Okta | `https://<org>.okta.com` (org server; a custom server like `…/oauth2/default` works too) | App integration → OIDC → Web Application. Assign it to the people or groups who may sign in. |
 | Keycloak | `https://<host>/realms/<realm>` | Client authentication on, standard flow, PKCE method S256. `dev/keycloak/` has a local example. |
-| slauth | `https://auth….stridelabs.ai` | The public `parcel` client; no secret. |
+| slauth | `https://auth….stridelabs.ai` | The public `parcel` client; no secret. `AUTH_SLAUTH_RESOURCE` (RFC 8707) names Parcel's API: `https://<app domain>/api`, exactly as slauth's `apps.yaml` has it for that environment (`cloud-run-service.yaml` derives it from `APP_DOMAIN`). A value slauth doesn't know is a raw JSON 400 `invalid_target` at sign-in, and an older slauth than v2026.12.15.2 refuses any. Leave `AUTH_<ID>_RESOURCE` unset for other providers. |
 
 Then, for example:
 

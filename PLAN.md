@@ -705,8 +705,8 @@ mapper). The browser never holds a provider token, and none are stored.
 
 | Endpoint (app host, outside `/api/v1`) | What |
 |---|---|
-| `GET /auth/login?provider=&return_to=&login_hint=` | 303 to the provider. Sets a signed, 10-minute `__Host-parcel_login` cookie (`parcel_login` on http dev origins; `SameSite=Lax`; `__Host-` so a sibling subdomain can't plant one) holding provider, state, nonce, PKCE verifier and `return_to` (a same-site path). `provider` may be omitted when only one is configured. |
-| `GET /auth/callback?code=&state=` | Checks the cookie and state, redeems the code, applies the provider's policy, signs the user in, 303 to `return_to`. Failures 303 to `/signin?error=<code>` (`denied`, `expired`, `domain`, `unverified`, `failed`, `unavailable` — provider unreachable, `disabled`). |
+| `GET /auth/login?provider=&return_to=&login_hint=` | 303 to the provider, with RFC 8707 `resource` when the provider has one configured (`AUTH_<ID>_RESOURCE`; slauth's name for Parcel's API, never the older `audience`). Sets a signed, 10-minute `__Host-parcel_login` cookie (`parcel_login` on http dev origins; `SameSite=Lax`; `__Host-` so a sibling subdomain can't plant one) holding provider, state, nonce, PKCE verifier and `return_to` (a same-site path). `provider` may be omitted when only one is configured. |
+| `GET /auth/callback?code=&state=&iss=` | Checks the cookie and state, then `iss` (RFC 9207: when present it must be the issuer this sign-in went to, on a success or an error answer, before anything else is believed), redeems the code, applies the provider's policy, signs the user in, 303 to `return_to`. Failures 303 to `/signin?error=<code>` (`denied`, `expired`, `issuer` — answered by another issuer, `domain`, `unverified`, `failed`, `unavailable` — provider unreachable, `disabled`). |
 | `POST /auth/logout[?everywhere=true]` | Clears the session; `everywhere` also ends every other session of the user. Returns `{"redirect"}`: the provider's `end_session_endpoint` (with the ID token hint, kept in an `HttpOnly` cookie scoped to `Path=/auth/logout`) or `/`. |
 
 **Sessions are a signed cookie, not a table.** `__Host-parcel_session`

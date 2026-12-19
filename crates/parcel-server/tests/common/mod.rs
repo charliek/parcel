@@ -43,6 +43,9 @@ pub const CLIENT_ID: &str = "parcel";
 /// Prefix of the stand-in credential [`user_token`] returns.
 const TEST_USER: &str = "test-user:";
 pub const APP_ORIGIN: &str = "https://parcel.test";
+/// The RFC 8707 `resource` the test provider is configured to send, as
+/// slauth names Parcel's API (`https://<app host>/api`).
+pub const API_RESOURCE: &str = "https://parcel.test/api";
 pub const CONTENT_HOST: &str = "content.parcel.test";
 
 const ADMIN_URL_DEFAULT: &str = "postgres://postgres:localdev@localhost:5439/postgres";
@@ -193,6 +196,7 @@ pub fn test_config(issuer: &str) -> Config {
             trust_email: false,
             scopes: "openid email profile".into(),
             provider_logout: false,
+            resource: Some(API_RESOURCE.into()),
         }],
         blob_backend: parcel_server::config::BlobBackend::Memory,
         ..Config::default()

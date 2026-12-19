@@ -15,6 +15,11 @@ processes:
   backend:
     cmd: mise exec -- cargo run -p parcel-server -- serve
     depends_on: [postgres]
+    env:
+      # RFC 8707 `resource` for local slauth: exactly its apps.yaml value
+      # (parcel, api.resources.local), or slauth answers raw JSON 400
+      # invalid_target. Here rather than in .env so an older .env gets it.
+      AUTH_SLAUTH_RESOURCE: https://parcel.local.stridelabs.ai/api
   frontend: cd frontend && bun run dev --port 5178
 proxy:
   enabled: true
