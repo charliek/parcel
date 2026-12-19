@@ -223,13 +223,15 @@ class MockIdp:
             ]
         }
 
-    def _authorize(self, tenant: Tenant, q: dict[str, str]) -> tuple[int, dict, str]:
+    def _authorize(
+        self, tenant: Tenant, q: dict[str, str], resources: list[str]
+    ) -> tuple[int, dict, str]:
         self.authorize_requests.append({**q, "_tenant": tenant.id})
         if q.get("client_id") != tenant.client_id or not q.get("redirect_uri"):
             return 400, {}, "unknown client or no redirect_uri"
         # slauth's one refusal that is not a redirect: the same fixed body for
-        # any resource that isn't this client's.
-        if "resource" in q and (tenant.resource is None or q["resource"] != tenant.resource):
+        # any resource that isn't this client's, wherever it is in the query.
+        if any(r != tenant.resource for r in resources):
             return 400, {}, json.dumps(
                 {
                     "error": "invalid_target",
@@ -351,14 +353,14 @@ class MockIdp:
                 self.end_headers()
                 self.wfile.write(raw)
 
-            def _route(self) -> tuple[Tenant | None, str, dict[str, str]]:
+            def _route(self) -> tuple[Tenant | None, str, dict[str, list[str]]]:
                 parts = urlsplit(self.path)
                 tenant_id, _, rest = parts.path.lstrip("/").partition("/")
-                query = {k: v[0] for k, v in parse_qs(parts.query).items()}
-                return idp.tenants.get(tenant_id), rest, query
+                return idp.tenants.get(tenant_id), rest, parse_qs(parts.query)
 
             def do_GET(self):  # noqa: N802 (http.server naming)
-                tenant, rest, query = self._route()
+                tenant, rest, multi = self._route()
+                query = {k: v[0] for k, v in multi.items()}
                 if tenant is None:
                     return self._send(404, {"error": "no such tenant"})
                 if rest == ".well-known/openid-configuration":
@@ -366,7 +368,9 @@ class MockIdp:
                 if rest == "jwks.json":
                     return self._send(200, idp._jwks())
                 if rest == "authorize":
-                    status, headers, text = idp._authorize(tenant, query)
+                    status, headers, text = idp._authorize(
+                        tenant, query, multi.get("resource", [])
+                    )
                     return self._send(status, text, headers)
                 if rest == "userinfo":
                     return self._send(*idp._userinfo(self.headers.get("Authorization")))

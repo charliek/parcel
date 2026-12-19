@@ -135,11 +135,15 @@ def test_the_mock_provider_takes_resource_and_audience_like_slauth(server: Serve
         back = query_of(answer.headers["location"])
         assert back["iss"] == tenant.issuer and "code" in back, extra
         assert server.idp._codes[back["code"]]["aud"] == ["parcel"], extra
-    # A resource it doesn't know: raw JSON, not a redirect.
+    # A resource it doesn't know, alone or beside ours: raw JSON, not a redirect.
     for wrong in ("https://parcel.stridelabs.ai/api", tenant.resource + "/"):
-        answer = authorize(resource=wrong)
-        assert answer.status_code == 400 and "location" not in answer.headers
-        assert answer.json()["error"] == "invalid_target"
+        for resources in ([wrong], [tenant.resource, wrong], [wrong, tenant.resource]):
+            answer = httpx.get(
+                f"{tenant.issuer}/authorize",
+                params=[*base.items(), *(("resource", r) for r in resources)],
+            )
+            assert answer.status_code == 400 and "location" not in answer.headers, resources
+            assert answer.json()["error"] == "invalid_target"
     # Another app's audience word is the provider's own error, with iss.
     back = query_of(authorize(audience="slaudio").headers["location"])
     assert (back["error"], back["iss"]) == ("invalid_request", tenant.issuer)

@@ -756,15 +756,20 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
             .filter(|r| !r.is_empty());
         if let Some(r) = &resource {
             // RFC 8707 §2: an absolute URI without a fragment. https, as the
-            // issuer, except in development.
+            // issuer, except in development. It is sent exactly as written,
+            // so it must also be written as the URL parser would: a value
+            // the parser repairs (`https:/host/api`, an upper-case host)
+            // would pass here and reach the provider unrepaired.
             match Url::parse(r) {
                 Ok(url)
-                    if url.fragment().is_none()
+                    if url.as_str() == r
+                        && url.fragment().is_none()
                         && (url.scheme() == "https"
                             || (url.scheme() == "http" && app_env == AppEnv::Development)) => {}
                 _ => errs.push(
                     var("RESOURCE"),
-                    "must be an https URL without a fragment (http is allowed only in development)",
+                    "must be an https URL in canonical form, without a fragment \
+                     (http is allowed only in development)",
                 ),
             }
         }
@@ -1043,6 +1048,11 @@ mod tests {
             "/api",
             "ftp://parcel.example/api",
             "https://p.example/api#x",
+            // Repaired by the parser, then sent as written.
+            "https:/parcel.example/api",
+            "https://Parcel.example/api",
+            "https://parcel.example:443/api",
+            "https://parcel.example/a/../api",
         ] {
             let err = load(&[("AUTH_SLAUTH_RESOURCE", bad)])
                 .unwrap_err()
