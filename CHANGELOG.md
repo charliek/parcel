@@ -1,5 +1,28 @@
 # Changelog
 
+## v2026.12.19
+
+The web sign-in names Parcel's API to slauth the RFC 8707 way, and checks
+RFC 9207 `iss` on every callback (slauth's plan 032, step 7 for parcel's
+web sign-in). No migration. One new environment variable,
+`AUTH_<ID>_RESOURCE`, which production sets for slauth.
+
+**Rollback floor:** with `AUTH_SLAUTH_RESOURCE` set, slauth can't roll
+back below v2026.12.15.2: an older slauth answers every `resource` with a
+400.
+
+### Changes
+- Sign-in: `AUTH_<ID>_RESOURCE` (off unless set) sends RFC 8707 `resource`
+  on the authorization request. Parcel never sends `audience`. Production
+  sets `AUTH_SLAUTH_RESOURCE=https://${APP_DOMAIN}/api` (that is,
+  `https://parcel.stridelabs.ai/api`) and the local stack (prox.yaml)
+  `https://parcel.local.stridelabs.ai/api`. These are exactly slauth's values,
+  because slauth answers an unknown resource with a raw JSON 400. slauth's
+  token `aud` stays `["parcel"]` (#43).
+- Sign-in: the callback's `iss`, when present, must be the issuer the
+  sign-in went to. This now applies to error answers too, not only before
+  a code is redeemed. A mismatch has its own message (`error=issuer`) (#43).
+
 ## v2026.12.15
 
 slauth's RFC 9068 access tokens (its plan 032, step 4 for parcel). No
