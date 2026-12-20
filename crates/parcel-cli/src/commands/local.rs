@@ -5,51 +5,45 @@ use anyhow::Result;
 use crate::cli::{ConfigCommand, SkillCommand, SkillInstallArgs};
 use crate::config::{self, ServerSource, Settings, TokenSource};
 use crate::output;
-use crate::skill::{self, Outcome};
+use crate::skill;
 
-pub fn skill(command: SkillCommand) -> Result<()> {
+pub fn skill(command: Option<SkillCommand>) -> Result<()> {
+    let Some(command) = command else {
+        use clap::CommandFactory;
+        let mut cli = crate::cli::Cli::command();
+        cli.build();
+        let help = cli.find_subcommand_mut("skill").unwrap().render_help();
+        return output::print(&format!("{help}\n"));
+    };
     match command {
         SkillCommand::Install(args) => skill_install(args),
         SkillCommand::Show => output::print(skill::skill_md()),
         SkillCommand::Path => {
-            let path = skill::claude_skill_dir(&skill::home_dir()?).join("SKILL.md");
+            let path = skill::agents_skill_dir(&skill::home_dir()?).join("SKILL.md");
             output::print(&format!("{}\n", path.display()))
         }
     }
 }
 
 fn skill_install(args: SkillInstallArgs) -> Result<()> {
-    let mut dirs = Vec::new();
-    if let Some(dir) = &args.dir {
-        dirs.push(dir.clone());
-    } else {
-        let root = if args.project {
-            std::env::current_dir()?
-        } else {
-            skill::home_dir()?
-        };
-        dirs.push(skill::claude_skill_dir(&root));
-        if args.agents {
-            dirs.push(skill::agents_skill_dir(&root));
-        }
+    let json = args.json;
+    let result = skill::install(args)?;
+    if json {
+        return output::print(&format!("{}\n", serde_json::to_string(&result)?));
     }
-
-    let done = skill::install(&dirs, args.force)?;
-    let mut out = String::new();
-    for (path, outcome) in &done {
-        let verb = match outcome {
-            Outcome::Wrote => "wrote    ",
-            Outcome::Unchanged => "unchanged",
-        };
-        out.push_str(&format!("{verb} {}\n", path.display()));
+    let mut out = format!(
+        "{} parcel skill ({}) at {}\n",
+        result.status,
+        result.scope,
+        result.dir.display()
+    );
+    if let (Some(link), Some(target)) = (result.link, result.target) {
+        out.push_str(&format!("  {} -> {}\n", link.display(), target.display()));
     }
-    let readers = if args.dir.is_some() {
-        "point your agent at that directory"
-    } else {
-        "Claude Code, craze and opencode will pick it up in new sessions"
-    };
-    out.push_str(&format!("Installed the parcel skill; {readers}.\n"));
-    output::print(&out)
+    if let Some(note) = result.note {
+        eprintln!("note: {note}");
+    }
+    output::print(&output::printable(&out))
 }
 
 pub fn config(mut settings: Settings, command: ConfigCommand) -> Result<()> {

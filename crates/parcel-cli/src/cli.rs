@@ -106,8 +106,10 @@ pub enum Command {
     #[command(subcommand, after_help = DATA_HELP)]
     Data(DataCommand),
     /// Install or print the bundled agent skill
-    #[command(subcommand)]
-    Skill(SkillCommand),
+    Skill {
+        #[command(subcommand)]
+        command: Option<SkillCommand>,
+    },
     /// Show or change CLI configuration
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -814,7 +816,7 @@ pub struct DataUpdateArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum SkillCommand {
-    /// Write the skill to ~/.claude/skills/parcel/ (read by Claude Code, craze and opencode)
+    /// Install or refresh ~/.agents/skills/parcel and link it into ~/.claude/skills
     Install(SkillInstallArgs),
     /// Print SKILL.md
     Show,
@@ -824,18 +826,27 @@ pub enum SkillCommand {
 
 #[derive(Debug, Args)]
 pub struct SkillInstallArgs {
-    /// Also write ~/.agents/skills/parcel/
-    #[arg(long)]
+    /// Compatibility flag. The .agents copy is now standard
+    #[arg(long, hide = true)]
     pub agents: bool,
-    /// Write ./.claude/skills/parcel/ (this project) instead of your home directory
+    /// Install in ./.agents/skills/parcel without a Claude link by default
     #[arg(long)]
     pub project: bool,
-    /// Write SKILL.md and references/ into DIR itself
-    #[arg(long, value_name = "DIR", conflicts_with_all = ["project", "agents"])]
+    /// Also create the Claude Code link for a project (default for user installs)
+    #[arg(long, conflicts_with = "no_claude")]
+    pub claude: bool,
+    /// Leave the Claude Code path untouched
+    #[arg(long)]
+    pub no_claude: bool,
+    /// Export files directly into DIR without a managed install or link
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["project", "agents", "claude", "no_claude"])]
     pub dir: Option<PathBuf>,
-    /// Overwrite files that differ from the bundled skill
+    /// Replace unmanaged skill directories (including extra files), files or links
     #[arg(long)]
     pub force: bool,
+    /// Print one JSON object on success or failure
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Subcommand)]

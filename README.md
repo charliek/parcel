@@ -2,8 +2,7 @@
 
 Publish an HTML page — or a folder of them, with scripts, styles, data, images
 and fonts — and get back a private link that renders it in a sandbox. Parcel
-is a self-hosted take on "artifacts": made for coding agents (Claude Code,
-craze, opencode) as much as for people.
+is a self-hosted publishing tool for people and coding agents.
 
 - **Private by default, easy to share.** Sign in through slauth, Okta,
   Keycloak or any OIDC provider (several at once, e.g. one per office). Share
@@ -34,7 +33,7 @@ parcel cat k3m9x2qtw8ra                   # read it back
 parcel share k3m9x2qtw8ra ada@acme.com --role commenter
 parcel comments list k3m9x2qtw8ra         # feedback left in the viewer
 parcel data set k3m9x2qtw8ra stats today '{"visits": 42}'
-parcel skill install                      # teach Claude Code / craze / opencode
+parcel skill install                      # install or refresh the bundled agent skill
 ```
 
 ## Install the CLI
@@ -44,6 +43,33 @@ brew install charliek/tap/parcel            # macOS / Linux (once released)
 sudo apt install parcel                     # via https://apt.stridelabs.ai (once released)
 cargo install --locked --path crates/parcel-cli   # from source, today
 ```
+
+## Install the agent skill
+
+Choose one way to manage the [Parcel CLI skill](skills/parcel/SKILL.md) per
+scope. All three use the same files and require the `parcel` executable.
+
+| Installer | Install | Refresh |
+|---|---|---|
+| Parcel CLI, offline | `parcel skill install` | Upgrade the CLI and rerun the same command |
+| Skills CLI, from GitHub | `npx skills add charliek/parcel --skill parcel` | `npx skills update parcel` in the same scope |
+| Claude Code | Add the marketplace below and install `parcel@parcel` | Update the plugin in Claude Code |
+
+The Parcel CLI writes one copy to `~/.agents/skills/parcel/` for agents such as
+Codex and Craze. Claude Code gets a relative link at `~/.claude/skills/parcel`.
+Use `--no-claude` if Claude already gets the skill through the plugin. For
+a checkout, run `parcel skill install --project` (add `--claude` for a link).
+Start a new agent session after installing.
+
+**Upgrading from the old layout?** Previous releases wrote a real directory
+under `.claude` and optionally a second copy under `.agents`. Back up any
+edits and move those directories aside before installing. Use `--force` only
+if you want to replace the entire selected skill directories. See the
+[installer reference](skills/parcel/references/cli.md#skill-install) for flags and JSON.
+
+Run `npx skills add charliek/parcel --list` to see both skills. Select
+`parcel-mcp` only for agents with the Parcel MCP tools configured. Installing
+a skill with npx does not register a server.
 
 ## Use it from Claude
 

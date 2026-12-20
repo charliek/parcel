@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `parcel skill install` installs and refreshes a single managed copy under
+  `~/.agents/skills/parcel/` and links it into Claude Code. Project installs
+  now default to `./.agents` only. Add `--claude` for the project link.
+  Back up and move aside old unmarked copies before migrating. See the
+  [installer reference](skills/parcel/references/cli.md#skill-install).
+
 ## v2026.12.19
 
 The web sign-in names Parcel's API to slauth the RFC 8707 way, and checks

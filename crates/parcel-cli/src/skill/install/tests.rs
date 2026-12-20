@@ -1,0 +1,255 @@
+use super::*;
+use std::os::unix::fs::symlink;
+use tempfile::tempdir;
+
+fn assert_clean(root: &Path) {
+    for entry in walkdir::WalkDir::new(root) {
+        let entry = entry.unwrap();
+        assert!(
+            !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".parcel-install-"),
+            "{entry:?}"
+        );
+    }
+}
+
+#[test]
+fn refresh_updates_only_managed_content() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let install = || install_at(root, false, true, false);
+    let first = install().unwrap();
+    assert_eq!(first.status, "installed");
+    assert_eq!(
+        first.target.unwrap(),
+        Path::new("../../.agents/skills/parcel")
+    );
+    let dir = first.dir;
+    let doc = dir.join("SKILL.md");
+    let original = fs::File::open(&doc).unwrap();
+    assert_eq!(install().unwrap().status, "unchanged");
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(
+        original.metadata().unwrap().ino(),
+        fs::metadata(&doc).unwrap().ino()
+    );
+    fs::write(&doc, "old release").unwrap();
+    fs::remove_file(dir.join("references/cli.md")).unwrap();
+    fs::write(
+        dir.join(MARKER),
+        "managed by parcel skill install (0.0.1)\n",
+    )
+    .unwrap();
+    assert_eq!(install().unwrap().status, "updated");
+    assert!(inspect(&dir).unwrap());
+    assert_eq!(fs::read_to_string(doc).unwrap(), super::super::skill_md());
+    let extra = dir.join("notes");
+    fs::write(&extra, "keep").unwrap();
+    assert!(install().is_err());
+    assert_eq!(fs::read_to_string(extra).unwrap(), "keep");
+    assert_clean(root);
+}
+
+#[test]
+fn either_conflict_blocks_all_writes_and_force_replaces_only_the_leaf() {
+    for (conflict, untouched) in [(".agents", ".claude"), (".claude", ".agents")] {
+        for kind in ["file", "symlink", "directory"] {
+            let temp = tempdir().unwrap();
+            let root = temp.path();
+            let outside = root.join("foreign");
+            fs::create_dir(&outside).unwrap();
+            fs::write(outside.join("SKILL.md"), "safe").unwrap();
+            let path = root.join(conflict).join("skills/parcel");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            match kind {
+                "file" => fs::write(&path, "local").unwrap(),
+                "symlink" => symlink(&outside, &path).unwrap(),
+                _ => {
+                    fs::create_dir(&path).unwrap();
+                    fs::write(path.join("SKILL.md"), "legacy").unwrap();
+                }
+            }
+            let err = install_at(root, false, true, false).unwrap_err();
+            assert!(err.to_string().contains("--force"));
+            assert!(!root.join(untouched).exists());
+            let report = install_at(root, false, true, true).unwrap();
+            assert_eq!(report.status, "updated");
+            assert!(inspect(&report.dir).unwrap());
+            assert!(report.link.unwrap().is_symlink());
+            assert_eq!(
+                fs::read_to_string(outside.join("SKILL.md")).unwrap(),
+                "safe"
+            );
+            assert_clean(root);
+        }
+    }
+}
+
+#[test]
+fn force_handles_oversized_files_and_nested_links_without_following_them() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let install = |force| install_at(root, false, false, force);
+    let dir = install(false).unwrap().dir;
+    fs::File::create(dir.join("SKILL.md"))
+        .unwrap()
+        .set_len(5 << 20)
+        .unwrap();
+    assert!(install(false).is_err());
+    install(true).unwrap();
+    let doc = dir.join("references/cli.md");
+    fs::remove_file(&doc).unwrap();
+    symlink(root, &doc).unwrap();
+    assert!(install(false).is_err());
+    assert!(inspect(&install(true).unwrap().dir).unwrap());
+    assert_clean(root);
+}
+
+#[test]
+fn physical_dotfiles_relative_link_and_dangling_recovery() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let dotfiles = root.join("dot/files/claude");
+    fs::create_dir_all(&dotfiles).unwrap();
+    symlink(&dotfiles, root.join(".claude")).unwrap();
+    let install = || install_at(root, false, true, false);
+    let report = install().unwrap();
+    let link = report.link.unwrap();
+    assert!(fs::read_link(&link).unwrap().is_relative());
+    assert_eq!(
+        link.canonicalize().unwrap(),
+        report.dir.canonicalize().unwrap()
+    );
+    fs::remove_dir_all(&report.dir).unwrap();
+    assert_eq!(install().unwrap().status, "updated");
+    assert!(link.join("SKILL.md").is_file());
+    fs::remove_dir_all(&report.dir).unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink(&report.dir, &link).unwrap();
+    install().unwrap();
+    assert!(fs::read_link(&link).unwrap().is_relative());
+    assert_clean(root);
+}
+
+#[test]
+fn aliased_and_nested_slots_are_refused_even_with_force() {
+    for (a, b) in [(".agents", ".claude"), (".claude", ".agents")] {
+        for suffix in ["", "parcel", "parcel/child"] {
+            let temp = tempdir().unwrap();
+            let root = temp.path();
+            let skills = root.join(a).join("skills");
+            let dest = skills.join(suffix);
+            fs::create_dir_all(&dest).unwrap();
+            fs::write(dest.join("important"), "keep").unwrap();
+            fs::create_dir(root.join(b)).unwrap();
+            symlink(&dest, root.join(b).join("skills")).unwrap();
+            let error = install_at(root, false, true, true).unwrap_err();
+            assert!(error.to_string().contains("overlapping"));
+            assert!(dest.join("important").is_file());
+            assert_clean(root);
+        }
+    }
+}
+
+#[test]
+fn project_symlinks_and_non_directory_parents_fail_before_writing() {
+    for parent in [".agents", ".agents/skills", ".claude", ".claude/skills"] {
+        let temp = tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join(parent);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let outside = tempdir().unwrap();
+        symlink(outside.path(), &path).unwrap();
+        assert!(install_at(&root, true, true, true).is_err());
+        assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "file").unwrap();
+        assert!(install_at(&root, false, true, true).is_err());
+        assert!(!agents_skill_dir(&root).exists());
+        assert_clean(&root);
+    }
+}
+
+#[test]
+fn plugin_advice_only_for_the_user_cli_plugin() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let settings = root.join("settings");
+    fs::create_dir(root.join(".claude")).unwrap();
+    symlink(&settings, root.join(".claude/settings.json")).unwrap();
+    let write = |plugin: &str| {
+        fs::write(
+            &settings,
+            serde_json::json!({"enabledPlugins": {plugin: true}}).to_string(),
+        )
+        .unwrap()
+    };
+    write("parcel-mcp@parcel");
+    assert!(install_at(root, false, true, false).unwrap().note.is_none());
+    write("parcel@parcel");
+    assert!(install_at(root, false, true, false)
+        .unwrap()
+        .note
+        .unwrap()
+        .contains("--no-claude"));
+    assert!(install_at(root, false, false, false)
+        .unwrap()
+        .note
+        .is_none());
+}
+
+#[test]
+fn verification_failure_restores_both_slots_and_reports_failed_restore() {
+    for replace_link in [false, true] {
+        let temp = tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = agents_skill_dir(&root);
+        let link = root.join(".claude/skills/parcel");
+        for path in [&dir, &link] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "original").unwrap();
+        }
+        let changes = vec![
+            Change::skill(&dir, metadata(&dir).unwrap()),
+            Change::link(&link, metadata(&link).unwrap(), &dir),
+        ];
+        let err = transaction::commit(changes, || {
+            assert!(link.join("SKILL.md").is_file());
+            if replace_link {
+                fs::rename(&link, root.join("moved")).unwrap();
+                fs::write(&link, "concurrent").unwrap();
+            }
+            anyhow::bail!("injected failure")
+        })
+        .unwrap_err();
+        assert_eq!(fs::read_to_string(&dir).unwrap(), "original");
+        if replace_link {
+            assert_eq!(fs::read_to_string(&link).unwrap(), "concurrent");
+            let text = err.to_string();
+            assert!(text.contains("rollback failed"));
+            let backup = Path::new(text.split_once("Recovery directory: ").unwrap().1).join("old");
+            assert_eq!(fs::read_to_string(backup).unwrap(), "original");
+        } else {
+            assert_eq!(fs::read_to_string(&link).unwrap(), "original");
+            assert_clean(&root);
+        }
+    }
+}
+
+#[test]
+fn named_pipes_in_settings_or_foreign_targets_do_not_block() {
+    use rustix::fs::{mkfifoat, Mode, CWD};
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let link = install_at(root, false, true, false).unwrap().link.unwrap();
+    let pipe = root.join(".claude/settings.json");
+    mkfifoat(CWD, &pipe, Mode::RUSR | Mode::WUSR).unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink(&pipe, &link).unwrap();
+    assert!(install_at(root, false, true, false).is_err());
+    let report = install_at(root, false, true, true).unwrap();
+    assert!(report.note.is_none());
+    assert!(pipe.exists());
+}

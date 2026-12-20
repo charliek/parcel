@@ -85,9 +85,45 @@ id, or `p` or `v`.
 | `parcel data update <ref> <COLLECTION> <KEY> <PATCH> [--json]` | Merge a JSON object into an item, creating it if needed (owner only) |
 | `parcel data delete <ref> <COLLECTION> <KEY>` | Delete one item (owner only) |
 | `parcel data clear <ref> <COLLECTION>` | Delete every item in a collection (owner only) |
-| `parcel skill install [--agents] [--project] [--dir DIR] [--force]` | Write this skill to `~/.claude/skills/parcel/` (`--agents`: also `~/.agents/skills/parcel/`; `--project`: under `./` instead; `--dir`: into DIR) |
-| `parcel skill show` / `parcel skill path` | Print SKILL.md / where it installs |
+| `parcel skill` | Print help |
+| `parcel skill install` | [Install or refresh the bundled skill](#skill-install) |
+| `parcel skill show` / `parcel skill path` | Print the embedded SKILL.md / the default user path to SKILL.md |
 | `parcel config show` / `parcel config set-server <URL>` | Show settings (never the token) / change the profile's server |
+
+### skill install
+
+Run `parcel skill install` after installing or upgrading the CLI. Repeat your
+original flags to refresh the same scope. This uses the files in the binary
+and needs no login, network or working Parcel configuration. Start a new
+agent session to pick up changes.
+
+| Flag | Effect |
+|---|---|
+| Default | Write `~/.agents/skills/parcel/` and link `~/.claude/skills/parcel` to it with a relative symlink |
+| `--project` | Write `./.agents/skills/parcel/` in the current directory and skip the Claude link by default |
+| `--claude` | Add the per-skill link in project scope. Already enabled for user installs |
+| `--no-claude` | Leave the Claude path untouched, including any existing link. Conflicts with `--claude` |
+| `--force` | Replace entire unmanaged skill directories, files or foreign links at selected destinations. A replaced link's target stays intact |
+| `--json` | Write one result or error object to stdout |
+| `--agents` | Accepted for compatibility. The canonical copy is always under `.agents` for managed installs |
+| `--dir DIR` | Export SKILL.md and references directly into DIR. No marker or link. Only combines with `--force` and `--json`. Force overwrites differing regular files and preserves unrelated files |
+
+The `.parcel-managed` marker lets Parcel refresh bundled files, including
+edits to those files. Extra files block replacement. Older installs and
+copies from other installers lack this marker. To migrate, back up your
+changes and move the old copies aside first. For a legacy project, also
+check `./.claude/skills/parcel`, which `--project` alone leaves untouched.
+Project installs reject symlinked parents. Even with `--force`, Parcel refuses
+overlapping destinations.
+
+Success exits 0. JSON includes `skill` (`parcel`), `version` (CLI version),
+`scope` (`user`, `project` or `custom` for exports), `status` (`installed`,
+`updated` or `unchanged`), `dir` (absolute skill directory) and `files`
+(relative bundled paths). When linking, `link` is the absolute symlink path
+and `target` its relative destination. An optional `note` warns if the
+`parcel@parcel` Claude plugin is enabled too. Errors include `error.message`
+and `error.kind` (`internal` for installation errors, exit 1, or `usage`
+for bad arguments, exit 2).
 
 ### publish flags
 

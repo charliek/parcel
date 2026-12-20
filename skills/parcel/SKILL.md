@@ -13,9 +13,9 @@ Parcel turns an HTML page (plus any supporting files) into a URL that renders it
 parcel whoami        # exit 0 = signed in; exit 3 = not logged in
 ```
 
-- **Exit 3 (not logged in):** ask the user to run `parcel login` in their own terminal (in Claude Code they can type `! parcel login`). It opens a browser and waits for them to approve a code, so **do not run it yourself**. Continue once `parcel whoami` succeeds.
+- **Exit 3 (not logged in):** ask the user to run `parcel login` in their own terminal. It opens a browser and waits for them to approve a code, so **do not run it yourself**. Continue once `parcel whoami` succeeds.
 - **Exit 3 with `this token is paused: sign in to Parcel on the web (<url>)`:** the user hasn't signed in to the web app for a while (by default tokens pause after 30 days without one). Ask them to open that URL and sign in; the same token then works again, no new `parcel login` needed.
-- **`parcel: command not found`:** ask the user to install it (`brew install charliek/tap/parcel`, or the `parcel` package from the charliek apt repository), then run `parcel skill install` to refresh this skill.
+- **`parcel: command not found`:** ask the user to install it (`brew install charliek/tap/parcel`, or the `parcel` package from the charliek apt repository). Refresh this skill with the installer that provided it. For a CLI-managed copy, rerun `parcel skill install` with the original scope and link flags after upgrading.
 - Never print or echo a token, and never put one on a command line. The CLI reads the saved login (or `PARCEL_TOKEN` from the environment) by itself.
 
 ## When to publish

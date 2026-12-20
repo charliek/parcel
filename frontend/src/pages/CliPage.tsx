@@ -101,9 +101,9 @@ export function CliPage() {
         <Step icon={Bot} title="4. Teach your agent">
           <CodeBlock code="parcel skill install" label="skill install command" />
           <Prose>
-            Installs the Parcel skill into <Code>~/.claude/skills/parcel/</Code>, which Claude Code,
-            craze and opencode all read. Your agent can then publish the pages it builds and read
-            parcels you share with it.
+            Installs the skill in <Code>~/.agents/skills/parcel/</Code> and links it into Claude
+            Code. Use <Code>--no-claude</Code> to skip the link or <Code>--project</Code> to install
+            only in the current project. Rerun the same command after upgrading the CLI.
           </Prose>
         </Step>
 
