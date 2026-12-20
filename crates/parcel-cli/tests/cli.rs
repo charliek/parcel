@@ -2227,37 +2227,129 @@ async fn a_paused_token_says_to_sign_in_on_the_web() {
 
 // ---------------------------------------------------------------- skill
 
-#[test]
-fn skill_install_writes_under_home() {
-    let sandbox = Sandbox::new();
-    let unused = "http://127.0.0.1:9";
+fn skill_json(sandbox: &Sandbox, args: &[&str], code: i32) -> Value {
     let out = run(sandbox
-        .parcel(unused)
-        .args(["skill", "install", "--agents"]));
-    assert_code(&out, 0);
-    let skill = sandbox.home().join(".claude/skills/parcel/SKILL.md");
-    let agents = sandbox.home().join(".agents/skills/parcel/SKILL.md");
+        .parcel("http://127.0.0.1:9")
+        .args(["skill", "install", "--json"])
+        .args(args));
+    assert_code(&out, code);
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn skill_install_is_offline_and_idempotent() {
+    let sandbox = Sandbox::new();
+    sandbox.write("config/config.toml", b"deliberately broken");
+    let dir = sandbox.home().join(".agents/skills/parcel");
+    let link = sandbox.home().join(".claude/skills/parcel");
+    let installed = skill_json(&sandbox, &[], 0);
+    assert_eq!(
+        installed,
+        json!({
+            "skill":"parcel", "version":env!("CARGO_PKG_VERSION"), "scope":"user",
+            "status":"installed", "dir":dir, "link":link, "target":"../../.agents/skills/parcel",
+            "files":["SKILL.md","references/authoring.md","references/cli.md","references/troubleshooting.md"]
+        })
+    );
+    assert!(link.is_symlink());
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        Path::new("../../.agents/skills/parcel")
+    );
+    assert_eq!(link.canonicalize().unwrap(), dir.canonicalize().unwrap());
+    let unused = "http://127.0.0.1:9";
     let shown = run(sandbox.parcel(unused).args(["skill", "show"]));
     assert_code(&shown, 0);
-    assert_eq!(fs::read(&skill).unwrap(), shown.stdout);
-    assert_eq!(fs::read(&agents).unwrap(), shown.stdout);
-    assert!(sandbox
-        .home()
-        .join(".claude/skills/parcel/references/cli.md")
-        .is_file());
-    assert!(stdout(&out).contains(&skill.display().to_string()));
-
+    assert_eq!(fs::read(dir.join("SKILL.md")).unwrap(), shown.stdout);
     let path = run(sandbox.parcel(unused).args(["skill", "path"]));
-    assert_eq!(stdout(&path).trim(), skill.display().to_string());
+    assert_eq!(
+        stdout(&path).trim(),
+        dir.join("SKILL.md").display().to_string()
+    );
+    assert_eq!(
+        skill_json(&sandbox, &["--agents"], 0)["status"],
+        "unchanged"
+    );
+}
 
-    // Repo-local install goes under the working directory instead.
-    let out = run(sandbox
+#[test]
+fn skill_project_and_no_claude_leave_other_paths_untouched() {
+    let sandbox = Sandbox::new();
+    let legacy = sandbox.write("home/.claude/skills/parcel/SKILL.md", b"local");
+    let error = skill_json(&sandbox, &[], 1);
+    assert_eq!(error["error"]["kind"], "internal");
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--force"));
+    assert!(!sandbox.home().join(".agents").exists());
+    for flags in [["--no-claude"], ["--project"]] {
+        let report = skill_json(&sandbox, &flags, 0);
+        assert!(report.get("link").is_none() && report.get("target").is_none());
+        assert_eq!(
+            report["scope"],
+            if flags[0] == "--project" {
+                "project"
+            } else {
+                "user"
+            }
+        );
+    }
+    assert_eq!(fs::read(legacy).unwrap(), b"local");
+    assert!(!sandbox.root.join(".claude").exists());
+    let added = skill_json(&sandbox, &["--project", "--claude"], 0);
+    assert_eq!(added["status"], "updated");
+    let link = sandbox.root.join(".claude/skills/parcel");
+    assert!(link.is_symlink());
+    assert_eq!(
+        link.canonicalize().unwrap(),
+        sandbox
+            .root
+            .join(".agents/skills/parcel")
+            .canonicalize()
+            .unwrap()
+    );
+}
+
+#[test]
+fn skill_help_usage_and_redaction() {
+    let sandbox = Sandbox::new();
+    let unused = "http://127.0.0.1:9";
+    let help = run(sandbox.parcel(unused).arg("skill"));
+    assert_code(&help, 0);
+    assert!(stdout(&help).contains("install"));
+    let secret = "pcl_do_not_echo";
+    let bad = run(sandbox
         .parcel(unused)
-        .args(["skill", "install", "--project"]));
-    assert_code(&out, 0);
-    assert!(Path::new(&sandbox.root)
-        .join(".claude/skills/parcel/SKILL.md")
-        .is_file());
+        .args(["--profile", "other", "skill", secret]));
+    assert_code(&bad, 2);
+    assert!(!stdout(&bad).contains(secret) && !stderr(&bad).contains(secret));
+    for args in [
+        &["--claude", "--no-claude"][..],
+        &["--dir", "tmp", "--project"],
+        &[secret],
+    ] {
+        let err = skill_json(&sandbox, args, 2);
+        assert_eq!(err["error"]["kind"], "usage");
+        assert!(!err.to_string().contains(secret));
+    }
+}
+
+#[test]
+fn skill_custom_export_preserves_unrelated_files() {
+    let sandbox = Sandbox::new();
+    let keep = sandbox.write("keep", b"unrelated");
+    sandbox.write("SKILL.md", b"edited");
+    skill_json(&sandbox, &["--dir", "."], 1);
+    assert!(!sandbox.root.join("references").exists());
+    let report = skill_json(&sandbox, &["--dir", ".", "--force"], 0);
+    assert_eq!(report["scope"], "custom");
+    assert_eq!(report["status"], "updated");
+    assert!(sandbox.root.join("references/cli.md").is_file());
+    assert_eq!(fs::read(keep).unwrap(), b"unrelated");
+    assert!(!sandbox.root.join(".parcel-managed").exists());
+    assert!(!sandbox.home().join(".claude").exists());
 }
 
 // ---------------------------------------------------------------- tags, slugs, search, pages

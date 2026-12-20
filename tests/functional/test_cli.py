@@ -180,8 +180,13 @@ def test_skill_install_matches_the_repo(cli: Cli):
     refs = sorted(p.name for p in (installed.parent / "references").iterdir())
     assert refs == sorted(p.name for p in (ROOT / "skills" / "parcel" / "references").iterdir())
 
-    cli.run("skill", "install", "--agents")
-    assert (cli.home / ".agents" / "skills" / "parcel" / "SKILL.md").exists()
+    canonical = cli.home / ".agents" / "skills" / "parcel" / "SKILL.md"
+    assert installed.parent.is_symlink()
+    assert installed.samefile(canonical)
+    assert cli.json("skill", "install", "--agents")["status"] == "unchanged"
+    canonical.write_text("previous release")
+    assert cli.json("skill", "install")["status"] == "updated"
+    assert installed.read_text() == (ROOT / "skills" / "parcel" / "SKILL.md").read_text()
     assert cli.run("skill", "show").stdout.startswith("---\nname: parcel")
 
 

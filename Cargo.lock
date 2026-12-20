@@ -1675,6 +1675,7 @@ dependencies = [
  "open",
  "parcel-types",
  "reqwest",
+ "rustix",
  "serde",
  "serde-transcode",
  "serde_json",

@@ -31,7 +31,7 @@ pub fn run(cli: Cli) -> Result<()> {
     match command {
         // Never touches the config or the network, so a broken config.toml
         // can't stop an agent from installing the skill.
-        Command::Skill(cmd) => local::skill(cmd),
+        Command::Skill { command } => local::skill(command),
         command => {
             let settings = load_settings(server.as_deref(), &profile)?;
             dispatch(settings, command)
@@ -76,7 +76,7 @@ fn dispatch(settings: Settings, command: Command) -> Result<()> {
         Command::Comments(cmd) => comments::run(&settings, cmd),
         Command::Data(cmd) => data::run(&settings, cmd),
         Command::Config(cmd) => local::config(settings, cmd),
-        Command::Skill(_) => unreachable!("handled before loading settings"),
+        Command::Skill { .. } => unreachable!("handled before loading settings"),
     }
 }
 

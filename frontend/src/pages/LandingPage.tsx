@@ -17,7 +17,7 @@ const FEATURES = [
   {
     icon: Bot,
     title: 'Built for agents',
-    body: 'One CLI command publishes a file or a folder, and a bundled skill teaches Claude Code, craze and opencode to do it for you.',
+    body: 'One CLI command publishes a file or a folder, and the bundled skill teaches your coding agent to publish and revise pages.',
   },
 ];
 
@@ -63,8 +63,8 @@ export function LandingPage() {
               {'\n'}
               <span className="text-muted-foreground">$ </span>parcel skill install
               {'\n'}
-              <span className="text-success">✓</span> Installed the Parcel skill for Claude Code,
-              craze and opencode
+              <span className="text-success">✓</span> Installed the Parcel skill in
+              ~/.agents/skills/parcel
             </code>
           </pre>
         </div>

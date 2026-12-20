@@ -4,7 +4,7 @@ Parcel is a self-hosted take on "artifacts": an agent (or a person) pushes an HT
 page — optionally with supporting files — and gets back a private URL that renders
 it in a sandbox. Owners sign in through **slauth**, see the parcels they own, and
 manage them from the web app or the `parcel` CLI. A bundled agent **skill** teaches
-Claude Code, craze and opencode to publish and read parcels.
+coding agents to publish and read parcels.
 
 This file is the plan of record for the MVP build and the log of the assumptions
 made while building it unattended. Anything marked **Assumption** is a judgement
@@ -23,8 +23,9 @@ call that is cheap to revisit.
   Packaged for brew/apt the way strix (a Rust CLI) is: `cargo deb` + formula template
   + a release workflow (written, not run — no GitHub yet).
 - Skill (`skills/parcel/SKILL.md`), embedded in the CLI with `include_str!` and
-  installed by `parcel skill install` into `~/.claude/skills/parcel/` (which Claude
-  Code, craze native and opencode all scan). Also a Claude plugin manifest.
+  installed by `parcel skill install` into `~/.agents/skills/parcel/` with a
+  relative link from `~/.claude/skills/parcel`. The Claude plugin and
+  `npx skills` also use the repository copy.
 - Blob storage behind a `BlobStore` trait: filesystem (dev default), GCS (prod;
   `stridelabs-gcp`'s JSON-API client since plan 002, tested against
   `fake-gcs-server` and wiremock), in-memory (tests). See "Blob storage" below.

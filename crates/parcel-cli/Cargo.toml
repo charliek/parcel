@@ -28,8 +28,7 @@ revision = ""
 extended-description = """\
 parcel publishes HTML pages (plus supporting files) to a Parcel server and \
 returns a private URL that renders them in a sandbox. It also lists, reads, \
-updates and deletes parcels, and installs the bundled agent skill for Claude \
-Code, craze and opencode."""
+updates and deletes parcels, and installs the bundled agent skill."""
 
 [dependencies]
 parcel-types = { workspace = true }
@@ -60,8 +59,11 @@ serde-transcode = "1"
 time = "0.3"
 toml = "1"
 walkdir = "3"
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
-tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt"] }
 wiremock = "0.6"
