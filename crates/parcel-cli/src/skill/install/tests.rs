@@ -215,7 +215,7 @@ fn verification_failure_restores_both_slots_and_reports_failed_restore() {
             Change::skill(&dir, metadata(&dir).unwrap()),
             Change::link(&link, metadata(&link).unwrap(), &dir),
         ];
-        let err = transaction::commit(changes, || {
+        let err = transaction::commit(changes, true, || {
             assert!(link.join("SKILL.md").is_file());
             if replace_link {
                 fs::rename(&link, root.join("moved")).unwrap();
@@ -252,4 +252,96 @@ fn named_pipes_in_settings_or_foreign_targets_do_not_block() {
     let report = install_at(root, false, true, true).unwrap();
     assert!(report.note.is_none());
     assert!(pipe.exists());
+}
+
+#[test]
+fn parent_rename_cannot_redirect_the_swap_or_rollback() {
+    use super::directory::Directory;
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let skills = root.join("skills");
+    let parent = Directory::open(&skills, true).unwrap();
+    let work = Directory::open(&root.join("stage"), true).unwrap();
+    let moved = root.join("moved");
+    fs::write(skills.join("parcel"), "ours").unwrap();
+    let original = fs::metadata(skills.join("parcel")).unwrap();
+    parent.check("parcel", &original).unwrap();
+    fs::rename(&skills, &moved).unwrap();
+    fs::create_dir(&skills).unwrap();
+    fs::write(skills.join("parcel"), "foreign").unwrap();
+    parent.move_to("parcel", &work, "old").unwrap();
+    work.check("old", &original).unwrap();
+    assert!(parent.verify().is_err());
+    work.move_to("old", &parent, "parcel").unwrap();
+    assert_eq!(fs::read(moved.join("parcel")).unwrap(), b"ours");
+    assert_eq!(fs::read(skills.join("parcel")).unwrap(), b"foreign");
+}
+
+#[test]
+fn concurrent_additions_survive_refresh_and_rollback() {
+    for add_to_backup in [true, false] {
+        let temp = tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = install_at(&root, false, false, false).unwrap().dir;
+        fs::write(dir.join("SKILL.md"), "before").unwrap();
+        let changes = vec![Change::skill(&dir, metadata(&dir).unwrap())];
+        let error = transaction::commit(changes, false, || {
+            if add_to_backup {
+                let stage = fs::read_dir(root.join(".agents"))?
+                    .find_map(|e| {
+                        let path = e.ok()?.path().join("old");
+                        path.is_dir().then_some(path)
+                    })
+                    .unwrap();
+                fs::write(stage.join("notes"), "keep")?;
+                Ok(())
+            } else {
+                fs::write(dir.join("notes"), "keep")?;
+                anyhow::bail!("injected verification failure")
+            }
+        })
+        .unwrap_err();
+        assert_eq!(fs::read(dir.join("SKILL.md")).unwrap(), b"before");
+        if add_to_backup {
+            assert_eq!(fs::read(dir.join("notes")).unwrap(), b"keep");
+            assert_clean(&root);
+        } else {
+            let msg = error.to_string();
+            let saved = Path::new(msg.split_once("Recovery directory: ").unwrap().1);
+            assert_eq!(fs::read(saved.join("new/notes")).unwrap(), b"keep");
+        }
+    }
+}
+
+#[test]
+fn stage_outside_skills_unless_the_scan_root_is_a_mount() {
+    use super::directory::Directory;
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let ordinary = Directory::open(&root.join("skills"), true).unwrap();
+    assert_eq!(ordinary.staging_parent().unwrap(), root);
+    #[cfg(target_os = "linux")]
+    {
+        // A read-only check: no shared-memory files are created.
+        let mount = Path::new("/dev/shm");
+        if mount.is_dir() && mount.canonicalize().unwrap() == mount {
+            use std::os::unix::fs::MetadataExt;
+            let dir = Directory::open(mount, false).unwrap();
+            assert_eq!(
+                fs::metadata(dir.staging_parent().unwrap()).unwrap().dev(),
+                fs::metadata(mount).unwrap().dev()
+            );
+        }
+    }
+}
+
+#[test]
+fn last_minute_files_are_never_recursively_removed() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let dir = install_at(&root, false, false, false).unwrap().dir;
+    let parent = directory::Directory::open(dir.parent().unwrap(), false).unwrap();
+    fs::write(dir.join("references/notes"), "keep").unwrap();
+    assert!(parent.remove_managed("parcel").is_err());
+    assert_eq!(fs::read(dir.join("references/notes")).unwrap(), b"keep");
 }

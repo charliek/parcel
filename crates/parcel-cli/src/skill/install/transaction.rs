@@ -1,12 +1,12 @@
-//! Stage outside the scanned skills/ directory. Keep both backups until
+//! Stage on the destination filesystem. Keep both backups until
 //! the caller verifies the final link, including when only its target changed.
 use std::fs::{self, Metadata};
 use std::path::Path;
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use tempfile::TempDir;
 
-use super::{metadata, MARKER, SKILL_FILES, STAMP};
+use super::{directory::Directory, inspect, MARKER, SKILL_FILES, STAMP};
 
 pub(super) struct Change<'a> {
     path: &'a Path,
@@ -32,19 +32,16 @@ impl<'a> Change<'a> {
     }
 
     fn stage(self) -> Result<Swap<'a>> {
-        let parent = self.path.parent().unwrap();
-        fs::create_dir_all(parent)?;
-        ensure!(
-            parent.canonicalize()? == parent,
-            "skill parent changed during install"
-        );
-        let temp = tempfile::Builder::new()
-            .prefix(".parcel-install-")
-            .tempdir_in(
-                parent
-                    .parent()
-                    .context("cannot stage outside filesystem root")?,
-            )?;
+        let parent = Directory::open(self.path.parent().unwrap(), true)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".parcel-install-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let temp = builder.tempdir_in(parent.staging_parent()?)?;
+        let workspace = Directory::open(temp.path(), false)?;
         let new = temp.path().join("new");
         if let Some(target) = self.target {
             #[cfg(unix)]
@@ -61,6 +58,8 @@ impl<'a> Change<'a> {
             fs::write(new.join(MARKER), STAMP)?;
         }
         Ok(Swap {
+            parent,
+            workspace,
             staged: fs::symlink_metadata(new)?,
             change: self,
             temp,
@@ -71,6 +70,8 @@ impl<'a> Change<'a> {
 }
 
 struct Swap<'a> {
+    parent: Directory,
+    workspace: Directory,
     staged: Metadata,
     change: Change<'a>,
     temp: TempDir,
@@ -78,60 +79,86 @@ struct Swap<'a> {
     installed: bool,
 }
 
-// Never overwrite a new occupant, including on rollback.
-fn move_into_empty(from: &Path, to: &Path) -> Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        use rustix::fs::{renameat_with, RenameFlags, CWD};
-        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?;
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        ensure!(metadata(to)?.is_none(), "{} already exists", to.display());
-        fs::rename(from, to)?;
-    }
-    Ok(())
-}
-
-fn check_identity(dest: &Path, previous: &Metadata) -> Result<()> {
-    let now = metadata(dest)?.context("destination disappeared during install")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        ensure!(
-            (previous.dev(), previous.ino()) == (now.dev(), now.ino()),
-            "destination changed during install"
-        );
-    }
-    Ok(())
-}
-
 impl Swap<'_> {
     fn apply(&mut self) -> Result<()> {
-        let dest = self.change.path;
+        // From here on the workspace can hold the previous installation.
+        // Never let a dropped TempDir silently discard it on an error.
+        self.temp.disable_cleanup(true);
         if let Some(previous) = &self.change.previous {
-            check_identity(dest, previous)?;
-            fs::rename(dest, self.temp.path().join("old"))?;
+            self.parent.check("parcel", previous)?;
+            self.parent.move_to("parcel", &self.workspace, "old")?;
             self.backed_up = true;
+            self.workspace.check("old", previous)?;
         }
-        move_into_empty(&self.temp.path().join("new"), dest)?;
+        self.workspace.move_to("new", &self.parent, "parcel")?;
         self.installed = true;
+        Ok(())
+    }
+
+    fn verify(&self, force: bool) -> Result<()> {
+        self.parent.verify()?;
+        self.parent.check("parcel", &self.staged)?;
+        self.workspace.verify()?;
+        // An open handle to the original directory can still be used to
+        // add files during staging. Recheck after moving it out of the way.
+        if self.backed_up && self.change.target.is_none() && !force {
+            inspect(&self.workspace.path.join("old"))
+                .context("previous skill changed during install")?;
+        }
+        Ok(())
+    }
+
+    // A forced replacement may intentionally contain arbitrary files.
+    // Every other directory we discard must consist of known files only.
+    fn cleanup(&self, rollback: bool, force: bool) -> Result<()> {
+        self.workspace.verify()?;
+        #[cfg(unix)]
+        if rollback || self.backed_up {
+            let name = if rollback { "new" } else { "old" };
+            let expected = if rollback {
+                &self.staged
+            } else {
+                self.change.previous.as_ref().unwrap()
+            };
+            self.workspace.check(name, expected)?;
+            if !expected.is_dir() {
+                self.workspace.unlink(name)?;
+            } else if rollback || !force {
+                self.workspace.remove_managed(name)?;
+            } else {
+                fs::remove_dir_all(self.workspace.path.join(name))?;
+            }
+        }
+        #[cfg(unix)]
+        fs::remove_dir(self.temp.path())?;
+        #[cfg(not(unix))]
+        fs::remove_dir_all(self.temp.path())?;
         Ok(())
     }
 
     fn restore(&self) -> Result<()> {
         if self.installed {
-            check_identity(self.change.path, &self.staged)?;
-            fs::rename(self.change.path, self.temp.path().join("new"))?;
+            self.parent.check("parcel", &self.staged)?;
+            self.parent.move_to("parcel", &self.workspace, "new")?;
         }
         if self.backed_up {
-            move_into_empty(&self.temp.path().join("old"), self.change.path)?;
+            self.workspace.move_to("old", &self.parent, "parcel")?;
+        }
+        self.workspace.verify()?;
+        self.workspace.check("new", &self.staged)?;
+        if self.change.target.is_none() {
+            inspect(&self.workspace.path.join("new"))
+                .context("preserving unexpected skill contents")?;
         }
         Ok(())
     }
 }
 
-pub(super) fn commit(changes: Vec<Change<'_>>, verify: impl FnOnce() -> Result<()>) -> Result<()> {
+pub(super) fn commit(
+    changes: Vec<Change<'_>>,
+    force: bool,
+    verify: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let mut swaps = Vec::new();
     for change in changes {
         let dest = change.path;
@@ -147,10 +174,12 @@ pub(super) fn commit(changes: Vec<Change<'_>>, verify: impl FnOnce() -> Result<(
             swap.apply()
                 .with_context(|| format!("installing {}", swap.change.path.display()))
         })
-        .and_then(|()| verify());
+        .and_then(|()| verify())
+        .and_then(|()| swaps.iter().try_for_each(|swap| swap.verify(force)));
     if let Err(mut error) = result {
-        for swap in swaps.into_iter().rev() {
-            if let Err(restore) = swap.restore() {
+        for mut swap in swaps.into_iter().rev() {
+            swap.temp.disable_cleanup(true);
+            if let Err(restore) = swap.restore().and_then(|()| swap.cleanup(true, force)) {
                 let saved = swap.temp.keep();
                 error = error.context(format!(
                     "rollback failed for {}: {restore:#}. Recovery directory: {}",
@@ -161,11 +190,16 @@ pub(super) fn commit(changes: Vec<Change<'_>>, verify: impl FnOnce() -> Result<(
         }
         return Err(error);
     }
+    let mut failures = Vec::new();
     for swap in swaps {
-        let path = swap.temp.path().to_owned();
-        swap.temp
-            .close()
-            .with_context(|| format!("installed but could not clean up {}", path.display()))?;
+        if let Err(error) = swap.cleanup(false, force) {
+            failures.push(format!("{}: {error:#}", swap.temp.path().display()));
+        }
     }
+    anyhow::ensure!(
+        failures.is_empty(),
+        "installed but could not clean up {}",
+        failures.join(", ")
+    );
     Ok(())
 }

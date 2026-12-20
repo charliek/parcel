@@ -841,7 +841,7 @@ pub struct SkillInstallArgs {
     /// Export files directly into DIR without a managed install or link
     #[arg(long, value_name = "DIR", conflicts_with_all = ["project", "agents", "claude", "no_claude"])]
     pub dir: Option<PathBuf>,
-    /// Replace unmanaged skill directories (including extra files), files or links
+    /// Replace whole skill directories (deletes extra files), files or links
     #[arg(long)]
     pub force: bool,
     /// Print one JSON object on success or failure

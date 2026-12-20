@@ -103,18 +103,22 @@ agent session to pick up changes.
 | `--project` | Write `./.agents/skills/parcel/` in the current directory and skip the Claude link by default |
 | `--claude` | Add the per-skill link in project scope. Already enabled for user installs |
 | `--no-claude` | Leave the Claude path untouched, including any existing link. Conflicts with `--claude` |
-| `--force` | Replace entire unmanaged skill directories, files or foreign links at selected destinations. A replaced link's target stays intact |
+| `--force` | Replace entire skill directories (managed or unmanaged), files or foreign links at selected destinations. This deletes extra files. A replaced link's target stays intact |
 | `--json` | Write one result or error object to stdout |
 | `--agents` | Accepted for compatibility. The canonical copy is always under `.agents` for managed installs |
 | `--dir DIR` | Export SKILL.md and references directly into DIR. No marker or link. Only combines with `--force` and `--json`. Force overwrites differing regular files and preserves unrelated files |
 
 The `.parcel-managed` marker lets Parcel refresh bundled files, including
-edits to those files. Extra files block replacement. Older installs and
+edits to those files. Extra files block replacement unless you use `--force`.
+Move extra files out first to keep them. Older installs and
 copies from other installers lack this marker. To migrate, back up your
 changes and move the old copies aside first. For a legacy project, also
 check `./.claude/skills/parcel`, which `--project` alone leaves untouched.
 Project installs reject symlinked parents. Even with `--force`, Parcel refuses
-overlapping destinations.
+overlapping destinations. Parcel normally stages changes outside `skills/`.
+When that directory is a separate filesystem, Parcel stages inside a private
+subdirectory there to keep renames on the same filesystem. The staging
+directory has no directly discoverable SKILL.md.
 
 Success exits 0. JSON includes `skill` (`parcel`), `version` (CLI version),
 `scope` (`user`, `project` or `custom` for exports), `status` (`installed`,

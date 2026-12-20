@@ -10,6 +10,7 @@ use serde::Serialize;
 use super::{agents_skill_dir, home_dir, SKILL_FILES};
 use crate::cli::SkillInstallArgs;
 
+mod directory;
 mod transaction;
 use transaction::Change;
 
@@ -316,7 +317,7 @@ fn install_at(root: &Path, project: bool, claude: bool, force: bool) -> Result<R
     }
 
     if !changes.is_empty() {
-        transaction::commit(changes, || {
+        transaction::commit(changes, force, || {
             ensure!(
                 report.dir.is_dir() && report.dir.canonicalize()? == dir,
                 "skill directory changed during install"
