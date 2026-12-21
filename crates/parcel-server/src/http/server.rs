@@ -29,7 +29,7 @@ use tracing::Level;
 
 use crate::config::Config;
 use crate::error::AppError;
-use crate::http::{auth, health, openapi, spa};
+use crate::http::{auth, health, openapi, spa, version};
 use crate::state::AppState;
 use crate::{content, db, gc, search};
 
@@ -107,6 +107,7 @@ fn app_router(state: AppState) -> Router {
 
     let app = Router::new()
         .merge(health::router())
+        .merge(version::router())
         .route(
             "/openapi.json",
             get(move || {

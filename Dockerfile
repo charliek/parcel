@@ -23,9 +23,14 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY .cargo ./.cargo
 COPY crates ./crates
 # sqlx::migrate! embeds crates/parcel-server/migrations at compile time.
+# The build identity for GET /version comes in as arguments: the context
+# excludes .git, so build.rs cannot ask git for the commit here.
+ARG PARCEL_VERSION=dev
+ARG PARCEL_COMMIT=unknown
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/app/target \
+    PARCEL_VERSION=$PARCEL_VERSION PARCEL_COMMIT=$PARCEL_COMMIT \
     cargo build --release --locked -p parcel-server --no-default-features \
     && cp target/release/parcel-server /usr/local/bin/parcel-server
 

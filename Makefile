@@ -38,7 +38,7 @@ install-cli:  ## Install the parcel CLI from source into ~/.cargo/bin
 # ---- quality ---------------------------------------------------------------
 
 .PHONY: check
-check: fmt-check lint test spectral functional frontend-check  ## Everything CI runs
+check: fmt-check lint test smoke-test spectral functional frontend-check  ## Everything CI runs
 
 .PHONY: fmt
 fmt:  ## Format Rust code
@@ -49,11 +49,12 @@ fmt-check:
 	$(CARGO) fmt --all -- --check
 
 .PHONY: lint
-lint:  ## Clippy (default + production features), cargo deny, the crypto guard
+lint:  ## Clippy (default + production features), cargo deny, the crypto guard, the smoke kit's pin
 	$(CARGO) clippy --workspace --all-targets --all-features -- -D warnings
 	$(CARGO) clippy -p parcel-server --no-default-features -- -D warnings
 	$(CARGO) deny --locked check
 	CARGO="$(CARGO)" scripts/crypto-guard.sh
+	python3 scripts/slsmoke.py pin-check
 
 .PHONY: test
 test:  ## Rust unit + integration tests (REQUIRES `make up`; fails loudly, never skips)
@@ -62,6 +63,10 @@ test:  ## Rust unit + integration tests (REQUIRES `make up`; fails loudly, never
 	@# Quoted (a URL holds `&`), and not echoed (it may hold a password).
 	@echo "$(CARGO) test (DATABASE_URL=<TEST_DATABASE_URL>) … test_pools_keep_their_own_search_path"
 	@DATABASE_URL='$(TEST_DATABASE_URL)' $(CARGO) test -p parcel-server --test migrations test_pools_keep_their_own_search_path
+
+.PHONY: smoke-test
+smoke-test:  ## The post-deploy smoke's tests, against the kit's fakes on loopback
+	python3 -m unittest scripts/smoke_test.py
 
 .PHONY: spectral
 spectral:  ## Lint the committed OpenAPI document
@@ -83,7 +88,10 @@ e2e:  ## Playwright e2e (needs the dev-auth stack: see frontend/README.md)
 
 .PHONY: image
 image:  ## Build the production image
-	docker build -t $(IMAGE):$(TAG) .
+	@t=$$(git rev-parse -q --verify "refs/tags/$(TAG)^{commit}" 2>/dev/null) || true; \
+	if [ -n "$$t" ] && [ "$$t" != "$$(git rev-parse HEAD)" ]; then \
+		echo "tag $(TAG) is at $$t, not HEAD: check out the tag before building its image" >&2; exit 1; fi
+	docker build --build-arg PARCEL_VERSION=$(TAG) --build-arg PARCEL_COMMIT=$$(git rev-parse HEAD) -t $(IMAGE):$(TAG) .
 
 .PHONY: image-push
 image-push: image  ## Build and push the production image (TAG=vYYYY.MM.DD)

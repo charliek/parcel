@@ -47,6 +47,12 @@ jobs:
         run: cargo deny --locked check
       - name: "Guard: no ring or rsa in the graph"
         run: scripts/crypto-guard.sh
+      # The vendored smoke kit is byte-identical to its slauth commit, and the
+      # smoke's own tests pass against the kit's fakes (system Python 3.12).
+      - name: Smoke kit pin
+        run: python3 scripts/slsmoke.py pin-check
+      - name: Smoke tests
+        run: python3 -m unittest scripts/smoke_test.py
       - name: Test
         run: cargo test --workspace --locked
       - name: Test pools keep their search_path with DATABASE_URL set

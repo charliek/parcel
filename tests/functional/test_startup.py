@@ -7,9 +7,10 @@ import os
 import subprocess
 from pathlib import Path
 
+import httpx
 import pytest
 
-from conftest import SERVER_BIN, Backing
+from conftest import ROOT, SERVER_BIN, Backing
 
 PASSWORD = "startup-canary-pw"
 POOLED = (
@@ -68,3 +69,24 @@ def test_channel_binding_is_refused_by_name(backing: Backing, tmp_path: Path) ->
     assert result.returncode != 0, output
     assert "unsupported query parameters: `channel_binding`" in output, output
     assert_value_free(output, CHANNEL_BINDING)
+
+
+def test_version_reports_this_checkout(server) -> None:
+    """The functional build is `cargo build` of this checkout with no
+    PARCEL_VERSION, so it reports `dev` and the checkout's HEAD (build.rs
+    reruns when HEAD moves). Values forced through the environment are
+    compared as given instead."""
+    response = httpx.get(f"{server.app_url}/version", timeout=10)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert body["name"] == "parcel"
+    assert body["version"] == ((os.environ.get("PARCEL_VERSION") or "").strip() or "dev")
+    forced = (os.environ.get("PARCEL_COMMIT") or "").strip()
+    if forced:
+        assert body["commit"] == forced
+    else:
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
+        )
+        assert body["commit"] == (head.stdout.strip() if head.returncode == 0 else "unknown")
