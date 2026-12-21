@@ -300,10 +300,23 @@ def setup(run):
         f"/tokens on {run.url}, not slauth's"
     )
     # Proved before it is written, so the file never holds a token that can't sign in.
-    if not token_valid(run, value):
+    try:
+        proved = token_valid(run, value)
+    except BaseException:
+        # The proof itself failed (a network error, an unexpected answer, Ctrl-C): the
+        # minted token is still live, so revoke it before the failure goes on.
         try:
             revoke_token(run, token_id)
-        except slsmoke.Failed:
+        except slsmoke.Outcome:
+            run.fail(
+                "the token just minted couldn't be proved against GET /api/v1/me, "
+                f"and revoking it failed: revoke {grant} by hand; nothing written"
+            )
+        raise
+    if not proved:
+        try:
+            revoke_token(run, token_id)
+        except slsmoke.Outcome:
             run.fail(
                 "the token just minted doesn't answer GET /api/v1/me for the smoke user, "
                 f"and revoking it failed: revoke {grant} by hand; nothing written"

@@ -85,6 +85,7 @@ class FakeParcel(FakeServer):
         self.csp: str | None = None  # the content CSP's value, when not parcel's own
         self.delete_noop = False
         self.on_mint = None
+        self.throttle_token_delete = False
         self.refuse_minted = False  # a token POST /api/v1/tokens mints answers 401
         self.fail_token_list = False
         # The asset the SPA's index references; the built ones are in `assets`.
@@ -389,6 +390,8 @@ class FakeParcel(FakeServer):
             email, refusal = self._auth(request, unsafe=True)
             if refusal:
                 return refusal
+            if self.throttle_token_delete:  # a 429: the kit reads it as NOTRUN
+                return _error(429, "slow down", "Too Many Requests")
             for t in self.tokens.values():
                 if t["id"] == token_id and t["email"] == email and not t["revoked"]:
                     t["revoked"] = True
@@ -1046,6 +1049,33 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(len(minted), 1)
         self.assertTrue(minted[0]["revoked"])
         self.assertNotRegex(path.read_text(), r"(?m)^token = ")
+
+    def test_setup_revokes_a_minted_token_whose_proof_raises(self):
+        path = self.write_users(token=None)
+        # No answer at all (a 500 is an answer): the kit raises.
+        self.app.on_mint = lambda: self.app.drop.add("/api/v1/me")
+        ran = self.run_smoke("production", "--setup")
+        self.assertNotEqual(ran.code, 0, ran.out + ran.err)
+        minted = [t for v, t in self.app.tokens.items() if v != self.token]
+        self.assertEqual(len(minted), 1)
+        self.assertTrue(minted[0]["revoked"], ran.out + ran.err)
+        self.assertNotRegex(path.read_text(), r"(?m)^token = ")
+        for value in self.app.tokens:
+            self.assertNotIn(value, ran.out + ran.err)
+
+    def test_setup_names_a_minted_token_it_couldnt_prove_or_revoke(self):
+        """The proof raises and the revocation is refused as NOTRUN (a 429): the token
+        is still live, so setup fails naming it by its grant, never its value."""
+        path = self.write_users(token=None)
+        self.app.on_mint = lambda: self.app.drop.add("/api/v1/me")
+        self.app.throttle_token_delete = True
+        ran = self.run_smoke("production", "--setup")
+        self.assertEqual(ran.code, 2, ran.out + ran.err)
+        self.assertIn("FAIL    setup.app:", ran.out)
+        self.assertIn("revoke the parcel API token", ran.out)
+        self.assertNotRegex(path.read_text(), r"(?m)^token = ")
+        for value in self.app.tokens:
+            self.assertNotIn(value, ran.out + ran.err)
 
     def test_loaded_token_is_redacted_before_any_bind(self):
         """The kit registers the credential's `token` with the redactor when it loads it,

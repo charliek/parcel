@@ -81,8 +81,8 @@ def test_version_reports_this_checkout(server) -> None:
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
     assert body["name"] == "parcel"
-    assert body["version"] == (os.environ.get("PARCEL_VERSION") or "dev")
-    forced = os.environ.get("PARCEL_COMMIT")
+    assert body["version"] == ((os.environ.get("PARCEL_VERSION") or "").strip() or "dev")
+    forced = (os.environ.get("PARCEL_COMMIT") or "").strip()
     if forced:
         assert body["commit"] == forced
     else:
