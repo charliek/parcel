@@ -79,9 +79,14 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      `scripts/smoke.py production --deployed --tag <TAG> --workflow-run <id> --attempt <n>`,
      then step 7. A workflow failure after traffic moved is reported
      separately, and the smoke still runs.
-   - It doesn't serve: report the failed deploy (`gh run view <id> --log-failed | tail -200`
-     and the hints under Error Handling). There is nothing to smoke or roll
-     back. Run `scripts/smoke.py production --abandon`. Stop.
+   - Confirmed 0% for the new revision (it isn't serving at all): report the
+     failed deploy (`gh run view <id> --log-failed | tail -200` and the hints
+     under Error Handling). There is nothing to smoke or roll back. Run
+     `scripts/smoke.py production --abandon`. Stop.
+   - Split traffic, or traffic you can't read: do NOT abandon. Users are on
+     the new revision in part (the kit's build.digest would FAIL a split
+     anyway). Stop and report it to the owner with the traffic lines; the
+     owner decides.
 
 7. **Smoke the deploy**: `scripts/smoke.py production --tag <TAG>` (an agent
    runs it in the background). It replaces hand-run health curls. Exit codes:

@@ -12,3 +12,4 @@ site-build
 tests
 smoke-users.toml
 .smoke
+.smoke-users.toml.*.tmp

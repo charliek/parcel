@@ -38,7 +38,9 @@ these override the local profile only (read from the environment, `local` only):
   PARCEL_SMOKE_ISSUER          slauth's issuer (default https://auth.local.stridelabs.ai)
   PARCEL_SMOKE_CONTENT_URL     the content origin
   PARCEL_SMOKE_BACKEND_URL     where /version and /health/ready answer; with --url and
-                               without this, the --url base (a bare backend serves all)
+                               without this, the --url base (a bare backend serves all
+                               but `/`: sign-in ends there, and it 404s unless
+                               PARCEL_STATIC_DIR=frontend/dist after `cd frontend && bun run build`)
   PARCEL_SMOKE_SLAUTH_COOKIE   slauth's session cookie name (default slauth_session_local)
 
 Containment if the smoke user is compromised: parcel has no admin route or CLI that
@@ -65,8 +67,11 @@ PROJECT = "projects-413401"
 REGION = "us-central1"
 REGISTRY = f"{REGION}-docker.pkg.dev/{PROJECT}/stridelabs/parcel"
 
-# The first release that can carry this smoke. If the release carrying this PR is older
-# (it was cut before it merged), bump this to that release's tag.
+# Must be no later than the first release that contains this smoke and /version, and no
+# release between ADOPTED and that one may lack them: each such release FAILs build.version.
+# A later ADOPTED skips build.version and the gated checks on that first release. Date tags
+# are cut from main by /deploy:build, so a release cut after this merges contains it; the
+# owner checks this before the first deploy.
 ADOPTED = "v2026.12.21"
 
 CLIENT = "parcel"  # parcel's first-party web client at slauth

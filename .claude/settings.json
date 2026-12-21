@@ -2,7 +2,9 @@
   "permissions": {
     "deny": [
       "Read(//**/smoke-users.toml)",
-      "Edit(//**/smoke-users.toml)"
+      "Edit(//**/smoke-users.toml)",
+      "Read(//**/.smoke-users.toml.*.tmp)",
+      "Edit(//**/.smoke-users.toml.*.tmp)"
     ]
   }
 }

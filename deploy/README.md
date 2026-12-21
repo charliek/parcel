@@ -242,7 +242,9 @@ the same file, made the same way against the local slauth (`--setup` mints
 its `token`; `SMOKE_EMAIL` / `SMOKE_PASSWORD` can't stand in, since `pat.me`
 needs one). For a stack not under prox these
 override the local profile: `PARCEL_SMOKE_ISSUER`, `PARCEL_SMOKE_CONTENT_URL`,
-`PARCEL_SMOKE_BACKEND_URL`, `PARCEL_SMOKE_SLAUTH_COOKIE`. Locally the mcp tier
+`PARCEL_SMOKE_BACKEND_URL`, `PARCEL_SMOKE_SLAUTH_COOKIE`. A bare backend
+(`--url`) needs the built SPA, since sign-in ends on `/`: `cd frontend && bun run build`,
+then `PARCEL_STATIC_DIR=frontend/dist`. Locally the mcp tier
 is left out (it needs an https app origin without a port) and first runs for
 real in production. prox capture is per project: the kit posts the smoke
 user's password to slauth's local login and parcel's cookies through parcel's

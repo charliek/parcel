@@ -88,6 +88,9 @@ e2e:  ## Playwright e2e (needs the dev-auth stack: see frontend/README.md)
 
 .PHONY: image
 image:  ## Build the production image
+	@t=$$(git rev-parse -q --verify "refs/tags/$(TAG)^{commit}" 2>/dev/null) || true; \
+	if [ -n "$$t" ] && [ "$$t" != "$$(git rev-parse HEAD)" ]; then \
+		echo "tag $(TAG) is at $$t, not HEAD: check out the tag before building its image" >&2; exit 1; fi
 	docker build --build-arg PARCEL_VERSION=$(TAG) --build-arg PARCEL_COMMIT=$$(git rev-parse HEAD) -t $(IMAGE):$(TAG) .
 
 .PHONY: image-push
