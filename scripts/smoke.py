@@ -139,9 +139,11 @@ PRODUCTION = slsmoke.Env(
 # job refuses a newer ledger). The post-rollback smoke's build.digest is the read-back of
 # `status.traffic`: one revision at 100%, the target's image. parcel is not safe alone
 # until two things hold: `rehearsed["production"]` has a date, and the deploy workflow's
-# run titles name the environment and tag (GitHubRuns filters runs by title; deploy.yml
-# has no `run-name`, so its runs can't be told apart and the history is uncertain, which
-# the kit treats as not safe).
+# run titles name the environment and tag. The kit does not enforce the second: GitHubRuns
+# drops runs whose title doesn't match and returns an empty list, so a deploy.yml without
+# `run-name` would let `safe alone` say yes on an unseen history once the date is set. Land
+# the `run-name` BEFORE setting the date; until both, a production FAIL means alert (the
+# date is None, so the kit says so).
 ROLLBACK = slsmoke.Rollback(
     command=(
         f"gcloud run services update-traffic parcel --region {REGION} --project {PROJECT} "

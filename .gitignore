@@ -4,6 +4,7 @@
 # comment — so keep the paths flush underneath it with nothing in between.
 # envsecrets
 .env
+smoke-users.toml
 
 /target/
 /data/
@@ -21,3 +22,4 @@ frontend/playwright-report/
 *.log
 .DS_Store
 .playwright/
+.smoke/

@@ -171,11 +171,16 @@ Each release:
 /deploy_app v2026.10.16  # .claude/commands/deploy_app.md → deploy.yml (migrate job, then the service)
 ```
 
+`/deploy_app` also runs the smoke before and after the deploy (see
+[Smoke](#smoke)), so a deploy counts as verified by the smoke, not by
+`deploy.sh`'s probes alone.
+
 `deploy.sh` (which `deploy.yml` runs) resolves the tag to a digest, runs
 `parcel-server migrate` as a Cloud Run job, replaces the service from
 `cloud-run-service.yaml` (`RUN_MIGRATIONS=false` there), grants `allUsers`
-invoker, and probes both domains. By hand, with your own gcloud login:
-`make image-push TAG=…` then `deploy/deploy.sh production <tag>`.
+invoker, and probes both domains (a first check, not the verification). By
+hand, with your own gcloud login: `make image-push TAG=…` then
+`deploy/deploy.sh production <tag>`.
 
 Full-text search (migration 0006) needs no deploy step of its own:
 each parcel's page text is extracted after its next publish, and the server's
@@ -199,3 +204,88 @@ gcloud run jobs deploy parcel-reindex --region us-central1 --image <image@digest
 The task timeout is generous (the default is 10 minutes); a reindex cut short
 just leaves the rest to the backfill, and re-running continues it. A failed
 run keeps the job for its logs.
+
+## Smoke
+
+`scripts/smoke.py <local|production> --tag <tag>` is parcel's post-deploy
+smoke, on the vendored kit (`scripts/slsmoke.py`). It is part of
+`/deploy_app`; no workflow runs it. The convention is
+[stridelabs-ai/slauth `docs/smoke-convention.md`](https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-convention.md).
+
+Tiers: build, health, anon, signin (parcel's own `/auth/login`), mcp (the
+connector `parcel-claude-code`), pat (parcel's `pcl_` API token), write, logs.
+The write tier publishes a private one-file page titled `smoke-<run id>`,
+fetches it from the content origin, adds a version, then deletes it and
+confirms it is gone. Left behind: at most two content-addressed blobs, until
+GC collects them. A run also deletes the smoke user's own stale `smoke-*`
+pages (at most five, older than 15 minutes). It writes `.smoke/` in the main
+checkout (the summary JSON, deployment records) and nothing else.
+
+**Production user** `smoke-parcel`, made by the owner only, by the
+convention's "Making and keeping a user":
+
+1. Mint a single-use invite code with `parcel:member` at slauth.
+2. Generate a password and put it, with the email, in `smoke-users.toml` in
+   the main checkout. Create the file first with
+   `install -m 600 /dev/null smoke-users.toml` (the kit refuses any other
+   mode).
+3. Register in a private browser window.
+4. `scripts/smoke.py production --setup`.
+5. `envsecrets push`, in the main checkout.
+
+The credential fields are `email`, `password`, `subject` (written by setup)
+and `token` (parcel's `pcl_` token, minted by setup). Agents never open the
+file; `.claude/settings.json` denies the Read and Edit tools on it.
+
+**Local** runs against the owner's prox stack and uses a `[local]` table in
+the same file, made the same way against the local slauth (`--setup` mints
+its `token`; `SMOKE_EMAIL` / `SMOKE_PASSWORD` can't stand in, since `pat.me`
+needs one). For a stack not under prox these
+override the local profile: `PARCEL_SMOKE_ISSUER`, `PARCEL_SMOKE_CONTENT_URL`,
+`PARCEL_SMOKE_BACKEND_URL`, `PARCEL_SMOKE_SLAUTH_COOKIE`. Locally the mcp tier
+is left out (it needs an https app origin without a port) and first runs for
+real in production. prox capture is per project: the kit posts the smoke
+user's password to slauth's local login and parcel's cookies through parcel's
+project. Capture must be off for both the parcel and the slauth projects
+(`prox up -d --no-capture` in each, or `proxy.capture.enabled: false`).
+Slauth's stack is the owner's to restart, so if either has capture on, say so
+and let the owner decide.
+
+**Containment** if the smoke user is compromised: parcel has no admin route
+that disables a user, so the owner does it in the database. The steps are in
+the header of `scripts/smoke.py`.
+
+## Rollback
+
+The rollback is a traffic move, to the revision the deployment record names:
+
+```bash
+gcloud run services update-traffic parcel --region us-central1 \
+  --project projects-413401 --to-revisions=<revision>=100
+```
+
+The previous revision boots without a ledger check (`RUN_MIGRATIONS=false` in
+`cloud-run-service.yaml`), and migrations are additive (CLAUDE.md), so it runs
+on the newer schema.
+
+**A redeploy of an older tag is not a rollback.** `deploy.yml` runs that
+tag's `parcel-server migrate` first, and sqlx refuses a ledger holding a
+migration the older binary doesn't have (`db::migrate`, no `ignore_missing`),
+so the deploy fails before the service changes, if a migration newer than that
+tag has been applied. With identical migrations it would proceed and replace
+the service, which is still not the recorded-revision rollback the kit tracks.
+
+parcel is **not safe alone** until both hold:
+
+- `rehearsed["production"]` in `scripts/smoke.py` has the rehearsal's date
+  (the owner's go);
+- `deploy.yml` gains a `run-name` naming the environment and tag, so the kit
+  can tell parcel's deploy runs apart.
+
+The kit doesn't enforce the `run-name`: `GitHubRuns` drops runs whose title
+doesn't match the environment and returns an empty list. Once the rehearsal
+date is set, a `deploy.yml` without a `run-name` would let `safe alone` say yes
+on an unseen history. So the `run-name` must land BEFORE the date is set.
+Until both, a production smoke `FAIL` means alert, don't act (the date is
+`None`, so the kit says so). Neither change
+is made yet.

@@ -2,6 +2,9 @@
 
 Read this and [PLAN.md](PLAN.md) (architecture, HTTP surface) before changing
 anything; releases and deploys: RELEASING.md, deploy/README.md.
+Post-deploy smoke: `scripts/smoke.py <local|production> --tag <tag>`.
+It is part of `/deploy_app`.
+The [smoke convention](https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-convention.md).
 
 ## What this is
 

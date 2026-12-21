@@ -46,18 +46,32 @@ fn git_head() -> Option<String> {
 /// Rebuild when HEAD moves: the worktree's HEAD file (a branch switch), the
 /// ref it points at (a new commit) and `packed-refs` (after `git gc`).
 /// `.git` is a file in a worktree, so ask git where these live instead of
-/// guessing. Only existing paths are emitted: cargo reruns every build for a
-/// missing one.
+/// guessing. A missing path is never emitted: cargo reruns every build for one.
+/// A branch that lives only in `packed-refs` has no loose ref file yet, and
+/// its next commit creates one without touching HEAD or `packed-refs`. So for
+/// a missing ref we watch its nearest existing ancestor directory instead:
+/// cargo rescans a directory's contents, and the new file changes them.
 fn rerun_when_head_moves() {
-    let mut paths = vec![git_path("HEAD"), git_path("packed-refs")];
-    if let Some(head_ref) = git(&["rev-parse", "--symbolic-full-name", "HEAD"]) {
-        if head_ref != "HEAD" {
-            paths.push(git_path(&head_ref));
-        }
-    }
-    for path in paths.into_iter().flatten() {
+    for path in [git_path("HEAD"), git_path("packed-refs")]
+        .into_iter()
+        .flatten()
+    {
         if path.exists() {
             println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+    // Only the branch ref falls back to a directory (under `refs/`, which
+    // always exists): watching the git dir itself would rebuild on every git
+    // command.
+    let Some(head_ref) = git(&["rev-parse", "--symbolic-full-name", "HEAD"]) else {
+        return;
+    };
+    if head_ref == "HEAD" {
+        return; // detached: the HEAD file holds the commit itself
+    }
+    if let Some(path) = git_path(&head_ref) {
+        if let Some(existing) = path.ancestors().find(|p| p.exists()) {
+            println!("cargo:rerun-if-changed={}", existing.display());
         }
     }
 }
