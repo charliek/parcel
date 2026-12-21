@@ -38,7 +38,7 @@ install-cli:  ## Install the parcel CLI from source into ~/.cargo/bin
 # ---- quality ---------------------------------------------------------------
 
 .PHONY: check
-check: fmt-check lint test spectral functional frontend-check  ## Everything CI runs
+check: fmt-check lint test smoke-test spectral functional frontend-check  ## Everything CI runs
 
 .PHONY: fmt
 fmt:  ## Format Rust code
@@ -49,11 +49,12 @@ fmt-check:
 	$(CARGO) fmt --all -- --check
 
 .PHONY: lint
-lint:  ## Clippy (default + production features), cargo deny, the crypto guard
+lint:  ## Clippy (default + production features), cargo deny, the crypto guard, the smoke kit's pin
 	$(CARGO) clippy --workspace --all-targets --all-features -- -D warnings
 	$(CARGO) clippy -p parcel-server --no-default-features -- -D warnings
 	$(CARGO) deny --locked check
 	CARGO="$(CARGO)" scripts/crypto-guard.sh
+	python3 scripts/slsmoke.py pin-check
 
 .PHONY: test
 test:  ## Rust unit + integration tests (REQUIRES `make up`; fails loudly, never skips)
@@ -62,6 +63,10 @@ test:  ## Rust unit + integration tests (REQUIRES `make up`; fails loudly, never
 	@# Quoted (a URL holds `&`), and not echoed (it may hold a password).
 	@echo "$(CARGO) test (DATABASE_URL=<TEST_DATABASE_URL>) … test_pools_keep_their_own_search_path"
 	@DATABASE_URL='$(TEST_DATABASE_URL)' $(CARGO) test -p parcel-server --test migrations test_pools_keep_their_own_search_path
+
+.PHONY: smoke-test
+smoke-test:  ## The post-deploy smoke's tests, against the kit's fakes on loopback
+	python3 -m unittest scripts/smoke_test.py
 
 .PHONY: spectral
 spectral:  ## Lint the committed OpenAPI document

@@ -10,3 +10,5 @@ data
 .git
 site-build
 tests
+smoke-users.toml
+.smoke
