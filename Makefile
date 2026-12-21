@@ -83,7 +83,7 @@ e2e:  ## Playwright e2e (needs the dev-auth stack: see frontend/README.md)
 
 .PHONY: image
 image:  ## Build the production image
-	docker build -t $(IMAGE):$(TAG) .
+	docker build --build-arg PARCEL_VERSION=$(TAG) --build-arg PARCEL_COMMIT=$$(git rev-parse HEAD) -t $(IMAGE):$(TAG) .
 
 .PHONY: image-push
 image-push: image  ## Build and push the production image (TAG=vYYYY.MM.DD)
