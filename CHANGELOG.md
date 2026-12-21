@@ -1,12 +1,28 @@
 # Changelog
 
-## Unreleased
+## v0.2.3
 
-- `parcel skill install` installs and refreshes a single managed copy under
-  `~/.agents/skills/parcel/` and links it into Claude Code. Project installs
-  now default to `./.agents` only. Add `--claude` for the project link.
-  Back up and move aside old unmarked copies before migrating. See the
+Portable cross-agent skill installation and the first Arch Linux / Omarchy
+packages for `parcel`.
+
+### Added
+- **Portable `parcel skill install`** (#44) — installs and refreshes a single
+  managed copy under `~/.agents/skills/parcel/` (`.parcel-managed` marker) with
+  a per-skill relative symlink into `~/.claude/skills/parcel`, supporting
+  `--no-claude`, `--project`, `--claude`, `--force`, and `--json`, plus
+  four-phase preflight, pinned directory swaps, rollback, and Claude plugin
+  overlap advisory. Project installs now default to `./.agents` only; add
+  `--claude` for the project link. Back up and move aside old unmarked copies
+  before migrating. See the
   [installer reference](skills/parcel/references/cli.md#skill-install).
+- **Arch Linux / Omarchy packages** (#37) — `release-cli.yml` now builds and
+  publishes `parcel-<version>-1-{x86_64,aarch64}.pkg.tar.zst` alongside the
+  `.deb`s and Homebrew tarballs to the `stridelabs` pacman repository
+  (`pkgs.stridelabs.ai`).
+
+### Maintenance
+- Refreshed Rust CLI dependencies and security advisories (`serde_json`,
+  `stridelabs-rust`, `rmcp`, `pulldown-cmark`, and workspace lockfile).
 
 ## v2026.12.19
 
