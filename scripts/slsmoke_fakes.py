@@ -159,6 +159,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.server.fake._dispatch(self)
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _serve
+    do_OPTIONS = _serve  # a CORS preflight: an app's test routes it
 
 
 class FakeServer:
@@ -385,7 +386,10 @@ class FakeSlauth(FakeServer):
       wrong `aud`); `sub_override`; `connector_refresh` (give a connector a refresh token);
       `revoke_noop` (revocation answers 200 and revokes nothing); `logout_noop`;
       `consent_extra` (merged into the consent screen's data); `authorize_error` (an error
-      code on the redirect); `rotate` (refresh rotates, default True); `expires_in`.
+      code on the redirect); `rotate` (refresh rotates, default True); `expires_in`;
+      `loopback_is_web` (an http(s) redirect on 127.0.0.1 or ::1 is an ordinary web app's,
+      silent and with CORS, not a desktop app's screened one: default False, as slauth
+      does; a connector is screened either way).
     """
 
     def __init__(
@@ -419,6 +423,7 @@ class FakeSlauth(FakeServer):
         self.authorize_error: str | None = None
         self.rotate = True
         self.expires_in = 900
+        self.loopback_is_web = False
         self._routes()
 
     # Setup.
@@ -500,6 +505,10 @@ class FakeSlauth(FakeServer):
         user = self.users.get(email or "")
         return user if user and not user["disabled"] else None
 
+    def _screens(self, redirect: str) -> bool:
+        web = urllib.parse.urlsplit(redirect).scheme in ("http", "https")
+        return _screened(redirect) and not (web and self.loopback_is_web)
+
     def _same_origin(self, request: Request) -> bool:
         return request.header("origin") == self.url
 
@@ -578,7 +587,7 @@ class FakeSlauth(FakeServer):
         web = {
             f"{urllib.parse.urlsplit(r).scheme}://{urllib.parse.urlsplit(r).netloc}"
             for r in client["redirects"]
-            if not _screened(r)
+            if not self._screens(r)
         }
         if origin and origin in web:
             headers.append(("Access-Control-Allow-Origin", origin))
@@ -736,7 +745,7 @@ class FakeSlauth(FakeServer):
                 "audience": audience,
                 "email": user["email"],
             }
-            screened = client["connector"] or _screened(redirect)
+            screened = client["connector"] or self._screens(redirect)
             if screened and request.arg("prompt") == "none":
                 return self._error_redirect(redirect, state, "consent_required")
             if screened:
@@ -1289,19 +1298,47 @@ class FakeRunner:
         tags=None,
         ready=True,
         created="2026-12-01T00:00:00Z",
+        images=None,
+        latest=None,
+        observed=True,
+        latest_ready=None,
+        configured="True",
+        template=None,
     ):
         """gcloud answers for one Cloud Run service with `revision` at 100%, its image
-        `digest`, readiness, and the artifact tags per digest (`tags`: digest -> [tag])."""
+        `digest`, readiness, and the artifact tags per digest (`tags`: digest -> [tag]).
+        `--filter=tags:X` is as loose as gcloud's: a tag that contains X (`X.2`) counts.
+        `images` are the service template's container images (full references; left out,
+        the service has no template), `latest` the latest created revision (`revision` by
+        default), `latest_ready` the latest ready one (the same), `observed` whether the
+        service's last change is observed, `configured` its ConfigurationsReady condition
+        ("False" for a template that failed, maybe before it made a revision; None for no
+        such condition), and `template` the revision name the template gives, if any."""
         tags = dict(tags or {})
+        described = {
+            "status": {"traffic": [{"revisionName": revision, "percent": 100}]}
+        }
+        if images is not None:
+            containers = [{"image": image} for image in images]
+            described["metadata"] = {"generation": 7}
+            described["spec"] = {"template": {"spec": {"containers": containers}}}
+            if template is not None:
+                described["spec"]["template"]["metadata"] = {"name": template}
+            described["status"].update(
+                observedGeneration=7 if observed else 6,
+                latestCreatedRevisionName=latest or revision,
+                latestReadyRevisionName=latest_ready or revision,
+                conditions=[{"type": "Ready", "status": "True"}]
+                + [{"type": "ConfigurationsReady", "status": configured}]
+                * (configured is not None),
+            )
         self.on(
             "gcloud",
             "run",
             "services",
             "describe",
             service,
-            stdout={
-                "status": {"traffic": [{"revisionName": revision, "percent": 100}]}
-            },
+            stdout=described,
         )
         self.on(
             "gcloud",
@@ -1321,16 +1358,23 @@ class FakeRunner:
             },
         )
 
-        def images(argv):
+        def listed(argv):
             for item in argv:
                 if item.startswith("--filter=version="):
                     return ",".join(tags.get(item.split("=", 2)[2], []))
                 if item.startswith("--filter=tags:"):
                     wanted = item[len("--filter=tags:") :]
-                    return "\n".join(d for d, names in tags.items() if wanted in names)
+                    found = [
+                        (digest, names)
+                        for digest, names in tags.items()
+                        if any(wanted in name for name in names)
+                    ]
+                    if "--format=value(version,tags)" in argv:
+                        return "\n".join(f"{d}\t{';'.join(n)}" for d, n in found)
+                    return "\n".join(d for d, _ in found)
             return ""
 
-        self.on("gcloud", "artifacts", "docker", "images", "list", stdout=images)
+        self.on("gcloud", "artifacts", "docker", "images", "list", stdout=listed)
         self.on("gcloud", "--version", stdout="Google Cloud SDK (fake)")
 
     def gh_runs(self, runs: list):

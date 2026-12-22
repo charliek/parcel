@@ -50,14 +50,11 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      dispatching: the serving tag and revision, the rollback command with the
      target filled in, safe alone yes/no with the reasons, `git log` of what a
      rollback would undo, and `report_only`.
-   - parcel's rollback is not safe alone until it is rehearsed and
-     `deploy.yml` runs carry a `run-name` naming the environment and tag
-     (`deploy/README.md`, "Rollback"). The kit doesn't enforce the
-     `run-name`: runs whose title doesn't match are dropped, so once the
-     rehearsal date is set a missing `run-name` could print "safe alone: yes"
-     on an unseen history. The `run-name` must land before that date is set.
-     Until both, a production FAIL means alert, don't act. Say so rather than
-     hiding it.
+   - parcel's rollback is not safe alone until it is rehearsed in production,
+     and then only back to a release built with `provenance: false`
+     (`deploy/README.md`, "Rollback"; the kit also reads deploy history by
+     `deploy.yml`'s `run-name`). Until it says yes, a production FAIL means
+     alert, don't act. Say so rather than hiding it.
    - A record whose deploy never serves is released with
      `scripts/smoke.py production --abandon`.
 

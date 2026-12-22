@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 import urllib.parse
 import urllib.request
@@ -1037,6 +1038,65 @@ class SmokeTest(unittest.TestCase):
         self.assertTrue(minted[0]["revoked"])
         self.assertIn("the token just minted was revoked", ran.err)
         self.assertNotRegex(path.read_text(), r"(?m)^token = ")
+
+    def test_setup_names_parcels_page_for_a_token_it_cant_write_or_revoke(self):
+        self.write_users(token=None)
+        self.app.throttle_token_delete = True
+        # A short cause: the kit cuts a line at 300 characters, and a long one (the file's
+        # path, three times over, for a wrong mode) pushes the page off the end.
+        update = slsmoke.SmokeUsersFile.update
+
+        def full(source, env, fields, table=None):
+            if "token" in fields:
+                raise slsmoke.KitError("the disk is full")
+            return update(source, env, fields, table)
+
+        with mock.patch.object(slsmoke.SmokeUsersFile, "update", full):
+            ran = self.run_smoke("production", "--setup")
+        self.assertEqual(ran.code, 2, ran.out + ran.err)
+        self.assertIn('REVOKE the parcel API token "smoke"', ran.err)
+        self.assertIn("by hand on parcel's /tokens page", ran.err)
+        self.assertNotIn("slauth's /tokens", ran.err)
+
+    def test_deploy_runs_are_told_apart_by_their_titles(self):
+        """The kit's reader against deploy.yml's own `run-name`: a title naming the
+        environment is that environment's; a plain "Deploy" could be anyone's."""
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/deploy.yml"
+        run_name = re.search(r"(?m)^run-name: (.+)$", workflow.read_text()).group(1)
+
+        def titled(environment):
+            title = run_name.replace("${{ inputs.environment }}", environment)
+            return title.replace("${{ inputs.image_tag }}", TAG)
+
+        def run(title, conclusion="success", status="completed"):
+            return {
+                "displayTitle": title,
+                "status": status,
+                "conclusion": conclusion,
+                "createdAt": "2026-12-22T00:00:00Z",
+                "updatedAt": "2026-12-22T00:05:00Z",
+            }
+
+        ops = types.SimpleNamespace(runner=self.runner, time_left=lambda limit: limit)
+        reader = smoke.ROLLBACK.deploy_runs
+        since = 1_700_000_000.0  # the serving release, before every run here
+        good = run(titled("production"))
+
+        def failed(*runs):
+            self.runner.gh_runs(list(runs))
+            return reader.failed_since(ops, "production", since, TAG)
+
+        mine = run(titled("production"), "failure")
+        self.assertEqual(failed(mine, good), [mine])
+        self.assertEqual(failed(run(titled("staging"), "failure"), good), [])
+        self.assertIsNone(failed(run("Deploy", "failure"), good))
+        self.assertIsNone(failed(run("Deploy")))  # no run seen as production's
+
+        live = run(titled("production"), "", "in_progress")
+        self.runner.gh_runs([live, good])
+        self.assertEqual(reader.active(ops, "production"), [live])
+        self.runner.gh_runs([run("Deploy", "", "in_progress"), good])
+        self.assertIsNone(reader.active(ops, "production"))
 
     def test_setup_revokes_a_minted_token_that_doesnt_answer(self):
         path = self.write_users(token=None)
