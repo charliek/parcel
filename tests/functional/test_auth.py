@@ -237,7 +237,9 @@ def test_a_client_that_signs_its_exchange(server: Server):
     assert "code exchange is signed (private_key_jwt)" in log
     assert LOCAL_CLIENT_KID in log
     assert LOCAL_CLIENT_KEY.read_text().splitlines()[1] not in log
-    assert redeemed["client_assertion"] not in log
+    sent = [r["client_assertion"] for r in server.idp.token_requests if r["_tenant"] == "signed"]
+    assert len(sent) == 3  # the refused one too
+    assert not any(assertion in log for assertion in sent)
 
 
 def test_one_person_across_providers(server: Server):
