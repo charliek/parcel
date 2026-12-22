@@ -277,17 +277,25 @@ so the deploy fails before the service changes, if a migration newer than that
 tag has been applied. With identical migrations it would proceed and replace
 the service, which is still not the recorded-revision rollback the kit tracks.
 
-parcel is **not safe alone** until both hold:
+parcel is **not safe alone** until all of these hold:
 
+- the release a rollback would return to (the one serving before the deploy)
+  was built with `provenance: false` (`release.yml`), so its tag is the image
+  Cloud Run runs. Earlier releases are image indexes: the kit never rolls back
+  to one alone, and after a manual rollback to one `build.digest` is `NOTRUN`
+  (the smoke exits 3);
+- the kit can tell parcel's deploy runs apart by `deploy.yml`'s `run-name`
+  (`Deploy — <environment> — <tag>`). Runs from before it are titled `Deploy`:
+  until one titled run exists, or if an untitled run since the serving release
+  failed, the kit can't tell and says no. An untitled run still active stops a
+  rollback too, at the check just before it;
 - `rehearsed["production"]` in `scripts/smoke.py` has the rehearsal's date
-  (the owner's go);
-- `deploy.yml` gains a `run-name` naming the environment and tag, so the kit
-  can tell parcel's deploy runs apart.
+  (the owner's go). Rehearse once both the serving release and the one before
+  it were built with `provenance: false`.
 
-The kit doesn't enforce the `run-name`: `GitHubRuns` drops runs whose title
-doesn't match the environment and returns an empty list. Once the rehearsal
-date is set, a `deploy.yml` without a `run-name` would let `safe alone` say yes
-on an unseen history. So the `run-name` must land BEFORE the date is set.
-Until both, a production smoke `FAIL` means alert, don't act (the date is
-`None`, so the kit says so). Neither change
-is made yet.
+The kit also checks each deploy (migrations, history, failed runs; the
+convention's "Safe alone"). Until it says yes, a production smoke `FAIL` means
+alert, don't act.
+
+A by-hand `make image-push` doesn't pass `--provenance=false`, so depending on
+the local Docker it may push an index, with the same limit.

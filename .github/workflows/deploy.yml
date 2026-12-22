@@ -1,4 +1,5 @@
 name: Deploy
+run-name: Deploy — ${{ inputs.environment }} — ${{ inputs.image_tag }}
 
 # Manual rollout of an already-built image tag: migrate job, then service.
 # Same steps as deploy/deploy.sh; run it with /deploy_app (.claude/commands).

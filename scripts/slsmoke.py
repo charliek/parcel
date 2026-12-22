@@ -130,7 +130,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-KIT_VERSION = "1"
+KIT_VERSION = "2"
 
 PASS, FAIL, WARN, NOTRUN, SKIP = "PASS", "FAIL", "WARN", "NOTRUN", "SKIP"
 ABSENT = "ABSENT"  # a reconcile hook's word: no job exists under the scenario's name
@@ -155,6 +155,7 @@ SIGNED_IN_TIERS = ("signin", "mcp", "pat", "write", "ui")
 MINIMUM_TIERS = ("health", "anon", "signin")
 KIT_CHECKS = ("signin.slauth", "signin.not-admin")  # the sign-in every run makes
 REPORT_ONLY_TIERS = ("logs", "ui")
+SECRET_FIELDS = ("password", "totp_secret", "pat", "email", "token")  # of a credential
 ENVIRONMENTS = ("local", "staging", "production")
 
 DEFAULT_IMPACT = {
@@ -180,6 +181,8 @@ BODY_CHUNK = 64 * 1024  # a body is read in chunks, each inside the budget
 FAST_BUDGET = 120.0
 SLAUTH_FAST_BUDGET = 300.0
 CLEANUP_BUDGET = 30.0
+SETUP_BUDGET = 300.0  # --setup's steps; its cleanup has its own, as a run's does
+READ_BUDGET = 30.0  # one read outside a run's parts: the preflight, a /version
 FEATURE_MAX_BUDGET = 1800.0
 FEATURE_CLEANUP_RESERVE = 120.0
 TOKEN_REFRESH_MARGIN = 120.0
@@ -202,7 +205,7 @@ class KitError(Exception):
 
 class Outcome(Exception):
     """Ends a check with a status. `code` classifies a NOTRUN (feature.upstream,
-    feature.unclassified, cleanup.incomplete, budget, guard, user)."""
+    feature.unclassified, cleanup.incomplete, budget, guard, storage, user)."""
 
     status = FAIL
 
@@ -275,6 +278,13 @@ def _is_loopback_ip(host: str) -> bool:
         return False
 
 
+def _query(url: str) -> dict[str, list[str]]:
+    """A URL's query parameters, every value of each, blank ones too."""
+    return urllib.parse.parse_qs(
+        urllib.parse.urlsplit(url).query, keep_blank_values=True
+    )
+
+
 def same_endpoint(url: str, expected: str) -> bool:
     """`url` is `expected`'s endpoint: the same scheme, host, port and path (a URL that
     only starts with it is another endpoint), carrying each of `expected`'s query
@@ -284,13 +294,8 @@ def same_endpoint(url: str, expected: str) -> bool:
         wanted.path or "/"
     ):
         return False
-    params = urllib.parse.parse_qs(got.query, keep_blank_values=True)
-    return all(
-        params.get(name) == values
-        for name, values in urllib.parse.parse_qs(
-            wanted.query, keep_blank_values=True
-        ).items()
-    )
+    params = _query(url)
+    return all(params.get(name) == values for name, values in _query(expected).items())
 
 
 # slauth's routes and the templates the kit names: a server's path is printed only as
@@ -371,10 +376,13 @@ def is_release_tag(tag: str | None) -> bool:
     return parse_tag(tag) is not None
 
 
-def _safe_word(value, limit: int = 60) -> str:
+def safe_word(value, limit: int = 60) -> str:
     """A server's code word (`invalid_target`), or `?`: never free text."""
     text = str(value or "")
     return text if re.fullmatch(rf"[A-Za-z0-9_.:-]{{1,{limit}}}", text) else "?"
+
+
+_safe_word = safe_word  # its name before kit 2, which apps call
 
 
 def _iso(epoch: float) -> str:
@@ -397,7 +405,7 @@ def _parse_time(text: str | None) -> float | None:
         return None
     try:
         value = datetime.datetime.fromisoformat(text)
-    except ValueError:
+    except (TypeError, ValueError):
         return None
     if value.tzinfo is None:
         value = value.replace(tzinfo=datetime.UTC)
@@ -591,6 +599,11 @@ def _limited(answer: Response, what: str) -> NotRun:
     return NotRun(f"{what}: 429, retry after {answer.retry_after}s", code="limited")
 
 
+def _storage_fault(detail: str) -> NotRun:
+    """A storage host's own trouble, which isn't the app's."""
+    return NotRun(f"blocked by the storage host: {detail}", code="storage")
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -667,6 +680,21 @@ class Http:
     @deadline.setter
     def deadline(self, value: float | None) -> None:
         self._guard["deadline"] = value
+
+    @contextlib.contextmanager
+    def within(self, seconds: float, *, extend: bool = False):
+        """A part with a budget of its own: `seconds` from now, never past the current
+        deadline (`extend`: at least `seconds`, even past it). The deadline set before
+        comes back after it."""
+        before = self.deadline
+        end = self.clock.now() + seconds
+        if before is not None:
+            end = max(before, end) if extend else min(before, end)
+        self.deadline = end
+        try:
+            yield
+        finally:
+            self.deadline = before
 
     def start_phase(self, limit: int | None, *, reserve: int = 0) -> None:
         """A part of the run with its own cap, counted from zero: at most `limit`
@@ -1316,7 +1344,10 @@ class Slauth:
         parts = urllib.parse.urlsplit(url)
         if origin_of(url) != self.origin or parts.path != "/consent":
             return None
-        return (urllib.parse.parse_qs(parts.query).get("flow") or [None])[0]
+        flow = _query(url).get("flow")
+        if flow and len(flow) > 1:
+            raise Failed("the consent screen's URL names more than one flow")
+        return flow[0] if flow else None
 
     def consent_data(self, flow: str) -> dict:
         answer = self._send(
@@ -1425,24 +1456,27 @@ class Slauth:
                 consent(self.consent_data(flow))
                 url = self.accept_consent(flow)
             if same_endpoint(url, redirect):
-                query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+                query = _query(url)
+                for code in query.get("code", ()):
+                    self.redactor.secret(code)
                 if "error" in query:
                     raise Failed(
                         f"slauth refused the request: {_safe_word(query['error'][0])}"
                     )
-                if query.get("state", [""])[0] != state:
+                # Each value once: a repeated one may be read as either (RFC 6749 3.1).
+                if query.get("state") != [state]:
                     raise Failed("state mismatch on the redirect")
-                issued_by = query.get("iss", [None])[0]
-                if issued_by is not None and issued_by.rstrip("/") != self.issuer:
+                issued_by = [iss.rstrip("/") for iss in query.get("iss", ())]
+                if issued_by not in ([], [self.issuer]):
                     raise Failed("the redirect's iss isn't the issuer")
-                if "code" not in query:
+                if not any(query.get("code", ())):
                     raise Failed("the redirect carries no code")
+                if len(query["code"]) > 1:
+                    raise Failed("the redirect carries more than one code")
                 self.note(
                     f"authorize redirected to the callback with a code after {hop + 1} hops"
                 )
-                code = query["code"][0]
-                self.redactor.secret(code)
-                return code, verifier
+                return query["code"][0], verifier
             if origin_of(url) != self.origin:
                 raise Failed(
                     f"authorize redirected to {host_of(url)}, not the redirect"
@@ -1830,13 +1864,31 @@ class Slauth:
         return answer.obj("PAT validation").get("valid") is True
 
     def mint_pat(self, name: str) -> tuple[str, Secret]:
-        """A PAT for this user (needs a sign-in within 15 minutes): (id, the token)."""
+        """A PAT for this user (needs a sign-in within 15 minutes): (id, the token). The
+        request has CLEANUP_BUDGET at least, whatever is left of the setup's: slauth may
+        be committing the token. When no usable answer says whether it did, the outcome
+        names the token for a person to revoke."""
         self.sign_in()
-        answer = self._json_post("/api/v1/pat", {"name": name})
-        self._expect(answer, (200, 201), "POST /api/v1/pat")
-        body = answer.obj("the PAT answer")
-        if not body.get("token") or not body.get("id"):
-            raise self._fault("the PAT answer has no token")
+        self.http.time_left(CLEANUP_BUDGET)  # past the budget: nothing is minted
+        lost, answer = self.http.lost, None
+        try:
+            with self.http.within(CLEANUP_BUDGET, extend=True):
+                answer = self._json_post("/api/v1/pat", {"name": name})
+            self._expect(answer, (200, 201), "POST /api/v1/pat")
+            body = answer.obj("the PAT answer")
+            if not body.get("token") or not body.get("id"):
+                raise self._fault("the PAT answer has no token")
+        except Outcome as error:
+            if answer is None:
+                maybe = self.http.lost > lost  # else it was never sent
+            else:
+                maybe = answer.status < 300 or answer.status >= 500
+            if maybe:
+                error.detail += (
+                    f"; a token named {name} may exist: revoke it by hand on slauth's "
+                    f"/tokens page ({self.issuer}) before --setup runs again"
+                )
+            raise
         return str(body["id"]), self.bound(body["token"])
 
     def revoke_pat(self, pat_id: str) -> None:
@@ -1845,18 +1897,34 @@ class Slauth:
     def follow_app_login(self, login_url: str) -> dict:
         """The session shape: from the app's own login URL, through slauth's silent grant,
         to the app's callback and the page after it, with one cookie jar. Returns what the
-        app asked slauth for (`asked`: client_id, redirect_uri, resource, scope, audience,
-        prompt), so a smoke checks the deployed config exactly, and the final `status`. A
-        consent screen, an error on the redirect, or a hop off the allowlist is a FAIL."""
+        app asked slauth for, so a smoke checks the deployed config exactly: `asked`
+        (client_id, redirect_uri, resource, scope, audience, prompt: one string each, blank
+        when sent blank) and `params` (every parameter, name -> its values), and the final
+        `status`. Every value but `asked`'s, response_type, response_mode and
+        code_challenge_method is redacted from the output. `resource` and `audience`
+        may be repeated, and slauth reads each value: `asked` then holds the different
+        ones, joined by a space. Another of `asked`'s keys repeated, a consent screen, an
+        error on the redirect, or a hop off the allowlist is a FAIL."""
         self.sign_in()
         answer = self._app_get(login_url)
         if not answer.is_redirect or origin_of(answer.location) != self.origin:
             raise Failed(
                 f"the app's login answered {answer.status}, not a redirect to slauth"
             )
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(answer.location).query)
+        params = _query(answer.location)
         keys = ("client_id", "redirect_uri", "resource", "scope", "audience", "prompt")
-        asked = {key: query[key][0] for key in keys if key in query}
+        plain = (*keys, "response_type", "response_mode", "code_challenge_method")
+        for key, values in params.items():
+            if key not in plain:  # state, nonce, id_token_hint, or one nobody knows
+                for value in values:
+                    self.redactor.secret(value)
+        asked = {}
+        for key in keys:
+            values = list(dict.fromkeys(params.get(key, ())))
+            if key not in ("resource", "audience") and len(params.get(key, ())) > 1:
+                raise Failed(f"the app's authorize request repeats {key}")
+            if values:
+                asked[key] = " ".join(values)
         redirect = asked.get("redirect_uri") or "\0"
         url = answer.location
         for _ in range(REDIRECT_HOPS):
@@ -1868,9 +1936,7 @@ class Slauth:
                 self._landing(url)
                 refused = "slauth answered the app's authorize with {status}"
                 url = self._hop(url, "authorize", refused).location
-                error = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get(
-                    "error"
-                )
+                error = _query(url).get("error")
                 if same_endpoint(url, redirect) and error:
                     raise Failed(
                         f"slauth refused the app's request: {_safe_word(error[0])}"
@@ -1884,7 +1950,7 @@ class Slauth:
             if not answer.is_redirect:
                 if answer.status >= 400:
                     raise Failed(f"the app's sign-in ended at {answer.status}")
-                return {"asked": asked, "status": answer.status}
+                return {"asked": asked, "status": answer.status, "params": params}
             url = answer.location
         raise Failed(f"the app's sign-in didn't settle within {REDIRECT_HOPS} hops")
 
@@ -1903,8 +1969,8 @@ class Slauth:
 
 
 class Mcp:
-    """JSON-RPC over streamable HTTP with a bearer: `initialize`, `tools_list`, `call`.
-    A tool result with `isError` fails."""
+    """JSON-RPC over streamable HTTP with a bearer: `initialize`, `tools` (whole tool
+    objects) or `tools_list` (their names), `call`. A tool result with `isError` fails."""
 
     def __init__(self, run, url: str, token: Secret, *, protocol: str = "2025-06-18"):
         self.run = run
@@ -1968,11 +2034,15 @@ class Mcp:
         self.rpc("notifications/initialized", notify=True)
         return result
 
-    def tools_list(self) -> list[str]:
+    def tools(self) -> list[dict]:
+        """tools/list's tools, each as the server describes it."""
         tools = self.rpc("tools/list", {}).get("tools")
         if not isinstance(tools, list):
             raise Failed("MCP tools/list: no tools list")
-        return [t.get("name") for t in tools if isinstance(t, dict)]
+        return [t for t in tools if isinstance(t, dict)]
+
+    def tools_list(self) -> list[str]:
+        return [t.get("name") for t in self.tools()]
 
     def call(self, name: str, arguments=None) -> dict:
         result = self.rpc("tools/call", {"name": name, "arguments": arguments or {}})
@@ -2426,7 +2496,9 @@ class StateDir:
 @dataclasses.dataclass
 class Serving:
     """What serves an environment: its release tag, revision and image digest, whether
-    the revision is ready, and when it was deployed (epoch). None for anything unknown."""
+    the revision is ready, and when it was deployed (epoch). None for anything unknown.
+    `digest` is the revision's own image; `deployed_digest` the image the service was told
+    to deploy, which for a multi-platform image is the index that holds it."""
 
     tag: str | None = None
     revision: str | None = None
@@ -2434,6 +2506,7 @@ class Serving:
     ready: bool | None = None
     deployed_at: float | None = None
     why: str | None = None  # why the tag is unknown
+    deployed_digest: str | None = None  # only while the template is the revision's
 
 
 class CloudRun:
@@ -2441,7 +2514,12 @@ class CloudRun:
     `status.traffic` (never `latestReadyRevisionName`), its image digest and readiness;
     the release tag is the one `v` tag the artifact `package` holds for that digest, and
     `version_url` (GET -> {"version": ...}), when given, must agree. Only an app with no
-    digest at all (`VersionEndpoint`) goes by `/version` alone. Ambiguous means unknown."""
+    digest at all (`VersionEndpoint`) goes by `/version` alone. Ambiguous means unknown.
+
+    A release tag may name an image index (a build with provenance, or several platforms).
+    Cloud Run runs the manifest inside it, which holds no tag, and gcloud doesn't link the
+    two; the service's template still names the index. So a digest with no release tag goes
+    by the template's, only while the template is known to be the serving revision's."""
 
     def __init__(
         self, service: str, *, region: str, project: str, package=None, version_url=None
@@ -2461,14 +2539,16 @@ class CloudRun:
             ops, "run", "revisions", "describe", name, "--region", self.region
         )
 
-    def _images(self, ops, filter: str, fmt: str) -> list[str] | None:
-        """`gcloud artifacts docker images list` for `package`: one value per word."""
+    def _images(self, ops, filter: str, fmt: str) -> list[list[str]]:
+        """`gcloud artifacts docker images list` for `package`: each image's values, one
+        per word (none when gcloud fails)."""
         result = ops.runner(
             ["gcloud", "artifacts", "docker", "images", "list", self.package]
             + ["--include-tags", filter, fmt, "--project", self.project],
             timeout=ops.time_left(120),
         )
-        return re.split(r"[\s,;]+", result.stdout) if result.code == 0 else None
+        lines = result.stdout.splitlines() if result.code == 0 else ()
+        return [re.split(r"[\s,;]+", line) for line in lines]
 
     def read(self, ops) -> Serving | None:
         service = self._gcloud(
@@ -2490,19 +2570,62 @@ class CloudRun:
             serving.deployed_at = _parse_time(
                 (revision.get("metadata") or {}).get("creationTimestamp")
             )
-        serving.tag, serving.why = self.tag_of(ops, serving.digest)
+        serving.deployed_digest = self._deployed_digest(service, name)
+        serving.tag, serving.why = self.tag_of(
+            ops, serving.digest, serving.deployed_digest
+        )
         return serving
 
-    def tag_of(self, ops, digest: str | None) -> tuple[str | None, str | None]:
+    def _deployed_digest(self, service: dict, revision: str) -> str | None:
+        """The digest the service's template names for `package`, when that template is
+        `revision`'s: the service's last change is observed, its configuration is ready
+        (a template can fail before it makes a revision, and the latest created is then
+        still the old one), that revision is the latest created and the latest ready, and
+        a template that names its revision names this one. A failed deploy or candidate, or
+        traffic moved to an older revision, leaves it unknown."""
+        status = service.get("status") or {}
+        generation = (service.get("metadata") or {}).get("generation")
+        template = (service.get("spec") or {}).get("template") or {}
+        named = (template.get("metadata") or {}).get("name")
+        if (
+            not self.package
+            or generation is None
+            or status.get("observedGeneration") != generation
+            or not _ready(service, "ConfigurationsReady")
+            or status.get("latestCreatedRevisionName") != revision
+            or status.get("latestReadyRevisionName") != revision
+            or (named and named != revision)
+        ):
+            return None
+        containers = (template.get("spec") or {}).get("containers") or []
+        # <repository>[:<tag>][@<digest>]; a sidecar's is another repository.
+        reference = re.compile(re.escape(self.package) + r"(?::[\w.-]+)?(?:@(.+))?")
+        found = [reference.fullmatch(c.get("image") or "") for c in containers]
+        found = [match for match in found if match]
+        return _digest_of(found[0].group(1)) if len(found) == 1 else None
+
+    def release_tags(self, ops, digest: str) -> set[str]:
+        """The release tags `package` holds for the digest (none when gcloud fails)."""
+        found = self._images(ops, f"--filter=version={digest}", "--format=value(tags)")
+        return {t for words in found for t in words if is_release_tag(t)}
+
+    def tag_of(
+        self, ops, digest: str | None, deployed: str | None = None
+    ) -> tuple[str | None, str | None]:
         """(the one release tag the digest holds, None), or (None, why it is unknown).
+        A digest that holds none goes by `deployed`, the digest it was deployed from.
         With `version_url`, `/version` must name that same tag: `dev`, malformed data,
         an error or no answer leaves it unknown."""
         if not (digest and self.package):
             return None, "no image digest, or no package to read its tag from"
-        found = self._images(ops, f"--filter=version={digest}", "--format=value(tags)")
-        tags = {t for t in found or () if is_release_tag(t)}
+        tags = self.release_tags(ops, digest)
+        if not tags and deployed and deployed != digest:
+            tags = self.release_tags(ops, deployed)
         if len(tags) != 1:
-            return None, f"the image digest holds {len(tags)} release tags, not one"
+            why = f"the image digest holds {len(tags)} release tags, not one"
+            if not tags and not deployed:
+                why += ", and the digest it was deployed from isn't known"
+            return None, why
         (tag,) = tags
         if self.version_url and _version_tag(ops, self.version_url) != tag:
             return None, f"/version doesn't name {tag}, the image's tag"
@@ -2511,8 +2634,12 @@ class CloudRun:
     def digest_of_tag(self, ops, tag: str) -> str | None:
         if not self.package:
             return None
-        found = self._images(ops, f"--filter=tags:{tag}", "--format=value(version)")
-        digests = {_digest_of(d) for d in found or ()} - {None}
+        # gcloud's `tags:` matches part of a tag, so `v2026.12.21` finds `v2026.12.21.2`'s
+        # image too: only the images holding exactly this tag count.
+        found = self._images(
+            ops, f"--filter=tags:{tag}", "--format=value(version,tags)"
+        )
+        digests = {_digest_of(" ".join(w)) for w in found if tag in w} - {None}
         return digests.pop() if len(digests) == 1 else None
 
     def revision_ready(self, ops, name: str) -> bool | None:
@@ -2546,10 +2673,11 @@ def _command_json(ops, argv: list[str], timeout: float, empty: str):
         return None
 
 
-def _ready(revision: dict) -> bool:
-    conditions = (revision.get("status") or {}).get("conditions") or []
+def _ready(resource: dict, condition: str = "Ready") -> bool:
+    """Whether a Cloud Run revision's or service's condition is "True"."""
+    conditions = (resource.get("status") or {}).get("conditions") or []
     return any(
-        c.get("type") == "Ready" and c.get("status") == "True" for c in conditions
+        c.get("type") == condition and c.get("status") == "True" for c in conditions
     )
 
 
@@ -2560,7 +2688,10 @@ def _digest_of(text: str) -> str | None:
 
 def _version_tag(ops, url: str) -> str | None:
     try:
-        answer = ops.http.request("GET", url, headers={"Accept": "application/json"})
+        with ops.http.within(READ_BUDGET):
+            answer = ops.http.request(
+                "GET", url, headers={"Accept": "application/json"}
+            )
     except (Unreachable, Outcome):
         return None
     body = answer.json() if answer.status == 200 else None
@@ -2570,10 +2701,13 @@ def _version_tag(ops, url: str) -> str | None:
 
 class GitHubRuns:
     """A deploy workflow's runs through `gh run list`. Its run titles must name the
-    environment (slauth's `run-name` does); `exclude` drops titles matching a pattern.
-    The list is read `limit` runs deep, every environment's together: a full page may
-    leave a run out (one created earlier and re-run since), so it is uncertain (not
-    safe)."""
+    environment, `staging` or `production` (slauth's `run-name` does); `exclude` drops
+    titles matching a pattern first. A title naming neither, or both, could be either's,
+    so a run with one that matters makes the answer uncertain (None: not safe), and so
+    does a history holding no run of this environment: something deployed what serves.
+    A workflow with no runs at all has none. The list is read `limit` runs deep, every
+    environment's together: a full page may leave a run out (one created earlier and
+    re-run since), so it is uncertain too."""
 
     FAILED = ("failure", "cancelled", "timed_out", "startup_failure", "action_required")
     FIELDS = "databaseId,status,conclusion,createdAt,updatedAt,displayTitle"
@@ -2586,57 +2720,79 @@ class GitHubRuns:
         self.exclude = re.compile(exclude) if exclude else None
         self.limit = limit
 
-    def _list(self, ops, env: str, *extra) -> list[dict] | None:
-        """The environment's runs, or None when unreadable or the page came back full."""
+    def _list(self, ops) -> list[dict] | None:
+        """Every run listed, or None when unreadable or the page came back full."""
         argv = ["gh", "run", "list", "--workflow", self.workflow, "--repo", self.repo]
-        argv += ["--limit", str(self.limit), "--json", self.FIELDS, *extra]
+        argv += ["--limit", str(self.limit), "--json", self.FIELDS]
         runs = _command_json(ops, argv, 60, "[]")
         if not isinstance(runs, list) or len(runs) >= self.limit:
             return None
-        pattern = re.compile(rf"(^|[^A-Za-z0-9_-]){re.escape(env)}($|[^A-Za-z0-9_-])")
-        return [
-            run
-            for run in runs
-            if isinstance(run, dict)
-            and pattern.search(str(run.get("displayTitle", "")))
-            and not (
-                self.exclude and self.exclude.search(str(run.get("displayTitle", "")))
-            )
-        ]
+        return [run for run in runs if isinstance(run, dict)]
+
+    def _sorted(self, runs: list[dict], env: str) -> tuple[list[dict], list[dict]]:
+        """(`env`'s runs, those whose title names no environment, or more than one).
+        Excluded titles are in neither, nor is another environment's run."""
+        mine, unknown = [], []
+        for run in runs:
+            title = str(run.get("displayTitle", ""))
+            if self.exclude and self.exclude.search(title):
+                continue
+            named = {
+                name
+                for name in {env, *ENVIRONMENTS} - {"local"}
+                if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", title, re.ASCII)
+            }
+            if len(named) != 1:
+                unknown.append(run)
+            elif env in named:
+                mine.append(run)
+        return mine, unknown
 
     def failed_since(self, ops, env: str, since: float | None, serving_tag: str | None):
         """The failed or cancelled deploy runs that ended (were last updated) after the
-        serving release was deployed; None when that can't be told."""
-        runs = self._list(ops, env)
-        if runs is None:
+        serving release was deployed, or at a time that can't be read; None when that
+        can't be told."""
+        listed = self._list(ops)
+        if listed is None:
+            return None
+        runs, unknown = self._sorted(listed, env)
+        if listed and not runs:  # what deployed the serving release isn't seen here
             return None
         if since is None and serving_tag:
+            # The whole tag: `v2026.12.01` isn't in `v2026.12.01.2`'s title.
+            whole = re.compile(rf"(?<![\w.+-]){re.escape(serving_tag)}(?![.+-]?\w)")
             done = [
                 _parse_time(r.get("createdAt"))
                 for r in runs
                 if r.get("conclusion") == "success"
-                and serving_tag in str(r.get("displayTitle", ""))
+                and whole.search(str(r.get("displayTitle", "")))
             ]
             done = [t for t in done if t is not None]
             since = max(done) if done else None
         if since is None:
             return None
-        return [
-            r
-            for r in runs
-            if (_parse_time(r.get("updatedAt") or r.get("createdAt")) or 0) > since
-            and r.get("conclusion") in self.FAILED
-        ]
+
+        def after(run):
+            ended = _parse_time(run.get("updatedAt"))
+            # gh prints a time it doesn't have as year 1.
+            return ended is None or ended <= 0 or ended > since
+
+        def failed(found):
+            return [r for r in found if r.get("conclusion") in self.FAILED and after(r)]
+
+        return None if failed(unknown) else failed(runs)
 
     def active(self, ops, env: str):
-        """Queued or in-progress runs for the environment; None when unknown."""
-        found = []
-        for status in ("queued", "in_progress"):
-            listed = self._list(ops, env, "--status", status)
-            if listed is None:
-                return None
-            found += listed
-        return found
+        """The environment's runs that aren't `completed`: queued, in progress, or held
+        (`pending` behind a concurrency group, `waiting`, `requested`), and one with no
+        status. None when unknown (one whose title names no environment, or both, may be
+        this one's). One listing, so a run can't change status between two."""
+        listed = self._list(ops)
+        if listed is None:
+            return None
+        live = [run for run in listed if run.get("status") != "completed"]
+        runs, unknown = self._sorted(live, env)
+        return None if unknown else runs
 
 
 @dataclasses.dataclass
@@ -2709,6 +2865,9 @@ def git_log(ops, serving: str | None, new: str) -> list[str] | None:
     return [_URL.sub("[url]", line) for line in result.stdout.splitlines()]
 
 
+_RUN_NAME_FIX = "the workflow's `run-name` must name the environment"
+
+
 def safe_alone(
     ops,
     rollback: Rollback | None,
@@ -2737,6 +2896,15 @@ def safe_alone(
         reasons.append(
             "the rollback target has no image digest (read from /version alone), so the "
             "image a rollback would serve isn't pinned"
+        )
+    if (
+        serving is not None
+        and rollback.target == "revision"
+        and serving.deployed_digest not in (None, serving.digest)
+    ):
+        reasons.append(
+            "the rollback target runs a manifest of an image index: once traffic moves "
+            "back to it, the smoke couldn't tell which release it serves"
         )
     if serving_tag and serving_tag == new_tag:
         reasons.append(
@@ -2802,7 +2970,10 @@ def safe_alone(
             ops, env, serving.deployed_at if serving else None, serving_tag
         )
         if failed is None:
-            reasons.append("the deploy runs since the serving release couldn't be read")
+            reasons.append(
+                "the deploy runs since the serving release couldn't be read or told apart "
+                f"({_RUN_NAME_FIX})"
+            )
         elif failed:
             reasons.append(
                 f"{len(failed)} deploy run(s) failed or were cancelled since the serving release"
@@ -2913,11 +3084,14 @@ class App:
     `fields` maps a tier to the credential fields it needs (`"mfa.totp_secret"` for a
     sub-table); `email` and `password` are always needed once anything signs in. A missing
     field is exit 2. `under_test=True` is slauth's own smoke (slauth's trouble is then a
-    FAIL). `adopted` is the app's first release carrying the kit: an older --tag runs only
-    the minimum (health, anon, signin, and build checks with no `since`), never the
-    feature. `setup(run)` is the app's onboarding for --setup. `impact` overrides the
+    FAIL, and --url moves the issuer with the base). `adopted` is the app's first release
+    carrying the kit: an older --tag runs only the minimum (health, anon, signin, and build
+    checks with no `since`), never the feature. `setup(run)` is the app's onboarding for --setup. `impact` overrides the
     default IMPACT per tier. `routes` are the app's route templates (`/api/items/{id}`):
-    a path is printed only as one of these or slauth's, any other as `/…`."""
+    a path is printed only as one of these or slauth's, any other as `/…`. `secret_fields`
+    names the credential fields to keep out of every output beside the kit's own
+    (`SECRET_FIELDS`, and any name holding `secret`), in a sub-table too. `epilog` ends
+    --help, printed as written (the app's environment variables, say)."""
 
     name: str
     envs: dict
@@ -2932,6 +3106,8 @@ class App:
     setup: object = None
     fast_budget: float | None = None
     routes: tuple = ()
+    secret_fields: tuple = ()
+    epilog: str | None = None
     checks: list[Check] = dataclasses.field(default_factory=list, init=False)
 
     def __post_init__(self):
@@ -2942,6 +3118,8 @@ class App:
                 raise KitError("envs maps local, staging or production to an Env")
         if self.adopted is not None and not is_release_tag(self.adopted):
             raise KitError("adopted is a release tag")
+        if isinstance(self.secret_fields, str):  # its letters would name nothing
+            raise KitError("secret_fields is a tuple of field names")
         self.fields = {tier: tuple(v) for tier, v in (self.fields or {}).items()}
         self.impact = dict(self.impact or {})
         if self.feature is not None and self.feature.impact:
@@ -3082,6 +3260,10 @@ def _parser(app: App) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="smoke.py",
         description=f"The post-deploy smoke for {app.name} (slsmoke kit {KIT_VERSION}).",
+        epilog=app.epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter
+        if app.epilog
+        else argparse.HelpFormatter,
     )
     parser.add_argument("environment", choices=sorted(app.envs))
     for flag, text in _SWITCHES.items():
@@ -3281,7 +3463,9 @@ class Run:
         self.main_checkout = _main_checkout(runner, self.root)
         self.state_dir = StateDir(self.main_checkout / ".smoke")
         self.url = (args.url or self.env.url).rstrip("/")
-        self.issuer = self.env.issuer.rstrip("/")
+        # slauth's own smoke runs against the issuer itself, so its --url moves both.
+        moved = args.url if app.under_test else None
+        self.issuer = (moved or self.env.issuer).rstrip("/")
         self.issuer_origin = origin_of(self.issuer)
         storage = [
             *self.env.storage_hosts,
@@ -3385,30 +3569,48 @@ class Run:
         """A request to the app (a path on its base, or a full allowlisted URL). Unsafe
         requests carry the app's public Origin (`origin=False` leaves it off, as an MCP
         client does). No answer is the service failing (FAIL), or slauth's (NOTRUN) in an
-        app's smoke."""
+        app's smoke, or with `storage=True` the storage host's (NOTRUN, storage)."""
         url = path if path.startswith(("http://", "https://")) else self.url + path
         headers = dict(headers or {})
         unsafe = method.upper() in _UNSAFE
         if origin and unsafe and not storage and origin_of(url) != self.issuer_origin:
             headers.setdefault("Origin", origin_of(self.url))
+        write = self.args.setup and unsafe
+        if write:
+            self.time_left(CLEANUP_BUDGET)  # past the budget: nothing is sent
         try:
-            return self.http.request(
-                method.upper(),
-                url,
-                headers=headers,
-                json_body=json,
-                form=form,
-                body=body,
-                bearer=bearer,
-                storage=storage,
-            )
+            # --setup's end never cuts a write short: the app may be minting a token.
+            with (
+                self.http.within(CLEANUP_BUDGET, extend=True)
+                if write
+                else contextlib.nullcontext()
+            ):
+                return self.http.request(
+                    method.upper(),
+                    url,
+                    headers=headers,
+                    json_body=json,
+                    form=form,
+                    body=body,
+                    bearer=bearer,
+                    storage=storage,
+                )
         except Unreachable as error:
-            raise self._as_outcome(error) from None
+            outcome = self._as_outcome(error)
+            if outcome.status == FAIL and self._is_storage(error.origin):
+                outcome = _storage_fault(f"{host_of(error.origin)}: {error.kind}")
+            raise outcome from None
+
+    def _is_storage(self, url: str) -> bool:
+        """A declared storage host's, and not one of the app's own origins as well (its
+        failure is then the app's)."""
+        origin = origin_of(url)
+        return origin in self.http.storage and origin not in self.http.allow
 
     def expect(self, answer: Response, *statuses, what: str) -> Response:
         """The answer, if its status is one of `statuses`. Otherwise by the decision table:
-        a 429 is NOTRUN with its Retry-After; slauth's 5xx in an app's smoke is NOTRUN;
-        anything else FAIL. `what` is a route template (`GET /users/me`)."""
+        a 429 is NOTRUN with its Retry-After; slauth's 5xx in an app's smoke is NOTRUN, as
+        is a storage host's; anything else FAIL. `what` is a route template (`GET /users/me`)."""
         if answer.status in statuses:
             return answer
         if answer.status == 429:
@@ -3419,6 +3621,8 @@ class Run:
             and not self.app.under_test
         ):
             raise NotRun(f"blocked by slauth: {what}: {answer.status}", code="slauth")
+        if answer.status >= 500 and self._is_storage(answer.url):
+            raise _storage_fault(f"{what}: {answer.status}")
         raise Failed(f"{what}: {answer.status}")
 
     def mcp(self, url: str, token: Secret) -> Mcp:
@@ -3470,33 +3674,44 @@ class Run:
         return self.http.time_left(wanted)
 
     def save_credential(
-        self, fields: dict, *, revoke=None, grant: str | None = None, table=None
+        self,
+        fields: dict,
+        *,
+        revoke=None,
+        grant: str | None = None,
+        table=None,
+        where: str | None = None,
     ) -> None:
         """--setup's write-back. A token that can't be written, for any reason, is revoked
-        (`revoke()`), then exit 2 (an interrupt is raised again after it). Revoking is an
-        attempt: if it fails too, the line names `grant` (the token's name or id, never
-        its value, as in `the PAT smoke (id 42)`) for a person to revoke on slauth's
-        /tokens page before running --setup again."""
+        (`revoke()`, with time of its own when the setup's ran out), then exit 2 (an
+        interrupt is raised again after it). Revoking is an attempt: if it fails too, the
+        line names `grant` (the token's name or id, never its value, as in `the PAT smoke
+        (id 42)`) for a person to revoke before running --setup again, on `where`: slauth's
+        /tokens page, unless the app names its own (`parcel's /settings/tokens page`, a
+        path printed only when it is one of App.routes)."""
         try:
+            self._register_secrets({table: fields} if table else fields)
             self.source.update(self.env_name, fields, table)
         except BaseException as error:
             revoked = False
             if revoke is not None:
                 try:
-                    revoke()
+                    with self.http.within(CLEANUP_BUDGET, extend=True):
+                        revoke()
                     revoked = True
                 except BaseException:  # noqa: BLE001 - reported below, never raised
                     revoked = False
             why = str(error) if isinstance(error, KitError) else type(error).__name__
             if revoked:
                 after = "the token just minted was revoked"
-            elif revoke is None and grant is None:
+            elif revoke is None and grant is None and where is None:
                 after = "no revocation is declared, so nothing was revoked"
             else:
                 after = (
                     ("the revocation failed too: " if revoke else "")
-                    + f"REVOKE {grant or 'the token just minted'} by hand on slauth's "
-                    f"/tokens page ({self.issuer}), then run --setup again"
+                    + f"REVOKE {grant or 'the token just minted'} by hand on "
+                    + (where or f"slauth's /tokens page ({self.issuer})")
+                    + ", then run --setup again"
                 )
             line = f"couldn't write {', '.join(sorted(fields))} to the credentials ({why}); {after}"
             if not isinstance(error, Exception):
@@ -3518,7 +3733,7 @@ class Run:
         """`build.version`: GET /version. Deployed: `version` equals --tag. Local: the
         running build's `commit` is --tag's commit (when --tag is given)."""
         answer = self.expect(
-            self.call("GET", (base or self.url) + path), 200, what=f"GET {path}"
+            self.call("GET", (base or "") + path), 200, what=f"GET {path}"
         )
         body = answer.obj(f"GET {path}")
         version, commit = body.get("version"), body.get("commit")
@@ -3551,8 +3766,10 @@ class Run:
         return serving
 
     def check_digest(self) -> None:
-        """`build.digest`: on Cloud Run, one revision holds all traffic, and its image is
-        --tag's digest. gcloud missing or signed out: NOTRUN."""
+        """`build.digest`: on Cloud Run, one revision holds all traffic, and its image, or
+        the image index it was deployed from, is --tag's digest. gcloud missing or signed
+        out, or an image nothing links to a release: NOTRUN. FAIL only for a known other
+        image, since a FAIL can start a rollback."""
         serving = self._cloud_run()
         self.command(["gcloud", "--version"], what="gcloud")
         now = serving.read(self)
@@ -3568,8 +3785,17 @@ class Run:
                 f"the digest of {self.tag} couldn't be read (operator side)",
                 code="operator",
             )
-        if now.digest != wanted:
-            raise Failed(f"{now.revision} serves another image than {self.tag}")
+        if wanted not in (now.digest, now.deployed_digest):
+            if now.deployed_digest or (
+                now.digest and serving.release_tags(self, now.digest)
+            ):
+                raise Failed(f"{now.revision} serves another image than {self.tag}")
+            raise NotRun(
+                f"the image {now.revision} serves couldn't be matched to a release: it "
+                "holds no release tag, and the digest it was deployed from isn't known "
+                "(operator side)",
+                code="operator",
+            )
         self.state["serving_revision"] = now.revision
         self.pass_(f"{now.revision} holds all traffic, image {self.tag}")
 
@@ -3579,10 +3805,14 @@ class Run:
         *,
         ok=("ok", "healthy"),
         deps_key: str | None = None,
+        base: str | None = None,
     ) -> dict:
         """`health.status`: the health route, body read. `status` must be one of `ok`, and
-        each dependency under `deps_key` must be too: a 200 with `degraded` fails."""
-        answer = self.expect(self.call("GET", path), 200, what=f"GET {path}")
+        each dependency under `deps_key` must be too: a 200 with `degraded` fails. `base`
+        is another origin of the app's to ask (a backend's own port), as check_version's."""
+        answer = self.expect(
+            self.call("GET", (base or "") + path), 200, what=f"GET {path}"
+        )
         body = answer.obj(f"GET {path}")
         if body.get("status") not in ok:
             raise Failed(f"GET {path}: status {_safe_word(body.get('status'))}")
@@ -3900,12 +4130,14 @@ class Run:
         if not isinstance(credential, dict):
             raise KitError("the credential source answered something other than fields")
         self.credential = credential
-        for key, value in _flatten(credential).items():
-            if (
-                key.split(".")[-1]
-                in ("password", "totp_secret", "pat", "email", "token")
-                or "secret" in key
-            ):
+        self._register_secrets(credential)
+
+    def _register_secrets(self, fields: dict) -> None:
+        """Keep a credential's secret fields out of every output: the kit's own names, any
+        name holding `secret`, and the app's (App.secret_fields), in a sub-table too."""
+        named = {*SECRET_FIELDS, *self.app.secret_fields}
+        for key, value in _flatten(fields).items():
+            if key in named or key.split(".")[-1] in named or "secret" in key:
                 self.redactor.secret(value)
 
     def _has_table(self) -> bool:
@@ -4009,14 +4241,20 @@ class Run:
         """Before any check: slauth's discovery must answer, or no failure of the app could
         be told apart from the operator's own network (exit 2)."""
         try:
-            self.http.request(
-                "GET",
-                self.issuer + "/.well-known/openid-configuration",
-                headers={"Accept": "application/json"},
+            with self.http.within(READ_BUDGET):
+                self.http.request(
+                    "GET",
+                    self.issuer + "/.well-known/openid-configuration",
+                    headers={"Accept": "application/json"},
+                )
+        except (Unreachable, OverBudget) as error:
+            kind = (
+                error.kind
+                if isinstance(error, Unreachable)
+                else f"no full answer in {int(READ_BUDGET)}s"
             )
-        except Unreachable as error:
             raise KitError(
-                f"slauth's discovery at {host_of(self.issuer)} is unreachable ({error.kind}): "
+                f"slauth's discovery at {host_of(self.issuer)} is unreachable ({kind}): "
                 "nothing was tested, since no failure could be told from your own network"
             ) from None
 
@@ -4245,9 +4483,12 @@ class Run:
         scenario's (the recorded name, app run id and journal), never this run's; ABSENT
         counts only with a recorded name. An answer that ends the scenario runs its
         cleanup, bound to that `fx`, before `done` is recorded: a FAIL is this run's FAIL,
-        and a cleanup that isn't confirmed makes a PASS NOTRUN (cleanup.incomplete)."""
+        and a cleanup that isn't confirmed makes a PASS NOTRUN (cleanup.incomplete). A
+        FAIL already known (`known_outcome`) stands, whatever the job did since, and once
+        it is recorded `done` it is the deploy's final outcome."""
         fid = feature.id
         outcome, late, fx = None, False, None
+        known = state.get("known_outcome") == FAIL  # an earlier run found it FAIL
         if feature.reconcile is not None:
             fx = FeatureContext(self, feature)
             fx.name, fx.app_run_id = state.get("name"), state.get("app_run_id")
@@ -4267,11 +4508,13 @@ class Run:
             if outcome == ABSENT and not fx.name:
                 outcome = None
         if outcome in (PASS, FAIL, NOTRUN, ABSENT) and not late:
-            outcome = NOTRUN if outcome == ABSENT else outcome
+            found = NOTRUN if outcome == ABSENT else outcome
+            outcome = FAIL if known else found
             self._result(
                 fid,
                 FAIL if outcome == FAIL else SKIP,
-                f"reconciled from the record: {outcome}",
+                f"reconciled from the record: {found}"
+                + ("" if found == outcome else ", but an earlier run found it FAIL"),
                 part="feature",
             )
             cleaned = self._feature_cleanup(feature, fx)
@@ -4287,12 +4530,11 @@ class Run:
                 self._feature_state(state="done", outcome=outcome, reconciled=True)
             self.feature_verdict = outcome
             return
-        known = state.get("known_outcome") == FAIL  # an earlier reconcile found it FAIL
         self.feature_verdict = FAIL if known else NOTRUN
         self._result(
             fid,
             FAIL if known else NOTRUN,
-            ("a reconcile already found this scenario FAIL; " if known else "")
+            ("an earlier run already found this scenario FAIL; " if known else "")
             + ("the reconcile ended after its budget: " if late else "")
             + f"a scenario for this deploy is still `{state.get('state')}` ({_safe_word(state.get('name'))}, "
             f"app run {_safe_word(state.get('app_run_id'))}); a person reconciles it, then "
@@ -4342,6 +4584,12 @@ class Run:
 
         def scenario():
             detail = feature.scenario(self, fx)
+            if fx.sending and fx.app_run_id is None:
+                raise NotRun(
+                    "the scenario returned without the app's run id (`fx.submitted`): "
+                    "its job may still be running",
+                    code="cleanup.incomplete",
+                )
             fx.terminal = True  # it returned: it saw the job end
             self.pass_(str(detail) if detail else "done")
 
@@ -4368,8 +4616,9 @@ class Run:
         """The feature's cleanup (after an uncaught error too, inside the budget), then its
         state. Once `submitting()` was called it stays `submitting` or `submitted` unless
         the app answered `submitted` with its run id and then a terminal result or a
-        confirmed cleanup says the run is over. Otherwise `done`, and after an uncaught
-        error (`error`) its outcome is NOTRUN, never inherited as a pass."""
+        confirmed cleanup says the run is over; a FAIL is then kept beside the state
+        (`known_outcome`), so a later run still reports it. Otherwise `done`, and after an
+        uncaught error (`error`) its outcome is NOTRUN, never inherited as a pass."""
         self._fx = None
         cleaned = self._feature_cleanup(feature, fx)
         statuses = [
@@ -4384,7 +4633,9 @@ class Run:
         over = fx.app_run_id is not None and (fx.terminal or confirmed)
         if fx.sending and (fx.uncertain or not over):
             self._feature_state(
-                note="cleanup.incomplete: the run may still be in flight"
+                note="cleanup.incomplete: the run may still be in flight",
+                # Only a FAIL is known already; a pass waits for the job's end.
+                known_outcome=FAIL if outcome == FAIL else None,
             )
         else:
             self._feature_state(
@@ -4844,7 +5095,8 @@ class Run:
             self._preflight()
             self.slauth = self._slauth_for(self.credential, "main")
             try:
-                self._setup_steps()
+                with self.http.within(SETUP_BUDGET):
+                    self._setup_steps()
             finally:
                 self._cleanup_part()
             ok = all(r.status in (PASS, SKIP) for r in self.results)
@@ -5349,7 +5601,9 @@ class Run:
             else None
         )
         if runs is None:
-            return stop("the deploy runs couldn't be read")
+            return stop(
+                f"the active deploy runs couldn't be read or told apart ({_RUN_NAME_FIX})"
+            )
         if runs:
             return stop("a deploy run is queued or in progress")
         self.record_path, self.record = record_path, record

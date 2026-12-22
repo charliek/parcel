@@ -41,6 +41,8 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64
+          # The smoke's build.digest and rollback check need the tag to be the image Cloud Run runs, not an index.
+          provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           build-args: |
             PARCEL_VERSION=${{ github.ref_name }}

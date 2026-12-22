@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Maintenance
+- The post-deploy smoke is on kit version 2: it matches a release tag that is an
+  image index to what Cloud Run serves, and treats a deploy history it can't
+  attribute as unsafe to roll back alone. Server images are now pushed without
+  provenance, and deploy runs are titled with their environment and tag.
+
 ## v0.2.3
 
 Portable cross-agent skill installation and the first Arch Linux / Omarchy

@@ -81,6 +81,7 @@ MCP_SCOPE = "openid parcel:read"  # whoami needs only read; no offline_access
 SESSION_COOKIES = ("__Host-parcel_session", "parcel_session")
 SWEEP_AGE = 15 * 60  # parcel has no feature, so its longest run is the 15-minute margin
 SWEEP_MAX = 5
+TOKENS_PAGE = "parcel's /tokens page"  # where a person revokes a `pcl_` token
 JSON_ACCEPT = {"Accept": "application/json"}
 HTML_ACCEPT = {"Accept": "text/html"}
 # What tower-http's ServeDir sends for a built asset (mime_guess 2.0.5: text/javascript for
@@ -142,13 +143,12 @@ PRODUCTION = slsmoke.Env(
 # without a ledger check (RUN_MIGRATIONS=false, deploy/cloud-run-service.yaml), so a newer
 # schema doesn't stop it; a redeploy of an older tag is never the rollback (its migrate
 # job refuses a newer ledger). The post-rollback smoke's build.digest is the read-back of
-# `status.traffic`: one revision at 100%, the target's image. parcel is not safe alone
-# until two things hold: `rehearsed["production"]` has a date, and the deploy workflow's
-# run titles name the environment and tag. The kit does not enforce the second: GitHubRuns
-# drops runs whose title doesn't match and returns an empty list, so a deploy.yml without
-# `run-name` would let `safe alone` say yes on an unseen history once the date is set. Land
-# the `run-name` BEFORE setting the date; until both, a production FAIL means alert (the
-# date is None, so the kit says so).
+# `status.traffic`: one revision at 100%, the target's image. It can name that image only
+# when the target release was built with `provenance: false` (release.yml): an older one is
+# an image index, which the kit never calls safe to roll back to alone. parcel is also not
+# safe alone until `rehearsed["production"]` has a date; until then a production FAIL means
+# alert (the kit says so). The kit tells parcel's deploy runs apart by deploy.yml's
+# `run-name`, and counts a title naming no environment as uncertain.
 ROLLBACK = slsmoke.Rollback(
     command=(
         f"gcloud run services update-traffic parcel --region {REGION} --project {PROJECT} "
@@ -295,10 +295,7 @@ def setup(run):
         token_id, str
     ):
         run.fail("POST /api/v1/tokens: the answer has no token and id")
-    grant = (
-        f'the parcel API token "smoke" (id {token_id}) on parcel\'s own Tokens page, '
-        f"/tokens on {run.url}, not slauth's"
-    )
+    grant = f'the parcel API token "smoke" (id {token_id})'
     # Proved before it is written, so the file never holds a token that can't sign in.
     try:
         proved = token_valid(run, value)
@@ -310,7 +307,8 @@ def setup(run):
         except slsmoke.Outcome:
             run.fail(
                 "the token just minted couldn't be proved against GET /api/v1/me, "
-                f"and revoking it failed: revoke {grant} by hand; nothing written"
+                f"and revoking it failed: revoke {grant} by hand on {TOKENS_PAGE}; "
+                "nothing written"
             )
         raise
     if not proved:
@@ -319,7 +317,8 @@ def setup(run):
         except slsmoke.Outcome:
             run.fail(
                 "the token just minted doesn't answer GET /api/v1/me for the smoke user, "
-                f"and revoking it failed: revoke {grant} by hand; nothing written"
+                f"and revoking it failed: revoke {grant} by hand on {TOKENS_PAGE}; "
+                "nothing written"
             )
         run.fail(
             "the token just minted doesn't answer GET /api/v1/me for the smoke user: "
@@ -328,9 +327,10 @@ def setup(run):
     run.save_credential(
         {"token": value},
         revoke=lambda: revoke_token(run, token_id),
-        # Named if the revocation fails too. The kit's line goes on to say "on slauth's
-        # /tokens page"; for a parcel token that is wrong, so this says where it is.
+        # Named if the revocation fails too, with parcel's page, not the kit's default
+        # (slauth's).
         grant=grant,
+        where=TOKENS_PAGE,
     )
     run.pass_("a parcel API token minted and written (token)")
 
@@ -358,6 +358,7 @@ APP = slsmoke.App(
         "/auth/login",
         "/auth/callback",
         "/auth/logout",
+        "/tokens",
         "/api/v1/me",
         "/api/v1/tokens",
         "/api/v1/tokens/{id}",
