@@ -192,6 +192,7 @@ pub fn test_config(issuer: &str) -> Config {
             issuer: issuer.into(),
             client_id: CLIENT_ID.into(),
             client_secret: None,
+            client_key: None,
             allowed_domains: Vec::new(),
             trust_email: false,
             scopes: "openid email profile".into(),

@@ -212,6 +212,19 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
         content_origin = %config.content_origin_str(),
         "starting parcel"
     );
+    for p in &config.providers {
+        if let Some(signer) = &p.client_key {
+            // Public. The `kid` the provider must hold for this client:
+            // compare the two before it starts requiring the signature.
+            tracing::info!(
+                provider = %p.id,
+                client_id = signer.client_id(),
+                kid = signer.thumbprint(),
+                alg = signer.algorithm().as_str(),
+                "code exchange is signed (private_key_jwt)"
+            );
+        }
+    }
     let state = AppState::new(config)?;
     if state.config.run_migrations {
         db::check_migration_url(&state.config.database_url)?;
