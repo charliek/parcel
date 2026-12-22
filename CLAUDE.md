@@ -67,8 +67,9 @@ PARCEL_E2E_BASE_URL=http://localhost:18110 make e2e   # Playwright
    blobs that are unreferenced *and* untouched for the grace period. Don't
    reorder `publish.rs`'s steps.
 5. **Never log secrets** — tokens, session cookies, provider client secrets
-   (`config::Secret`), ID tokens, content capability URLs (the trace span
-   redacts `/v/<token>` and `/d/<token>`), signing keys.
+   (`config::Secret`), client keys and the assertions they sign, ID tokens,
+   content capability URLs (the trace span redacts `/v/<token>` and
+   `/d/<token>`), signing keys.
 6. **OpenAPI is pinned**: every `/api/v1` route goes through
    `OpenApiRouter::routes(routes!(..))` and appears in
    `tests/openapi_shape.rs`; regenerate `openapi.json` with `make openapi`.

@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import ROOT, SERVER_BIN, Backing
+from conftest import LOCAL_CLIENT_KEY, ROOT, SERVER_BIN, Backing
 
 PASSWORD = "startup-canary-pw"
 POOLED = (
@@ -22,7 +22,9 @@ CHANNEL_BINDING = (
 )
 
 
-def run(command: str, database_url: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+def run(
+    command: str, database_url: str, cwd: Path, **extra: str
+) -> subprocess.CompletedProcess[str]:
     env = {
         "PATH": os.environ["PATH"],
         "HOME": os.environ.get("HOME", "/tmp"),
@@ -31,6 +33,7 @@ def run(command: str, database_url: str, cwd: Path) -> subprocess.CompletedProce
         "BLOB_BACKEND": "memory",
         "BIND_ADDR": "127.0.0.1:0",
         "DATABASE_URL": database_url,
+        **extra,
     }
     # From a scratch directory, so the repo's .env can't leak in.
     return subprocess.run(
@@ -69,6 +72,26 @@ def test_channel_binding_is_refused_by_name(backing: Backing, tmp_path: Path) ->
     assert result.returncode != 0, output
     assert "unsupported query parameters: `channel_binding`" in output, output
     assert_value_free(output, CHANNEL_BINDING)
+
+
+def test_an_unusable_client_key_is_refused_by_name(backing: Backing, tmp_path: Path) -> None:
+    pem = LOCAL_CLIENT_KEY.read_text()
+    body = pem.splitlines()[1]
+    production = {
+        "APP_ENV": "production",
+        "AUTH_MODE": "oidc",
+        "PARCEL_CONTENT_SIGNING_KEY": "startup-signing-key-0123456789abcdef",
+    }
+    for key, why in [
+        (body, "not one complete PEM block"),
+        (pem, "the committed local key"),  # public, so never in production
+    ]:
+        env = {**production, "AUTH_SLAUTH_CLIENT_KEY": key}
+        result = run("serve", CHANNEL_BINDING, tmp_path, **env)
+        output = result.stdout + result.stderr
+        assert result.returncode != 0, output
+        assert "AUTH_SLAUTH_CLIENT_KEY" in output and why in output, output
+        assert body not in output, output
 
 
 def test_version_reports_this_checkout(server) -> None:

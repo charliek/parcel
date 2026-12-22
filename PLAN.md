@@ -694,8 +694,8 @@ different email domains), and parcels can be shared with named people or
 with everyone signed in. Keep server state minimal: low volume is assumed.
 
 **Sign-in is server-side.** The server is the OIDC client (authorization
-code + PKCE + nonce, `client_secret_basic`/`_post` when a secret is set,
-public client otherwise). It reads the provider's discovery document
+code + PKCE + nonce; `private_key_jwt` when a client key is set,
+`client_secret_basic`/`_post` when a secret is, public client otherwise). It reads the provider's discovery document
 (`{issuer}/.well-known/openid-configuration`, whose `issuer` must match
 exactly), verifies the **ID token** (signature via the provider's JWKS,
 `iss`, `aud` ∋ client id, `azp` when several audiences, `exp`, `nonce`), and
@@ -736,7 +736,8 @@ its requests never carry the app's cookie.
 | `AUTH_MODE` | `oidc` (default; `slauth` is accepted as an alias) or `dev` |
 | `AUTH_PROVIDERS` | comma list of ids (`[a-z][a-z0-9]{0,31}`), e.g. `okta,keycloak`; each reads `AUTH_<ID>_*` below |
 | `AUTH_<ID>_ISSUER`, `AUTH_<ID>_CLIENT_ID` | required |
-| `AUTH_<ID>_CLIENT_SECRET` | optional (absent = public client + PKCE) |
+| `AUTH_<ID>_CLIENT_SECRET` | optional (absent, with no `CLIENT_KEY` either = public client + PKCE) |
+| `AUTH_<ID>_CLIENT_KEY` | optional, instead of a secret: an unencrypted PKCS#8 PEM (Ed25519 or P-256). Parcel signs each code exchange with it (RFC 7523 client assertion: `iss` = `sub` = the client id, `aud` = the issuer, 60 s, a new `jti` every time) and still sends `client_id`, so a provider that registers Parcel as public ignores it. The boot log has its `kid` (RFC 7638 thumbprint). An unusable key, or the committed local one under `APP_ENV=production`, stops the boot |
 | `AUTH_<ID>_LABEL` | button text (default: the id) |
 | `AUTH_<ID>_ALLOWED_DOMAINS` | comma list of email domains this provider may sign in; empty = any |
 | `AUTH_<ID>_TRUST_EMAIL` | `true` accepts emails the provider doesn't mark `email_verified` (default `false`) |

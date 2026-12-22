@@ -322,9 +322,28 @@ impl Provider {
             ("code_verifier", verifier),
         ];
         let mut request = http.post(&metadata.token_endpoint).timeout(HTTP_TIMEOUT);
-        match &self.config.client_secret {
-            None => form.push(("client_id", &self.config.client_id)),
-            Some(secret) => {
+        // Signed here, for this one request: the provider spends an
+        // assertion once, so nothing may keep or resend it. Its `aud` is the
+        // configured issuer, which `discover` holds equal to the provider's.
+        let assertion = match &self.config.client_key {
+            Some(signer) => Some(
+                signer
+                    .sign()
+                    .map_err(|e| OidcError::Exchange(e.to_string()))?,
+            ),
+            None => None,
+        };
+        match (&assertion, &self.config.client_secret) {
+            // `private_key_jwt`. `client_id` goes in the form too: slauth
+            // needs it while it still registers Parcel as a public client.
+            // No `Authorization` header and no `client_secret` beside it: a
+            // second method is refused.
+            (Some(assertion), _) => {
+                form.push(("client_id", &self.config.client_id));
+                form.extend(assertion.form_params());
+            }
+            (None, None) => form.push(("client_id", &self.config.client_id)),
+            (None, Some(secret)) => {
                 let methods = metadata.token_endpoint_auth_methods_supported.as_deref();
                 let basic = methods.is_none_or(|m| {
                     m.iter().any(|m| m == "client_secret_basic")
@@ -356,11 +375,40 @@ impl Provider {
                 .ok()
                 .and_then(|v| v.get("error").and_then(Value::as_str).map(String::from))
                 .unwrap_or_default();
-            return Err(OidcError::Exchange(format!("{status} {error}")));
+            // By `error`, never by status: `invalid_client` is a 400 or a 401.
+            let hint = if error == "invalid_client" {
+                format!(": {}", self.client_refused())
+            } else {
+                String::new()
+            };
+            return Err(OidcError::Exchange(format!("{status} {error}{hint}")));
         }
         response.json().await.map_err(|e| {
             OidcError::Exchange(format!("unreadable token response: {}", e.without_url()))
         })
+    }
+
+    /// What to check when the provider refuses this client
+    /// (`invalid_client`); its answer never says which it was.
+    fn client_refused(&self) -> String {
+        let c = &self.config;
+        let key = c.env_var("CLIENT_KEY");
+        let secret = c.env_var("CLIENT_SECRET");
+        match (&c.client_key, &c.client_secret) {
+            (Some(signer), _) => format!(
+                "check {key}: its key id {} must be registered for client {:?} at {}; \
+                 then check this host's clock",
+                signer.thumbprint(),
+                c.client_id,
+                c.issuer,
+            ),
+            (None, Some(_)) => format!("check {secret}"),
+            (None, None) => format!(
+                "client {:?} is unknown there, or must authenticate and neither {key} nor \
+                 {secret} is set",
+                c.client_id,
+            ),
+        }
     }
 
     /// The provider's logout URL, when it has one.

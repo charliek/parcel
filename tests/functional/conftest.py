@@ -5,10 +5,11 @@ One session-scoped ``parcel-server`` process runs against:
 * the compose Postgres (database ``parcel_functional``, recreated per session),
 * the compose GCS emulator (a fresh bucket per session) — so the production
   blob-store code path is what these tests exercise,
-* a small in-process OpenID provider (:class:`MockIdp`) serving two tenants,
-  configured as two sign-in providers: ``test`` (a public client, any email
-  domain) and ``corp`` (a confidential client limited to ``corp.example``,
-  with provider logout).
+* a small in-process OpenID provider (:class:`MockIdp`) serving three tenants,
+  configured as three sign-in providers: ``test`` (a public client, any email
+  domain), ``corp`` (a confidential client limited to ``corp.example``,
+  with provider logout) and ``signed`` (a confidential client that signs its
+  code exchange, ``private_key_jwt``, with the committed local key).
 
 People sign in the way a browser does: ``/auth/login`` → the provider's
 ``/authorize`` → ``/auth/callback``, redirects followed by hand (see
@@ -45,6 +46,7 @@ import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug"
@@ -60,6 +62,9 @@ PG_CONTAINER = "parcel-postgres"
 DB_NAME = "parcel_functional"
 GCS_EMULATOR = os.environ.get("PARCEL_FUNCTIONAL_GCS", "http://localhost:4447")
 KID = "functional-oidc-key"
+#: The committed local key, public by design (dev/slauth/README.md).
+LOCAL_CLIENT_KEY = ROOT / "dev" / "slauth" / "parcel-client-key.pem"
+LOCAL_CLIENT_KID = "6j887ls5AY8Kc2y344UQuxC7x-dJjhjxObRZIRbqNqg"
 SIGNING_KEY = "functional-test-signing-key-0123456789abcdef"
 TOKEN_LOGIN_MAX_AGE_DAYS = 30
 
@@ -89,6 +94,11 @@ class Tenant:
     label: str
     client_id: str
     client_secret: str | None = None
+    #: The PEM the server signs with (``AUTH_<ID>_CLIENT_KEY``).
+    client_key: str | None = None
+    #: The ``kid`` registered here for that key: a test changes it to be a
+    #: provider that knows another key.
+    registered_kid: str | None = None
     allowed_domains: str | None = None
     provider_logout: bool = False
     #: slauth's two names for the app's API: the RFC 8707 ``resource`` the
@@ -107,6 +117,8 @@ class Tenant:
         }
         if self.client_secret:
             env[f"{prefix}CLIENT_SECRET"] = self.client_secret
+        if self.client_key:
+            env[f"{prefix}CLIENT_KEY"] = self.client_key
         if self.allowed_domains:
             env[f"{prefix}ALLOWED_DOMAINS"] = self.allowed_domains
         if self.provider_logout:
@@ -140,6 +152,7 @@ class MockIdp:
         self._profiles: dict[tuple[str, str], dict] = {}
         self._codes: dict[str, dict] = {}
         self._access_tokens: dict[str, dict] = {}
+        self._spent_jtis: set[str] = set()
         self.authorize_requests: list[dict[str, str]] = []
         self.token_requests: list[dict] = []
         self.token_errors: list[str] = []
@@ -193,7 +206,11 @@ class MockIdp:
 
     def _discovery(self, tenant: Tenant) -> dict:
         issuer = tenant.issuer
-        methods = ["client_secret_basic", "client_secret_post"] if tenant.client_secret else ["none"]
+        methods = ["none"]
+        if tenant.client_secret:
+            methods = ["client_secret_basic", "client_secret_post"]
+        elif tenant.client_key:
+            methods = ["none", "private_key_jwt"]  # as slauth lists them
         return {
             "issuer": issuer,
             "authorization_endpoint": f"{issuer}/authorize",
@@ -275,6 +292,42 @@ class MockIdp:
             }
         return answer(code=code, state=q["state"])
 
+    def _assertion_refusal(
+        self, tenant: Tenant, form: dict[str, str], authorization: str | None
+    ) -> str | None:
+        """Why slauth would refuse this request's client assertion, if it would."""
+        if authorization is not None or form.get("client_secret"):
+            return "a second method beside the assertion"
+        if form.get("client_id") != tenant.client_id:
+            return "no client_id in the form"
+        if (
+            form.get("client_assertion_type")
+            != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+        ):
+            return "no assertion"
+        assertion = form.get("client_assertion", "")
+        key = load_pem_private_key(tenant.client_key.encode(), None).public_key()
+        try:
+            if jwt.get_unverified_header(assertion).get("kid") != tenant.registered_kid:
+                return "an unregistered kid"
+            claims = jwt.decode(
+                assertion,
+                key,
+                algorithms=["EdDSA"],
+                audience=tenant.issuer,
+                issuer=tenant.client_id,
+                options={"require": ["iss", "sub", "aud", "iat", "exp", "jti"]},
+            )
+        except jwt.PyJWTError as e:
+            return f"a bad assertion: {e}"
+        if claims["sub"] != tenant.client_id or claims["exp"] - claims["iat"] > 60:
+            return "another sub, or a lifetime over 60 s"
+        with self._lock:
+            if claims["jti"] in self._spent_jtis:
+                return "a jti already spent"
+            self._spent_jtis.add(claims["jti"])
+        return None
+
     def _token(self, tenant: Tenant, form: dict[str, str], authorization: str | None) -> tuple[int, dict]:
         self.token_requests.append({**form, "_tenant": tenant.id, "_authorization": authorization})
 
@@ -282,7 +335,11 @@ class MockIdp:
             self.token_errors.append(why)
             return 400, {"error": error, "error_description": why}
 
-        if tenant.client_secret:
+        if tenant.client_key:
+            why = self._assertion_refusal(tenant, form, authorization)
+            if why:
+                return refuse("invalid_client", why)
+        elif tenant.client_secret:
             expected = "Basic " + base64.b64encode(
                 f"{tenant.client_id}:{tenant.client_secret}".encode()
             ).decode()
@@ -410,6 +467,15 @@ TENANTS = [
         client_id="parcel-corp",
         client_secret="corp-secret",
         allowed_domains="corp.example",
+        provider_logout=True,
+    ),
+    # slauth once it registers parcel as a confidential client.
+    Tenant(
+        id="signed",
+        label="Signed SSO",
+        client_id="parcel-signed",
+        client_key=LOCAL_CLIENT_KEY.read_text(),
+        registered_kid=LOCAL_CLIENT_KID,
         provider_logout=True,
     ),
 ]

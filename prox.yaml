@@ -13,7 +13,12 @@ dependencies:
     start: docker compose up -d postgres
 processes:
   backend:
-    cmd: mise exec -- cargo run -p parcel-server -- serve
+    # Signs the code exchange at slauth with the committed local key, unless
+    # .env sets another (dev/slauth/README.md). slauth ignores the signature
+    # until it registers parcel as a confidential client.
+    cmd: >-
+      AUTH_SLAUTH_CLIENT_KEY="${AUTH_SLAUTH_CLIENT_KEY:-$(cat dev/slauth/parcel-client-key.pem)}"
+      mise exec -- cargo run -p parcel-server -- serve
     depends_on: [postgres]
     env:
       # RFC 8707 `resource` for local slauth: exactly its apps.yaml value

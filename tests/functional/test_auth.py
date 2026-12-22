@@ -8,6 +8,8 @@ import hashlib
 import httpx
 
 from conftest import (
+    LOCAL_CLIENT_KEY,
+    LOCAL_CLIENT_KID,
     TOKEN_LOGIN_MAX_AGE_DAYS,
     Browser,
     Server,
@@ -24,6 +26,7 @@ def test_sign_in_through_the_provider(server: Server):
         "providers": [
             {"id": "test", "label": "Test IdP"},
             {"id": "corp", "label": "Corp SSO"},
+            {"id": "signed", "label": "Signed SSO"},
         ],
     }
     assert info["allow_public"] is True
@@ -199,6 +202,42 @@ def test_a_confidential_client_with_provider_logout(server: Server):
     assert q["id_token_hint"].count(".") == 2
     assert browser.me().status_code == 401
     browser.close()
+
+
+def test_a_client_that_signs_its_exchange(server: Server):
+    """``AUTH_<ID>_CLIENT_KEY``: the provider requires a client assertion, one
+    use each, with nothing beside it (the mock checks each one)."""
+    email = unique_email("Sig")
+    for _ in range(2):  # a second sign-in signs a new assertion
+        browser = server.sign_in(email, provider="signed")
+        redeemed = server.idp.token_requests[-1]
+        assert redeemed["_tenant"] == "signed"
+        assert redeemed["client_id"] == "parcel-signed"
+        assert redeemed["_authorization"] is None
+        assert "client_secret" not in redeemed
+        assert browser.me().json()["signed_in_with"] == "Signed SSO"
+        assert browser.post("/auth/logout").status_code == 200
+        assert browser.me().status_code == 401
+        browser.close()
+
+    # A provider holding another key: people see the sign-in page, and the
+    # log says to check the key.
+    tenant = server.idp.tenants["signed"]
+    tenant.registered_kid = "another-key"
+    try:
+        with Browser(server, email) as browser:
+            answer = server.begin_sign_in(browser, email, "signed")
+            assert signin_error(answer) == "failed"
+    finally:
+        tenant.registered_kid = LOCAL_CLIENT_KID
+    log = server.log_path.read_text()
+    assert "invalid_client: check AUTH_SIGNED_CLIENT_KEY" in log
+    # The boot log names the key by its public id; nothing logs the key or
+    # an assertion.
+    assert "code exchange is signed (private_key_jwt)" in log
+    assert LOCAL_CLIENT_KID in log
+    assert LOCAL_CLIENT_KEY.read_text().splitlines()[1] not in log
+    assert redeemed["client_assertion"] not in log
 
 
 def test_one_person_across_providers(server: Server):

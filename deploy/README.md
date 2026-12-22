@@ -110,7 +110,7 @@ authorization code flow; PKCE is used either way):
 |---|---|---|
 | Okta | `https://<org>.okta.com` (org server; a custom server like `…/oauth2/default` works too) | App integration → OIDC → Web Application. Assign it to the people or groups who may sign in. |
 | Keycloak | `https://<host>/realms/<realm>` | Client authentication on, standard flow, PKCE method S256. `dev/keycloak/` has a local example. |
-| slauth | `https://auth….stridelabs.ai` | The public `parcel` client; no secret. `AUTH_SLAUTH_RESOURCE` (RFC 8707) names Parcel's API: `https://<app domain>/api`, exactly as slauth's `apps.yaml` has it for that environment (`cloud-run-service.yaml` derives it from `APP_DOMAIN`). A value slauth doesn't know is a raw JSON 400 `invalid_target` at sign-in, and an older slauth than v2026.12.15.2 refuses any. Leave `AUTH_<ID>_RESOURCE` unset for other providers. |
+| slauth | `https://auth….stridelabs.ai` | The `parcel` client, public for now; no secret. Parcel can sign its code exchange ([The slauth client key](#the-slauth-client-key)), which slauth will come to require. `AUTH_SLAUTH_RESOURCE` (RFC 8707) names Parcel's API: `https://<app domain>/api`, exactly as slauth's `apps.yaml` has it for that environment (`cloud-run-service.yaml` derives it from `APP_DOMAIN`). A value slauth doesn't know is a raw JSON 400 `invalid_target` at sign-in, and an older slauth than v2026.12.15.2 refuses any. Leave `AUTH_<ID>_RESOURCE` unset for other providers. |
 
 Then, for example:
 
@@ -135,6 +135,47 @@ access when their session lapses (`PARCEL_SESSION_TTL_SECS`, default 7 days;
 shorten it for work setups) and pauses their API tokens after
 `PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS`. To cut someone off at once:
 `UPDATE users SET disabled_at = now() WHERE lower(email) = '…';`.
+
+### The slauth client key
+
+With `AUTH_SLAUTH_CLIENT_KEY` set, Parcel signs its code exchange at slauth
+(`private_key_jwt`). Unset, it doesn't. slauth ignores the signature while it
+registers `parcel` as a public client; once a slauth release registers it as
+confidential, **a Parcel that doesn't sign can't sign anyone in** (existing
+sessions, `pcl_` tokens and MCP connections keep working). So the order is:
+this key in place and deployed, then slauth's release. From then on, no
+rollback may go to a revision without the key.
+
+Not done yet in production. To set it up:
+
+1. In a slauth checkout, make a key. It prints the public JWK, with its `kid`:
+   ```bash
+   scripts/admin-cli.sh client-key new --alg ed25519 --out <absolute path outside any repo>
+   ```
+2. Store it, let the runtime account read it, and delete the local file:
+   ```bash
+   gcloud secrets create prod-parcel-slauth-client-key --project projects-413401 \
+     --replication-policy automatic --data-file=<that path>
+   gcloud secrets add-iam-policy-binding prod-parcel-slauth-client-key --project projects-413401 \
+     --member serviceAccount:parcel-prod@projects-413401.iam.gserviceaccount.com \
+     --role roles/secretmanager.secretAccessor
+   rm <that path>
+   ```
+3. **Only then** add the reference to `cloud-run-service.yaml`'s `env`. Cloud
+   Run fails the deploy if the secret is missing or unreadable.
+   ```yaml
+   - name: AUTH_SLAUTH_CLIENT_KEY
+     valueFrom:
+       secretKeyRef:
+         name: ${ENV}-parcel-slauth-client-key
+         key: latest
+   ```
+4. Deploy, and compare the boot log's `kid` ("code exchange is signed") with
+   the JWK's. slauth reports a wrong key only once it requires the signature.
+5. Give slauth the public JWK, with the local one (`dev/slauth/README.md`).
+
+If sign-in then fails with `invalid_client` in Parcel's log, the line says what
+to check. The migrate job needs none of this.
 
 ## MCP server
 

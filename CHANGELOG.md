@@ -2,7 +2,24 @@
 
 ## Unreleased
 
+Parcel can sign its sign-in at slauth, the first step to slauth requiring it
+(slauth's plan 033). No migration. One new optional environment variable,
+`AUTH_<ID>_CLIENT_KEY`; without it nothing changes.
+
+### Added
+- Sign-in: with `AUTH_<ID>_CLIENT_KEY` set (a PKCS#8 PEM, Ed25519 or P-256),
+  the code exchange carries a signed client assertion (`private_key_jwt`). The
+  boot log has the key's `kid`. An unusable key, a key beside a client secret,
+  or the committed local key in production stops the boot. The local stack
+  signs with `dev/slauth/parcel-client-key.pem`. Production isn't set up yet:
+  `deploy/README.md`, "The slauth client key".
+
+### Changes
+- Sign-in: when the provider refuses Parcel itself (`invalid_client`), the log
+  line says which variable to check.
+
 ### Maintenance
+- stridelabs-rust v0.14.0.
 - The post-deploy smoke is on kit version 2: it matches a release tag that is an
   image index to what Cloud Run serves, and treats a deploy history it can't
   attribute as unsafe to roll back alone. Server images are now pushed without

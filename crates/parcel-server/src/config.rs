@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use parcel_types::Limits;
+use stridelabs_auth::AssertionSigner;
 use stridelabs_config::validate::Errors;
 pub use stridelabs_observability::LogFormat;
 use url::Url;
@@ -75,6 +76,11 @@ pub struct ProviderConfig {
     pub client_id: String,
     /// Absent: a public client (PKCE only), as slauth's `parcel` client is.
     pub client_secret: Option<Secret>,
+    /// Signs the code exchange (`private_key_jwt`, RFC 7523), for this
+    /// `client_id` at this `issuer`. Never set together with
+    /// `client_secret`. Absent: the exchange is not signed. slauth ignores
+    /// the assertion until it registers the client as confidential.
+    pub client_key: Option<AssertionSigner>,
     /// Lowercase email domains this provider may sign in; empty = any.
     pub allowed_domains: Vec<String>,
     /// Accept emails the provider doesn't mark `email_verified`.
@@ -93,6 +99,11 @@ pub struct ProviderConfig {
 }
 
 impl ProviderConfig {
+    /// The variable that sets `suffix` for this provider (`AUTH_<ID>_…`).
+    pub fn env_var(&self, suffix: &str) -> String {
+        provider_var(&self.id, suffix)
+    }
+
     pub fn allows_domain(&self, domain: &str) -> bool {
         self.allowed_domains.is_empty() || self.allowed_domains.iter().any(|d| d == domain)
     }
@@ -185,6 +196,10 @@ pub struct McpConfig {
     pub jwks_url: String,
 }
 
+/// The RFC 7638 thumbprint of `dev/slauth/parcel-client-key.pem`, the
+/// committed local key. Anyone can sign with it, so production refuses it.
+pub const LOCAL_CLIENT_KEY_THUMBPRINT: &str = "6j887ls5AY8Kc2y344UQuxC7x-dJjhjxObRZIRbqNqg";
+
 pub const DEFAULT_SCOPES: &str = "openid email profile";
 
 const DEV_SIGNING_KEY: &str = "parcel-dev-content-signing-key-not-for-production";
@@ -214,6 +229,7 @@ impl Default for Config {
                 issuer: "https://auth.local.stridelabs.ai".into(),
                 client_id: "parcel".into(),
                 client_secret: None,
+                client_key: None,
                 allowed_domains: Vec::new(),
                 trust_email: true,
                 scopes: DEFAULT_SCOPES.into(),
@@ -663,6 +679,10 @@ fn parse_mcp<F: Fn(&str) -> Option<String>>(
     })
 }
 
+fn provider_var(id: &str, suffix: &str) -> String {
+    format!("AUTH_{}_{suffix}", id.to_ascii_uppercase())
+}
+
 /// `AUTH_PROVIDERS` and each provider's `AUTH_<ID>_*`. Unset means one
 /// provider, `slauth`, configured from the older `SLAUTH_*` variables.
 fn parse_providers<F: Fn(&str) -> Option<String>>(
@@ -697,7 +717,7 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
             errs.push("AUTH_PROVIDERS", format!("{id:?} is listed twice"));
             continue;
         }
-        let var = |suffix: &str| format!("AUTH_{}_{suffix}", id.to_ascii_uppercase());
+        let var = |suffix: &str| provider_var(&id, suffix);
         let legacy = id == "slauth";
         let get = |suffix: &str, legacy_key: &str| {
             env.get(&var(suffix))
@@ -773,13 +793,43 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
                 ),
             }
         }
+        let client_id = client_id.trim().to_string();
+        let client_secret = env
+            .get(&var("CLIENT_SECRET"))
+            .map(|s| Secret(s.trim().to_string()));
+        let client_key = env.get(&var("CLIENT_KEY")).and_then(|pem| {
+            if client_secret.is_some() {
+                errs.push(
+                    var("CLIENT_KEY"),
+                    format!("set this or {}, not both", var("CLIENT_SECRET")),
+                );
+            }
+            // The library's errors are fixed text: they never quote the key.
+            match AssertionSigner::from_pkcs8_pem(&client_id, &issuer, &pem) {
+                Ok(signer) => {
+                    if app_env != AppEnv::Development
+                        && signer.thumbprint() == LOCAL_CLIENT_KEY_THUMBPRINT
+                    {
+                        errs.push(
+                            var("CLIENT_KEY"),
+                            "is the committed local key (dev/slauth), which anyone can sign \
+                             with: allowed only in development",
+                        );
+                    }
+                    Some(signer)
+                }
+                Err(e) => {
+                    errs.push(var("CLIENT_KEY"), e.to_string());
+                    None
+                }
+            }
+        });
         providers.push(ProviderConfig {
             label: env.get(&var("LABEL")).unwrap_or_else(|| id.clone()),
             issuer,
-            client_id: client_id.trim().to_string(),
-            client_secret: env
-                .get(&var("CLIENT_SECRET"))
-                .map(|s| Secret(s.trim().to_string())),
+            client_id,
+            client_secret,
+            client_key,
             allowed_domains,
             trust_email,
             scopes: env
@@ -1068,6 +1118,82 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("AUTH_SLAUTH_RESOURCE"), "{err}");
+    }
+
+    const LOCAL_KEY: &str = include_str!("../../../dev/slauth/parcel-client-key.pem");
+    /// `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256`,
+    /// made for this test: any key but the committed local one.
+    const OTHER_KEY: &str = "\
+-----BEGIN PRIVATE KEY-----\n\
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgptFderynI8tVv4vS\n\
+1J8/TJsHKCKoWDxL1/AUfMJMkGWhRANCAASZc9CDFExdf8noS7M0WDQfRXq3e2rR\n\
+NsudtpACJsGQkwrNEb6vZKa+aGtS0iDhU6Do9jv8fLjlmnpUBDUJa3kI\n\
+-----END PRIVATE KEY-----\n";
+
+    fn production(pairs: &[(&str, &str)]) -> Result<Config> {
+        let signing_key = "k".repeat(40);
+        let mut all = vec![
+            ("APP_ENV", "production"),
+            ("PARCEL_CONTENT_SIGNING_KEY", signing_key.as_str()),
+        ];
+        all.extend_from_slice(pairs);
+        load(&all)
+    }
+
+    #[test]
+    fn a_client_key_is_off_unless_set() {
+        assert!(load(&[]).unwrap().providers[0].client_key.is_none());
+        let c = production(&[("AUTH_SLAUTH_CLIENT_KEY", " \n")]).unwrap();
+        assert!(c.providers[0].client_key.is_none(), "empty counts as unset");
+    }
+
+    #[test]
+    fn a_client_key_signs_for_its_provider() {
+        let c = load(&[
+            ("SLAUTH_ISSUER", " https://auth.example "),
+            ("SLAUTH_CLIENT_ID", " parcel-x "),
+            ("AUTH_SLAUTH_CLIENT_KEY", LOCAL_KEY),
+        ])
+        .unwrap();
+        let signer = c.providers[0].client_key.as_ref().expect("a signer");
+        assert_eq!(signer.client_id(), "parcel-x");
+        assert_eq!(signer.issuer(), "https://auth.example");
+        assert_eq!(signer.thumbprint(), LOCAL_CLIENT_KEY_THUMBPRINT);
+        let body = LOCAL_KEY.lines().nth(1).unwrap();
+        assert!(
+            !format!("{c:?}").contains(body),
+            "the key stays out of Debug"
+        );
+        // A deployed key, in production.
+        let c = production(&[("AUTH_SLAUTH_CLIENT_KEY", OTHER_KEY)]).unwrap();
+        assert!(c.providers[0].client_key.is_some());
+    }
+
+    #[test]
+    fn unusable_client_keys_are_refused_by_name() {
+        let body = OTHER_KEY.lines().nth(1).unwrap();
+        let public = OTHER_KEY.replace("PRIVATE KEY", "PUBLIC KEY");
+        let cut = OTHER_KEY.replace("-----END PRIVATE KEY-----", "");
+        let damaged = OTHER_KEY.replacen(&body[..8], "AAAAAAAA", 1);
+        for bad in ["not a key", body, &public, &cut, &damaged] {
+            let err = production(&[("AUTH_SLAUTH_CLIENT_KEY", bad)])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("AUTH_SLAUTH_CLIENT_KEY"), "{err}");
+            assert!(!err.contains(&body[8..24]), "quotes the key: {err}");
+        }
+        let err = production(&[("AUTH_SLAUTH_CLIENT_KEY", LOCAL_KEY)])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("AUTH_SLAUTH_CLIENT_KEY"), "{err}");
+        assert!(err.contains("committed local key"), "{err}");
+        let err = production(&[
+            ("AUTH_SLAUTH_CLIENT_KEY", OTHER_KEY),
+            ("AUTH_SLAUTH_CLIENT_SECRET", "s3cret"),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("AUTH_SLAUTH_CLIENT_SECRET, not both"), "{err}");
     }
 
     #[test]
