@@ -142,38 +142,44 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      with no incident and no rollback, and smoke what serves with its own tag.
    - 1: do exactly what its `NEXT` lines say, and quote that instruction
      verbatim to the user. With `--report-only`, report the failure with the
-     command and do nothing else. The one exception is below.
+     command and do nothing else. The one exception is below, so **check
+     "Database limit" before starting any clock the `NEXT` lines ask for**.
 
    **Database limit.** parcel's Neon database is at or near its plan limit (the
-   owner, 2026-12-24). A failure that limit causes is **not** a reason to roll
-   back: the previous revision uses the same database. The clients and the
-   smoke see only what any database outage gives: `503 {"status":"unavailable"}`
-   from `/health/ready` and `500` `internal server error` from the API. The
-   server's log tells them apart:
+   owner, 2026-12-24). A smoke failure from that limit is **not** rolled back:
+   the previous revision uses the same database. The clients and the smoke see
+   only what any database outage gives (`503 {"status":"unavailable"}` from
+   `/health/ready`, `500` `internal server error` from the API), so on every
+   production exit 1 read the service's log from the time the failed smoke run
+   started (the confirmation re-run's lines fall in the same window):
 
-   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND "SQLSTATE"' --project projects-413401 --freshness=1h --limit=20`
+   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND timestamp>="<run start, RFC 3339 UTC>" AND ("SQLSTATE 53000" OR "SQLSTATE 53100")' --project projects-413401 --limit=20`
 
-   **It is the limit only when the owner says Neon's console shows it
-   reached.** The sign to ask them is `database error SQLSTATE 53000
-   (insufficient resources)` (a plan quota) or `53100 (insufficient resources)`
-   (storage) in the lines behind the failure (`readiness check failed`,
-   `internal error`, `recording sign-in failed` for `signin.session`, `MCP tool
-   failed`, `content request failed`): put the line in the report and ask. A
-   code alone isn't proof, since other resource errors send both (a full
-   temporary disk, say), and a new release can cause those. (Neon is reported
-   to send these codes; parcel hasn't hit either.) Until the owner confirms, it
-   is any other `FAIL`. Once they do, and every `FAIL` is one the limit
-   explains (only `health.ready`, `signin.session`, `mcp.whoami`, `pat.me`,
-   `write.page` and the cleanups `cleanup.page` and `cleanup.session` can be,
-   and not one whose log line shows another error):
-   - report the failure, the log line and that nothing is being rolled back;
-   - if the `NEXT` lines had you open an incident, start no clock: run
-     `scripts/smoke.py production --incident <incident id> stopped`.
+   **The rollback is held** when that finds `database error SQLSTATE 53000
+   (insufficient resources)` (a plan quota) or `database error SQLSTATE 53100
+   (insufficient resources)` (storage), every `FAIL` is one the database can
+   explain (`health.ready`, `signin.session`, `mcp.whoami`, `pat.me`,
+   `write.page`, `cleanup.page`, `cleanup.session`), and no log line behind
+   them shows another SQLSTATE. Then, whether or not parcel is safe alone:
+   - still run the confirmation re-run the `NEXT` lines ask for;
+   - start no clock and never run `wake`: once an incident is open, run
+     `scripts/smoke.py production --incident <incident id> stopped`. If a
+     clock is already running, stop it first;
+   - report the failure and the log line, and say that nothing has been or will
+     be rolled back without the owner, in place of any `Rolling back at` or
+     `I'll alert again` line. Ask the owner to check Neon's console: the two
+     codes can mean other resource errors too (a full temporary disk, say),
+     which a new release can cause;
+   - end the turn and wait for the owner, however long that takes. A rollback
+     after this is theirs to decide.
 
-   Any other `FAIL` follows the rule, `53300 (too many connections)` included.
-   So do `database ping timed out`, `timed out waiting for a pool connection`
-   and `database error (no SQLSTATE)` on their own, which don't show the cause:
-   put them in the report.
+   Any `FAIL` without those codes follows the normal rule, `53300 (too many
+   connections)` included, and so do `database ping timed out`, `timed out
+   waiting for a pool connection` and `database error (no SQLSTATE)` on their
+   own (put them in the report). Log lines can arrive late: if a clock is
+   running, run the query again before `wake`. If the query itself fails, say
+   so in the report; the normal rule applies. (Neon is reported to send these
+   two codes; parcel hasn't hit either.)
 
 8. **Report result**:
    - Image tag deployed
