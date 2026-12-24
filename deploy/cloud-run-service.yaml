@@ -34,8 +34,10 @@ spec:
           env:
             - name: APP_ENV
               value: production
+            # Sets each line's `severity`; under `json` Cloud Logging has none,
+            # so a `severity>=ERROR` filter finds nothing of parcel's.
             - name: LOG_FORMAT
-              value: json
+              value: cloud
             - name: RUST_LOG
               value: info
             - name: RUN_MIGRATIONS

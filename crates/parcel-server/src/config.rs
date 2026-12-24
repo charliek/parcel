@@ -326,10 +326,8 @@ impl Config {
         };
 
         // Text locally, JSON wherever a log aggregator is listening. `cloud`
-        // (Google Cloud Logging lines: `severity`, a top-level `message`,
-        // `requestId`) is opt-in for now: it writes no span fields, so until
-        // request logging can carry the redacted path on its own line
-        // (RequestLogLayer logs the raw one), `json` keeps more per line.
+        // is for Google Cloud Logging, which reads a line's level only from
+        // `severity`; the Cloud Run manifests set it.
         let default_format = match app_env {
             AppEnv::Development => "text",
             AppEnv::Production => "json",

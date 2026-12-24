@@ -13,19 +13,21 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
+use std::time::Instant;
 
 use anyhow::Context;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::header::{CONTENT_TYPE, HOST};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use stridelabs_observability::{RequestId, RequestIdLayer, REQUEST_ID_FIELD, REQUEST_SPAN_NAME};
 use tower::util::Oneshot;
 use tower::{Service, ServiceExt};
 use tower_http::limit::RequestBodyLimitLayer;
-use tower_http::trace::{DefaultOnResponse, TraceLayer};
-use tracing::Level;
+use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
 use crate::error::AppError;
@@ -47,6 +49,7 @@ pub fn build_app(state: AppState) -> Router {
 
     Router::new()
         .fallback_service(dispatch)
+        .layer(middleware::from_fn(log_response))
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(|req: &Request<Body>| {
@@ -57,7 +60,7 @@ pub fn build_app(state: AppState) -> Router {
                         .unwrap_or("-");
                     // `requestId` is the field `LogFormat::Cloud` lifts onto
                     // every line inside the span; it writes no other span
-                    // field, so the method and path show only in text/json.
+                    // field, so `log_response` repeats the method and path.
                     tracing::info_span!(
                         REQUEST_SPAN_NAME,
                         method = %req.method(),
@@ -65,9 +68,28 @@ pub fn build_app(state: AppState) -> Router {
                         { REQUEST_ID_FIELD } = %request_id,
                     )
                 })
-                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+                // `log_response` writes this line.
+                .on_response(()),
         )
         .layer(RequestIdLayer)
+}
+
+/// One line per response, with the method and path on the line itself rather
+/// than only on the span, which `LogFormat::Cloud` doesn't write. A 5xx also
+/// gets `TraceLayer`'s `response failed` at ERROR, with the same `requestId`.
+async fn log_response(req: Request, next: Next) -> Response {
+    let method = req.method().clone();
+    let path = redacted_path(req.uri().path());
+    let started = Instant::now();
+    let response = next.run(req).await;
+    tracing::info!(
+        %method,
+        %path,
+        status = response.status().as_u16(),
+        latency = %format_args!("{} ms", started.elapsed().as_millis()),
+        "finished processing request"
+    );
+    response
 }
 
 /// Routes each request to the app or the content router by its `Host`.
