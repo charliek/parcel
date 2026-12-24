@@ -3,14 +3,16 @@ and says why without printing the URL (invariant 5)."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import httpx
 import pytest
 
-from conftest import LOCAL_CLIENT_KEY, ROOT, SERVER_BIN, Backing
+from conftest import LOCAL_CLIENT_KEY, ROOT, SERVER_BIN, Backing, _free_port
 
 PASSWORD = "startup-canary-pw"
 POOLED = (
@@ -113,3 +115,63 @@ def test_version_reports_this_checkout(server) -> None:
             ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
         )
         assert body["commit"] == (head.stdout.strip() if head.returncode == 0 else "unknown")
+
+
+def test_cloud_format_gives_every_line_a_severity(backing: Backing, tmp_path: Path) -> None:
+    """`LOG_FORMAT=cloud`, as the Cloud Run manifests set it, on a server whose
+    database doesn't exist: a 503 from /health/ready logs the SQLSTATE at
+    WARNING and the failed response at ERROR."""
+    port = _free_port()
+    app = f"http://localhost:{port}"
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ.get("HOME", "/tmp"),
+        "APP_ENV": "development",
+        "AUTH_MODE": "dev",
+        "LOG_FORMAT": "cloud",
+        "RUST_LOG": "debug",
+        "RUN_MIGRATIONS": "false",
+        "BLOB_BACKEND": "memory",
+        "BIND_ADDR": f"127.0.0.1:{port}",
+        "PARCEL_APP_ORIGIN": app,
+        "PARCEL_CONTENT_ORIGIN": f"http://127.0.0.1:{port}",
+        "DATABASE_URL": backing.database_url.rsplit("/", 1)[0] + "/no_such_database",
+    }
+    log_path = tmp_path / "server.log"
+    with open(log_path, "w") as log:
+        process = subprocess.Popen(
+            [str(SERVER_BIN), "serve"], env=env, cwd=tmp_path, stdout=log, stderr=subprocess.STDOUT
+        )
+    try:
+        deadline = time.time() + 20
+        while True:
+            assert process.poll() is None, log_path.read_text()
+            try:
+                httpx.get(f"{app}/health/live", timeout=2)
+                break
+            except httpx.HTTPError:
+                assert time.time() < deadline, log_path.read_text()
+                time.sleep(0.1)
+        ready = httpx.get(f"{app}/health/ready", timeout=20, headers={"x-request-id": "ready-1"})
+        assert ready.status_code == 503
+        httpx.get(f"http://127.0.0.1:{port}/v/capability-canary/index.html", timeout=20)
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+    text = log_path.read_text()
+    lines = [json.loads(line) for line in text.splitlines()]
+    assert {line["severity"] for line in lines} == {"DEBUG", "INFO", "WARNING", "ERROR"}
+    assert all("level" not in line and "message" in line for line in lines)
+
+    of_ready = [line for line in lines if line.get("requestId") == "ready-1"]
+    [warning] = [line for line in of_ready if line["severity"] == "WARNING"]
+    assert "SQLSTATE 3D000" in warning["error"], warning
+    [error] = [line for line in of_ready if line["severity"] == "ERROR"]
+    assert error["message"] == "response failed"
+
+    # The method and path are on the request's line, the capability never.
+    done = [line for line in lines if line["message"] == "finished processing request"]
+    assert ("GET", "/health/ready", 503) in [(d["method"], d["path"], d["status"]) for d in done]
+    assert "/v/<token>/index.html" in [d["path"] for d in done]
+    assert "capability-canary" not in text

@@ -125,6 +125,21 @@ fn production_sends_slauths_production_resource() {
     );
 }
 
+/// Cloud Logging reads a line's level only from the `severity` this format
+/// writes, and the smoke and /deploy_app filter on it.
+#[test]
+fn cloud_run_logs_in_cloud_loggings_format() {
+    for manifest in ["service", "migrate-job"] {
+        let file = format!("deploy/cloud-run-{manifest}.yaml");
+        let env = cloud_run_env(&repo_file(&file));
+        assert_eq!(
+            env.get("LOG_FORMAT").map(String::as_str),
+            Some("cloud"),
+            "{file}"
+        );
+    }
+}
+
 /// parcel has no staging deployment, but deploy/env.staging exists: if it
 /// is ever used, it must name staging's resource, not production's.
 #[test]

@@ -156,7 +156,7 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND timestamp>="<run start, RFC 3339 UTC>"' --project projects-413401 --limit=1000`
 
    No level filter: a refused sign-in is logged at `INFO` (`sign-in refused`),
-   and the server's `json` logs carry `jsonPayload.level`, not `severity`. Read
+   and the two codes can be on a `WARNING` line. Read
    every line, not only those with the two codes. If it returns 1000, there may
    be more: narrow the time or raise `--limit` until it returns fewer.
 
@@ -212,10 +212,14 @@ The convention: https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-con
     fails at startup with `PERMISSION_DENIED`. Add the binding (never a
     project-wide role) and redeploy.
   - The `parcel-migrate` Cloud Run job failing: read its logs with
-    `gcloud logging read 'resource.type=cloud_run_job AND resource.labels.job_name=parcel-migrate' --limit=50`.
+    `gcloud logging read 'resource.type=cloud_run_job AND resource.labels.job_name=parcel-migrate' --project projects-413401 --limit=50`.
     It uses the direct (non-pooled) Neon URL, `prod-parcel-database-url-direct`.
 - If the smoke's `health` checks fail after the workflow reports success, suggest
-  `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND severity>=ERROR' --limit=50` and inspect the latest revision.
+  `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND (severity>=ERROR OR jsonPayload.level="ERROR")' --project projects-413401 --limit=50` and inspect the latest revision.
+  A 5xx's `response failed` line names no path: the `finished processing
+  request` line with the same `jsonPayload.requestId` does. (Releases up to
+  `v2026.12.19` log `jsonPayload.level` and no `severity`, and have the path on
+  the failed line itself, in `jsonPayload.span.path`.)
   `/health/ready` pings the DB, so a 503 there means the migrate job succeeded
   but the service can't reach Neon's pooler, or Neon is at its plan limit
   ("Database limit", step 7).

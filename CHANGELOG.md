@@ -18,6 +18,12 @@ deploy needs the secret `prod-parcel-slauth-client-key` (it exists).
 ### Changes
 - Sign-in: when the provider refuses Parcel itself (`invalid_client`), the log
   line says which variable to check.
+- Production logs in Cloud Logging's format (`LOG_FORMAT=cloud`), so its lines
+  have a `severity` and a `severity>=ERROR` filter finds them. A query on
+  `jsonPayload.level` or `jsonPayload.fields.*` needs `severity` and
+  `jsonPayload.*` instead.
+- Logs: the per-request line has the method and the redacted path itself, in
+  every format. Its target is now `parcel_server::http::server`.
 
 ### Maintenance
 - stridelabs-rust v0.14.0.

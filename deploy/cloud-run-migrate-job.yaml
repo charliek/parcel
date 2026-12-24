@@ -23,7 +23,7 @@ spec:
                 - name: APP_ENV
                   value: production
                 - name: LOG_FORMAT
-                  value: json
+                  value: cloud
                 - name: DATABASE_URL
                   valueFrom:
                     secretKeyRef:
