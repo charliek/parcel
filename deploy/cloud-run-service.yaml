@@ -59,11 +59,14 @@ spec:
             # doesn't know is a raw JSON 400 at sign-in (tests/resource_values.rs).
             - name: AUTH_SLAUTH_RESOURCE
               value: https://${APP_DOMAIN}/api
-            # AUTH_SLAUTH_CLIENT_KEY (signs the code exchange) isn't here yet:
-            # Cloud Run fails a deploy that references a secret it can't read,
-            # so the entry goes in once ${ENV}-parcel-slauth-client-key exists
-            # (deploy/README.md, "The slauth client key"). Until then the
-            # exchange is unsigned, which slauth accepts from a public client.
+            # Signs the code exchange (deploy/README.md, "The slauth client
+            # key"). Cloud Run fails a deploy that references a secret it can't
+            # read, so the secret and its binding come before the deploy.
+            - name: AUTH_SLAUTH_CLIENT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ${ENV}-parcel-slauth-client-key
+                  key: latest
             # MCP at ${APP_DOMAIN}/mcp; slauth registers the resource and the
             # parcel-claude / parcel-claude-code connectors (apps.yaml).
             - name: PARCEL_MCP_ENABLED
