@@ -78,7 +78,9 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    - the tag's digest: `gcloud artifacts docker images describe us-central1-docker.pkg.dev/projects-413401/stridelabs/parcel:<TAG> --format='value(image_summary.digest)'`
    - the revisions: `gcloud run revisions list --service parcel --region us-central1 --project projects-413401 --limit 10 --format='table(metadata.name,metadata.creationTimestamp,spec.containers[0].image)'`
    - the other runs: the `gh run list` of step 5 again, with `updatedAt` added
-     to `--json`.
+     to `--json` and `-L 100`. It must reach back past the window: if its
+     oldest run wasn't finished before the window began, raise `-L` until it
+     was.
 
    `<REVISION>` is the one revision created inside the window whose image ends
    in `@<digest>`. The window and the image don't prove whose it is, so
@@ -97,6 +99,10 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    has settled: `status.observedGeneration` equals `metadata.generation` and
    the `Ready` condition is `True` or `False`, not `Unknown`. Until then read
    again; if it doesn't settle, keep the record and report the pending state.
+   `<REVISION>` **served** if the run succeeded, or its log shows that
+   `gcloud run services replace` finished before a later step failed. If the
+   log can't settle that, treat it as served.
+
    - **No revision matches** (the run made none that can be told): never run
      `--deployed`, since what serves may be a later deploy's. If the record's
      serving revision (the one `--record` printed) still serves 100%, run
@@ -107,17 +113,16 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      `scripts/smoke.py production --deployed --tag <TAG> --expect-revision <REVISION> --workflow-run <id> --attempt <n>`,
      then step 7. A workflow failure after traffic moved is reported
      separately, and the smoke still runs.
-   - What serves now is the record's serving revision (the one `--record`
-     printed): someone moved traffic back. Run neither `--superseded` nor
-     `--abandon` (the kit refuses the first here); report it and the owner
-     decides. Stop.
-   - The run succeeded, so `<REVISION>` served, but a newer revision serves
-     now, or `--deployed` is refused for that reason: another deploy replaced
+   - `<REVISION>` served, but what serves now is the record's serving revision
+     (the one `--record` printed): someone moved traffic back. Run neither
+     `--superseded` nor `--abandon` (the kit refuses the first here); report it
+     and the owner decides. Stop.
+   - `<REVISION>` served, but a newer revision serves now, or `--deployed` is refused for that reason: another deploy replaced
      it. Run `scripts/smoke.py production --superseded --tag <TAG> --expect-revision <REVISION>`,
      which closes the record, never smoked, and releases the deploy lock.
      Report it, and tell the user what serves. Stop.
-   - The run did not succeed, and confirmed 0% for `<REVISION>` (it isn't
-     serving at all): report the failed deploy
+   - `<REVISION>` never served, and confirmed 0% for it (it isn't serving at
+     all): report the failed deploy
      (`gh run view <id> --log-failed | tail -200` and the hints under Error
      Handling). There is nothing to smoke or roll back. Run
      `scripts/smoke.py production --abandon`. Stop.
@@ -150,12 +155,14 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
 
    It is the limit when the lines behind the failure (`readiness check failed`,
    `internal error`, `recording sign-in failed` for `signin.session`, `MCP tool
-   failed`, `content request failed`) read
-   `database error SQLSTATE 53100 (insufficient resources)` (storage) or
-   `database error SQLSTATE 53000 (insufficient resources)` (a plan quota), or
-   the owner says Neon's console shows the limit reached. (The two codes are
-   what Neon is reported to send; parcel hasn't hit either.) Then, when every
-   `FAIL` is one the database explains (`health.ready`, `signin.session`,
+   failed`, `content request failed`) read `database error SQLSTATE 53000
+   (insufficient resources)` (a plan quota), or when the owner says Neon's
+   console shows the limit reached. `53100 (insufficient resources)` is what
+   the storage limit sends, but also a query that fills the compute's temporary
+   disk, which a new release can cause: on it, ask the owner to check the
+   console, and until they confirm, it is any other `FAIL`. (Both codes are as
+   Neon is reported to send them; parcel hasn't hit either.) When it is the
+   limit, and every `FAIL` is one the database explains (`health.ready`, `signin.session`,
    `mcp.whoami`, `pat.me`, `write.page`):
    - report the failure, the log line and that nothing is being rolled back;
    - if the `NEXT` lines had you open an incident, start no clock: run
