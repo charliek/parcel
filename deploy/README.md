@@ -146,7 +146,11 @@ sessions, `pcl_` tokens and MCP connections keep working). So the order is:
 this key in place and deployed, then slauth's release. From then on, no
 rollback may go to a revision without the key.
 
-Not done yet in production. To set it up:
+Production's secret and binding exist, and `cloud-run-service.yaml` names the
+secret: the next deploy starts signing. Its public JWK's `kid` is
+`AA11QEQAItby-9mQDvuVpvpVq9RjaxtkFEyllGqA90Q`. Staging has no secret, and needs
+its own before a first deploy there. How it is set up in an environment (these
+commands are production's):
 
 1. In a slauth checkout, make a key. It prints the public JWK, with its `kid`:
    ```bash
@@ -161,16 +165,9 @@ Not done yet in production. To set it up:
      --role roles/secretmanager.secretAccessor
    rm <that path>
    ```
-3. **Only then** add the reference to `cloud-run-service.yaml`'s `env`. Cloud
-   Run fails the deploy if the secret is missing or unreadable.
-   ```yaml
-   - name: AUTH_SLAUTH_CLIENT_KEY
-     valueFrom:
-       secretKeyRef:
-         name: ${ENV}-parcel-slauth-client-key
-         key: latest
-   ```
-4. Deploy, and compare the boot log's `kid` ("code exchange is signed") with
+3. **Only then** deploy: Cloud Run fails the deploy if the secret is missing or
+   unreadable.
+4. After the deploy, compare the boot log's `kid` ("code exchange is signed") with
    the JWK's. slauth reports a wrong key only once it requires the signature.
 5. Give slauth the public JWK, with the local one (`dev/slauth/README.md`).
 

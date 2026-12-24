@@ -4,14 +4,15 @@
 
 Parcel can sign its sign-in at slauth, the first step to slauth requiring it
 (slauth's plan 033). No migration. One new optional environment variable,
-`AUTH_<ID>_CLIENT_KEY`; without it nothing changes.
+`AUTH_<ID>_CLIENT_KEY`; without it nothing changes. Production sets it: the
+deploy needs the secret `prod-parcel-slauth-client-key` (it exists).
 
 ### Added
 - Sign-in: with `AUTH_<ID>_CLIENT_KEY` set (a PKCS#8 PEM, Ed25519 or P-256),
   the code exchange carries a signed client assertion (`private_key_jwt`). The
   boot log has the key's `kid`. An unusable key, a key beside a client secret,
   or the committed local key in production stops the boot. The local stack
-  signs with `dev/slauth/parcel-client-key.pem`. Production isn't set up yet:
+  signs with `dev/slauth/parcel-client-key.pem`. Setup:
   `deploy/README.md`, "The slauth client key".
 
 ### Changes
