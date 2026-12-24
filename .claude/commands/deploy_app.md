@@ -153,19 +153,19 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    production exit 1 read the service's log from the time the failed smoke run
    started (the confirmation re-run's lines fall in the same window):
 
-   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND timestamp>="<run start, RFC 3339 UTC>" AND (jsonPayload.level="WARN" OR jsonPayload.level="ERROR" OR severity>=WARNING)' --project projects-413401 --limit=200`
+   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND timestamp>="<run start, RFC 3339 UTC>"' --project projects-413401 --limit=1000`
 
-   (The server's `json` logs carry `jsonPayload.level`, not `severity`.) Read
-   every line it returns, not only those with the two codes. If it returns
-   200, there may be more: narrow the time or raise `--limit` until it returns
-   fewer.
+   No level filter: a refused sign-in is logged at `INFO` (`sign-in refused`),
+   and the server's `json` logs carry `jsonPayload.level`, not `severity`. Read
+   every line, not only those with the two codes. If it returns 1000, there may
+   be more: narrow the time or raise `--limit` until it returns fewer.
 
    **The rollback is held** when that finds `database error SQLSTATE 53000
    (insufficient resources)` (a plan quota) or `database error SQLSTATE 53100
    (insufficient resources)` (storage), every `FAIL` is one the database can
    explain (`health.ready`, `signin.session`, `mcp.whoami`, `pat.me`,
-   `write.page`, `cleanup.page`, `cleanup.session`), and no warning or error
-   line in the window shows another cause for one of them (another SQLSTATE, a
+   `write.page`, `cleanup.page`, `cleanup.session`), and no line in the window
+   shows another cause for one of them (another SQLSTATE, a
    blob storage error, a refused sign-in or token). Timeouts and
    `database error (no SQLSTATE)` beside the two codes don't count as another
    cause. Then, whether or not parcel is safe alone:
