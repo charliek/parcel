@@ -78,9 +78,9 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    - the tag's digest: `gcloud artifacts docker images describe us-central1-docker.pkg.dev/projects-413401/stridelabs/parcel:<TAG> --format='value(image_summary.digest)'`
    - the revisions: `gcloud run revisions list --service parcel --region us-central1 --project projects-413401 --limit 10 --format='table(metadata.name,metadata.creationTimestamp,spec.containers[0].image)'`
    - the other runs: the `gh run list` of step 5 again, with `updatedAt` added
-     to `--json` and `-L 100`. It must reach back past the window: if its
-     oldest run wasn't finished before the window began, raise `-L` until it
-     was.
+     to `--json` and `-L 1000`. That must be the whole history (a rerun of an
+     old run sits far down the list): if it returns 1000 runs, it may not be,
+     so stop as for an overlapping run.
 
    `<REVISION>` is the one revision created inside the window whose image ends
    in `@<digest>`. The window and the image don't prove whose it is, so
