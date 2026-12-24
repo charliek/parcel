@@ -153,17 +153,18 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
 
    `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND "SQLSTATE"' --project projects-413401 --freshness=1h --limit=20`
 
-   It is the limit when the lines behind the failure (`readiness check failed`,
+   **It is the limit only when the owner says Neon's console shows it
+   reached.** The sign to ask them is `database error SQLSTATE 53000
+   (insufficient resources)` (a plan quota) or `53100 (insufficient resources)`
+   (storage) in the lines behind the failure (`readiness check failed`,
    `internal error`, `recording sign-in failed` for `signin.session`, `MCP tool
-   failed`, `content request failed`) read `database error SQLSTATE 53000
-   (insufficient resources)` (a plan quota), or when the owner says Neon's
-   console shows the limit reached. `53100 (insufficient resources)` is what
-   the storage limit sends, but also a query that fills the compute's temporary
-   disk, which a new release can cause: on it, ask the owner to check the
-   console, and until they confirm, it is any other `FAIL`. (Both codes are as
-   Neon is reported to send them; parcel hasn't hit either.) When it is the
-   limit, and every `FAIL` is one the database explains (`health.ready`, `signin.session`,
-   `mcp.whoami`, `pat.me`, `write.page`):
+   failed`, `content request failed`): put the line in the report and ask. A
+   code alone isn't proof, since other resource errors send both (a full
+   temporary disk, say), and a new release can cause those. (Neon is reported
+   to send these codes; parcel hasn't hit either.) Until the owner confirms, it
+   is any other `FAIL`. Once they do, and every `FAIL` is one the database
+   explains (`health.ready`, `signin.session`, `mcp.whoami`, `pat.me`,
+   `write.page`):
    - report the failure, the log line and that nothing is being rolled back;
    - if the `NEXT` lines had you open an incident, start no clock: run
      `scripts/smoke.py production --incident <incident id> stopped`.

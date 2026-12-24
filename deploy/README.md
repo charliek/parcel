@@ -351,11 +351,12 @@ alert, don't act.
 safe alone: the previous revision uses the same Neon database, which was at or
 near its limit on 2026-12-24. Clients see what any database outage gives (`503
 {"status":"unavailable"}` from `/health/ready`, `500` `internal server error`
-from the API). The evidence is `database error SQLSTATE 53000 (insufficient
-resources)` in the server log (a plan quota), or the limit showing in Neon's
-console: `53100` (storage) needs that confirmation, since a full temporary disk
-sends it too. Then report it and don't roll back; any other `FAIL` follows the
-rule. The steps are under "Database limit" in `.claude/commands/deploy_app.md`.
+from the API). The evidence is the limit showing in Neon's console, which the
+owner confirms. A `database error SQLSTATE 53000 (insufficient resources)` (a
+plan quota) or `53100` (storage) line in the server log is the sign to check,
+not proof. Once confirmed, report it and don't roll back; any other `FAIL`
+follows the rule. The steps are under
+"Database limit" in `.claude/commands/deploy_app.md`.
 
 A by-hand `make image-push` doesn't pass `--provenance=false`, so depending on
 the local Docker it may push an index, with the same limit.
