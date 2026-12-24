@@ -162,9 +162,10 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    code alone isn't proof, since other resource errors send both (a full
    temporary disk, say), and a new release can cause those. (Neon is reported
    to send these codes; parcel hasn't hit either.) Until the owner confirms, it
-   is any other `FAIL`. Once they do, and every `FAIL` is one the database
-   explains (`health.ready`, `signin.session`, `mcp.whoami`, `pat.me`,
-   `write.page`, and their cleanups `cleanup.page` and `cleanup.session`):
+   is any other `FAIL`. Once they do, and every `FAIL` is one the limit
+   explains (only `health.ready`, `signin.session`, `mcp.whoami`, `pat.me`,
+   `write.page` and the cleanups `cleanup.page` and `cleanup.session` can be,
+   and not one whose log line shows another error):
    - report the failure, the log line and that nothing is being rolled back;
    - if the `NEXT` lines had you open an incident, start no clock: run
      `scripts/smoke.py production --incident <incident id> stopped`.
