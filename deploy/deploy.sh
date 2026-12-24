@@ -17,6 +17,12 @@ case "$env_name" in
   *) echo "unknown environment: $env_name" >&2; exit 2 ;;
 esac
 
+# Only a release tag, the shape release.yml builds and the smoke expects.
+if [[ ! "$tag" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]]; then
+  echo "not a release tag (vYYYY.MM.DD or vYYYY.MM.DD.N): $(printf %q "$tag")" >&2
+  exit 2
+fi
+
 set -a
 # shellcheck disable=SC1090
 . "$here/env.$env_name"

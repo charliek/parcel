@@ -51,6 +51,8 @@ jobs:
       # smoke's own tests pass against the kit's fakes (system Python 3.12).
       - name: Smoke kit pin
         run: python3 scripts/slsmoke.py pin-check
+      - name: Deploy script tests
+        run: python3 -m unittest scripts/deploy_test.py
       - name: Smoke tests
         run: python3 -m unittest scripts/smoke_test.py
       - name: Test

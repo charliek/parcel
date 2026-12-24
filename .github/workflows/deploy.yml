@@ -32,4 +32,8 @@ jobs:
           service_account: ${{ vars.GCP_CI_SA }}
       - uses: google-github-actions/setup-gcloud@v3
       - name: Deploy
-        run: deploy/deploy.sh "${{ inputs.environment }}" "${{ inputs.image_tag }}"
+        # Inputs reach the shell as variables, never as script text.
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: deploy/deploy.sh "$TARGET_ENVIRONMENT" "$IMAGE_TAG"

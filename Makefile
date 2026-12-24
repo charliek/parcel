@@ -65,7 +65,8 @@ test:  ## Rust unit + integration tests (REQUIRES `make up`; fails loudly, never
 	@DATABASE_URL='$(TEST_DATABASE_URL)' $(CARGO) test -p parcel-server --test migrations test_pools_keep_their_own_search_path
 
 .PHONY: smoke-test
-smoke-test:  ## The post-deploy smoke's tests, against the kit's fakes on loopback
+smoke-test:  ## The deploy script's and the post-deploy smoke's tests, against fakes
+	python3 -m unittest scripts/deploy_test.py
 	python3 -m unittest scripts/smoke_test.py
 
 .PHONY: spectral
