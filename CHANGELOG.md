@@ -23,10 +23,14 @@ deploy needs the secret `prod-parcel-slauth-client-key` (it exists).
 - stridelabs-rust v0.14.0.
 - Deploys accept only a release tag (`vYYYY.MM.DD` or `vYYYY.MM.DD.N`);
   `deploy.sh` refuses anything else before it calls Google Cloud.
-- The post-deploy smoke is on kit version 2: it matches a release tag that is an
+- The post-deploy smoke is on kit version 4: it matches a release tag that is an
   image index to what Cloud Run serves, and treats a deploy history it can't
   attribute as unsafe to roll back alone. Server images are now pushed without
   provenance, and deploy runs are titled with their environment and tag.
+- `/deploy_app` names the revision its run made, so a second deploy taking over
+  ends the smoke without an incident, and it doesn't roll back a failure caused
+  by the database's plan limit. The image build ignores `smoke-users.toml` at any
+  depth.
 
 ## v0.2.3
 

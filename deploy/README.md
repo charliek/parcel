@@ -274,7 +274,10 @@ convention's "Making and keeping a user":
 
 The credential fields are `email`, `password`, `subject` (written by setup)
 and `token` (parcel's `pcl_` token, minted by setup). Agents never open the
-file; `.claude/settings.json` denies the Read and Edit tools on it.
+file; `.claude/settings.json` denies the Read and Edit tools on it. A run on a
+tag older than the smoke's `adopted` release (`ADOPTED` in `scripts/smoke.py`),
+after a rollback say, still signs in, so it needs `email` and `password` there
+and is not a pass while slauth's login is down.
 
 **Local** runs against the owner's prox stack and uses a `[local]` table in
 the same file, made the same way against the local slauth (`--setup` mints
@@ -295,6 +298,14 @@ and let the owner decide.
 **Containment** if the smoke user is compromised: parcel has no admin route
 that disables a user, so the owner does it in the database. The steps are in
 the header of `scripts/smoke.py`.
+
+**Another deploy taking over.** `/deploy_app` names the revision its run made
+and passes it as `--expect-revision <revision>` to `--deployed` and the smoke:
+a second deploy during the smoke then ends the run as `SUPERSEDED` (exit 3),
+with no incident. Beside `scripts/smoke.py production --abandon`, which releases
+the record of a deploy that never served, `scripts/smoke.py production
+--superseded --tag <tag> --expect-revision <revision>` closes the record of one
+that served and was replaced before `--deployed`.
 
 ## Rollback
 
@@ -335,6 +346,15 @@ parcel is **not safe alone** until all of these hold:
 The kit also checks each deploy (migrations, history, failed runs; the
 convention's "Safe alone"). Until it says yes, a production smoke `FAIL` means
 alert, don't act.
+
+**The database's plan limit is not a reason to roll back**, even once parcel is
+safe alone: the previous revision uses the same Neon database, which was at or
+near its limit on 2026-12-24. Clients see what any database outage gives (`503
+{"status":"unavailable"}` from `/health/ready`, `500` `internal server error`
+from the API); the server log has `database error SQLSTATE 53100 (insufficient
+resources)` (storage) or `53000 (insufficient resources)` (a plan quota). Report
+it and don't roll back; any other `FAIL` follows the rule. The steps are under
+"Database limit" in `.claude/commands/deploy_app.md`.
 
 A by-hand `make image-push` doesn't pass `--provenance=false`, so depending on
 the local Docker it may push an index, with the same limit.

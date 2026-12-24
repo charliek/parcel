@@ -28,6 +28,9 @@ loopback only, no network beyond 127.0.0.1. An app's smoke tests use them to dri
 - `FakeRunner`: the kit's command runner, with canned gcloud and gh answers (and git
   passed through to the real git, for scratch repositories).
 - `FakeClock`: monotonic and wall time that only `sleep` and `advance` move.
+
+Importing this module turns off the kit's syncing of its files to disk (`slsmoke.SYNC`) in
+this process: tests write many, all thrown away. A `smoke.py` run as a subprocess still syncs.
 """
 
 from __future__ import annotations
@@ -49,6 +52,11 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+
+with contextlib.suppress(ImportError):  # the fakes work without the kit beside them
+    import slsmoke
+
+    slsmoke.SYNC = False
 
 __all__ = [
     "FakeApp",

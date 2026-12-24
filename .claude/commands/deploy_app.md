@@ -54,7 +54,8 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      and then only back to a release built with `provenance: false`
      (`deploy/README.md`, "Rollback"; the kit also reads deploy history by
      `deploy.yml`'s `run-name`). Until it says yes, a production FAIL means
-     alert, don't act. Say so rather than hiding it.
+     alert, don't act. Say so rather than hiding it. Nor is a failure that is
+     the database's plan limit a reason to roll back ("Database limit" below).
    - A record whose deploy never serves is released with
      `scripts/smoke.py production --abandon`.
 
@@ -70,30 +71,77 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      `gh api repos/charliek/parcel/actions/runs/<id> --jq .run_attempt`
      (gh 2.45 here lacks the `attempt` field in `gh run list`).
 
-6. **However it ends, read the actual traffic:**
+6. **However it ends, name the revision the run made, then read the actual
+   traffic.** `gcloud run services replace` prints no revision name, so read
+   it back:
+   - the run's window: `gh run view <id> --json createdAt,updatedAt`
+   - the tag's digest: `gcloud artifacts docker images describe us-central1-docker.pkg.dev/projects-413401/stridelabs/parcel:<TAG> --format='value(image_summary.digest)'`
+   - the revisions: `gcloud run revisions list --service parcel --region us-central1 --project projects-413401 --limit 10 --format='table(metadata.name,metadata.creationTimestamp,spec.containers[0].image)'`
+
+   `<REVISION>` is the one revision created inside the window whose image ends
+   in `@<digest>`. None, or more than one: the run's revision can't be told, so
+   say so and leave `--expect-revision` out below. Never take it from what
+   serves now: another deploy may have taken over.
+
+   Then the traffic:
    `gcloud run services describe parcel --region us-central1 --project projects-413401 --format='yaml(status.traffic,status.latestReadyRevisionName)'`
-   - The new revision serves 100%: run
-     `scripts/smoke.py production --deployed --tag <TAG> --workflow-run <id> --attempt <n>`,
+   - `<REVISION>` (or, when it can't be told, the new revision) serves 100%:
+     run `scripts/smoke.py production --deployed --tag <TAG> --expect-revision <REVISION> --workflow-run <id> --attempt <n>`,
      then step 7. A workflow failure after traffic moved is reported
      separately, and the smoke still runs.
-   - Confirmed 0% for the new revision (it isn't serving at all): report the
-     failed deploy (`gh run view <id> --log-failed | tail -200` and the hints
-     under Error Handling). There is nothing to smoke or roll back. Run
+   - The run succeeded, so `<REVISION>` served, but another revision serves
+     now, or `--deployed` is refused for that reason: another deploy replaced
+     it. Run `scripts/smoke.py production --superseded --tag <TAG> --expect-revision <REVISION>`,
+     which closes the record, never smoked, and releases the deploy lock.
+     Report it, and tell the user what serves. Stop.
+   - The run did not succeed, and confirmed 0% for the new revision (it isn't
+     serving at all): report the failed deploy
+     (`gh run view <id> --log-failed | tail -200` and the hints under Error
+     Handling). There is nothing to smoke or roll back. Run
      `scripts/smoke.py production --abandon`. Stop.
    - Split traffic, or traffic you can't read: do NOT abandon. Users are on
      the new revision in part (the kit's build.digest would FAIL a split
      anyway). Stop and report it to the owner with the traffic lines; the
      owner decides.
 
-7. **Smoke the deploy**: `scripts/smoke.py production --tag <TAG>` (an agent
-   runs it in the background). It replaces hand-run health curls. Exit codes:
+7. **Smoke the deploy**: `scripts/smoke.py production --tag <TAG> --expect-revision <REVISION>`
+   (an agent runs it in the background). It replaces hand-run health curls.
+   Exit codes:
    - 0: report.
    - 2: fix the cause and re-run; the deploy is "not verified" until a run
      finishes.
-   - 3: re-run once when the cause clears; never a reason to roll back.
+   - 3: re-run once when the cause clears; never a reason to roll back. When it
+     says `SUPERSEDED`, another deploy took over during the run: report that,
+     with no incident and no rollback, and smoke what serves with its own tag.
    - 1: do exactly what its `NEXT` lines say, and quote that instruction
      verbatim to the user. With `--report-only`, report the failure with the
-     command and do nothing else.
+     command and do nothing else. The one exception is below.
+
+   **Database limit.** parcel's Neon database is at or near its plan limit (the
+   owner, 2026-12-24). A failure that limit causes is **not** a reason to roll
+   back: the previous revision uses the same database. The clients and the
+   smoke see only what any database outage gives: `503 {"status":"unavailable"}`
+   from `/health/ready` and `500` `internal server error` from the API. The
+   server's log tells them apart:
+
+   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND "SQLSTATE"' --project projects-413401 --freshness=1h --limit=20`
+
+   (without the revision clause when it can't be told). It is the limit when
+   the lines behind the failure (`readiness check failed`, `internal error`)
+   read `database error SQLSTATE 53100 (insufficient resources)` (storage) or
+   `database error SQLSTATE 53000 (insufficient resources)` (a plan quota), or
+   the owner says Neon's console shows the limit reached. (The two codes are
+   what Neon is reported to send; parcel hasn't hit either.) Then, when every
+   `FAIL` is one the database explains (`health.ready`, `signin.session`,
+   `mcp.whoami`, `pat.me`, `write.page`):
+   - report the failure, the log line and that nothing is being rolled back;
+   - if the `NEXT` lines had you open an incident, start no clock: run
+     `scripts/smoke.py production --incident <incident id> stopped`.
+
+   Any other `FAIL` follows the rule, `53300 (too many connections)` included.
+   So do `database ping timed out`, `timed out waiting for a pool connection`
+   and `database error (no SQLSTATE)` on their own, which don't show the cause:
+   put them in the report.
 
 8. **Report result**:
    - Image tag deployed
