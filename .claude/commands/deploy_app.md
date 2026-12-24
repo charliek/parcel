@@ -153,9 +153,10 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    production exit 1 read the service's log from the time the failed smoke run
    started (the confirmation re-run's lines fall in the same window):
 
-   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND timestamp>="<run start, RFC 3339 UTC>" AND severity>=WARNING' --project projects-413401 --limit=200`
+   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND timestamp>="<run start, RFC 3339 UTC>" AND (jsonPayload.level="WARN" OR jsonPayload.level="ERROR" OR severity>=WARNING)' --project projects-413401 --limit=200`
 
-   Read every line it returns, not only those with the two codes. If it returns
+   (The server's `json` logs carry `jsonPayload.level`, not `severity`.) Read
+   every line it returns, not only those with the two codes. If it returns
    200, there may be more: narrow the time or raise `--limit` until it returns
    fewer.
 
