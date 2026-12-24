@@ -90,7 +90,13 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    from what serves now.
 
    Then the traffic:
-   `gcloud run services describe parcel --region us-central1 --project projects-413401 --format='yaml(status.traffic,status.latestReadyRevisionName)'`
+   `gcloud run services describe parcel --region us-central1 --project projects-413401 --format='yaml(metadata.generation,status.observedGeneration,status.conditions,status.traffic,status.latestReadyRevisionName)'`
+
+   A cancelled or failed run can leave Cloud Run still working on its change,
+   which may take traffic later. So run `--abandon` below only once the service
+   has settled: `status.observedGeneration` equals `metadata.generation` and
+   the `Ready` condition is `True` or `False`, not `Unknown`. Until then read
+   again; if it doesn't settle, keep the record and report the pending state.
    - **No revision matches** (the run made none that can be told): never run
      `--deployed`, since what serves may be a later deploy's. If the record's
      serving revision (the one `--record` printed) still serves 100%, run
