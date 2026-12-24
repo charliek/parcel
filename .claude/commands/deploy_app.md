@@ -81,20 +81,24 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      to `--json`.
 
    `<REVISION>` is the one revision created inside the window whose image ends
-   in `@<digest>`. The window and the image don't prove whose it is, so first:
-   **if another `deploy.yml` run was queued or running at any time inside the
-   window, or more than one revision matches, stop.** Run no `scripts/smoke.py`
-   step; report both, with the traffic lines, and the owner decides (the record
-   and its lock stay). If none matches and no other run overlapped, the run
-   made no new revision that can be told: say so and leave `--expect-revision`
-   out below. A `deploy.sh` run by hand in the same window shows in no run
-   list; say so if you know of one. Never take `<REVISION>` from what serves
-   now.
+   in `@<digest>`. The window and the image don't prove whose it is, so
+   **stop if another `deploy.yml` run was queued or running at any time inside
+   the window, or more than one revision matches**: run no `scripts/smoke.py`
+   step, report both runs with the traffic lines, and the owner decides (the
+   record and its lock stay). A `deploy.sh` run by hand in the same window
+   shows in no run list; say so if you know of one. Never take `<REVISION>`
+   from what serves now.
 
    Then the traffic:
    `gcloud run services describe parcel --region us-central1 --project projects-413401 --format='yaml(status.traffic,status.latestReadyRevisionName)'`
-   - `<REVISION>` (or, when it can't be told, the new revision) serves 100%:
-     run `scripts/smoke.py production --deployed --tag <TAG> --expect-revision <REVISION> --workflow-run <id> --attempt <n>`,
+   - **No revision matches** (the run made none that can be told): never run
+     `--deployed`, since what serves may be a later deploy's. If the record's
+     serving revision (the one `--record` printed) still serves 100%, run
+     `scripts/smoke.py production --abandon` and report that the deploy put
+     nothing new in service. Otherwise stop: report the traffic lines and the
+     owner decides. Stop either way.
+   - `<REVISION>` serves 100%: run
+     `scripts/smoke.py production --deployed --tag <TAG> --expect-revision <REVISION> --workflow-run <id> --attempt <n>`,
      then step 7. A workflow failure after traffic moved is reported
      separately, and the smoke still runs.
    - What serves now is the record's serving revision (the one `--record`
@@ -106,13 +110,13 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      it. Run `scripts/smoke.py production --superseded --tag <TAG> --expect-revision <REVISION>`,
      which closes the record, never smoked, and releases the deploy lock.
      Report it, and tell the user what serves. Stop.
-   - The run did not succeed, and confirmed 0% for the new revision (it isn't
+   - The run did not succeed, and confirmed 0% for `<REVISION>` (it isn't
      serving at all): report the failed deploy
      (`gh run view <id> --log-failed | tail -200` and the hints under Error
      Handling). There is nothing to smoke or roll back. Run
      `scripts/smoke.py production --abandon`. Stop.
    - Split traffic, or traffic you can't read: do NOT abandon. Users are on
-     the new revision in part (the kit's build.digest would FAIL a split
+     `<REVISION>` in part (the kit's build.digest would FAIL a split
      anyway). Stop and report it to the owner with the traffic lines; the
      owner decides.
 
@@ -138,10 +142,9 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
 
    `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND "SQLSTATE"' --project projects-413401 --freshness=1h --limit=20`
 
-   (without the revision clause when it can't be told). It is the limit when
-   the lines behind the failure (`readiness check failed`, `internal error`,
-   `recording sign-in failed` for `signin.session`, `MCP tool failed`,
-   `content request failed`) read
+   It is the limit when the lines behind the failure (`readiness check failed`,
+   `internal error`, `recording sign-in failed` for `signin.session`, `MCP tool
+   failed`, `content request failed`) read
    `database error SQLSTATE 53100 (insufficient resources)` (storage) or
    `database error SQLSTATE 53000 (insufficient resources)` (a plan quota), or
    the owner says Neon's console shows the limit reached. (The two codes are
