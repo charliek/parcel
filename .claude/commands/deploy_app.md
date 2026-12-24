@@ -153,7 +153,10 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    production exit 1 read the service's log from the time the failed smoke run
    started (the confirmation re-run's lines fall in the same window):
 
-   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND timestamp>="<run start, RFC 3339 UTC>" AND ("SQLSTATE 53000" OR "SQLSTATE 53100")' --project projects-413401 --limit=20`
+   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND timestamp>="<run start, RFC 3339 UTC>" AND "SQLSTATE"' --project projects-413401 --limit=200`
+
+   Read every line it returns, not only the two codes. If it returns 200, there
+   may be more: narrow the time or raise `--limit` until it returns fewer.
 
    **The rollback is held** when that finds `database error SQLSTATE 53000
    (insufficient resources)` (a plan quota) or `database error SQLSTATE 53100
