@@ -347,16 +347,16 @@ The kit also checks each deploy (migrations, history, failed runs; the
 convention's "Safe alone"). Until it says yes, a production smoke `FAIL` means
 alert, don't act.
 
-**The database's plan limit is not a reason to roll back**, even once parcel is
-safe alone: the previous revision uses the same Neon database, which was at or
-near its limit on 2026-12-24. Clients see what any database outage gives (`503
-{"status":"unavailable"}` from `/health/ready`, `500` `internal server error`
-from the API). The evidence is the limit showing in Neon's console, which the
-owner confirms. A `database error SQLSTATE 53000 (insufficient resources)` (a
-plan quota) or `53100` (storage) line in the server log is the sign to check,
-not proof. Once confirmed, report it and don't roll back; any other `FAIL`
-follows the rule. The steps are under
-"Database limit" in `.claude/commands/deploy_app.md`.
+**The database's plan limit is not rolled back**, even once parcel is safe
+alone: the previous revision uses the same Neon database, which was at or near
+its limit on 2026-12-24. When the production smoke fails and the server log for
+that window shows `database error SQLSTATE 53000 (insufficient resources)` (a
+plan quota) or `53100` (storage), and every `FAIL` is one the database can
+explain, the deployer stops the incident's clock, reports, and waits for the
+owner however long it takes. The two codes can mean other resource errors too,
+so the report asks the owner to check Neon's console. Any `FAIL` without those
+codes follows the normal rule. The steps are under "Database limit" in
+`.claude/commands/deploy_app.md`.
 
 A by-hand `make image-push` doesn't pass `--provenance=false`, so depending on
 the local Docker it may push an index, with the same limit.
