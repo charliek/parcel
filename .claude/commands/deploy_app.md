@@ -77,11 +77,19 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    - the run's window: `gh run view <id> --json createdAt,updatedAt`
    - the tag's digest: `gcloud artifacts docker images describe us-central1-docker.pkg.dev/projects-413401/stridelabs/parcel:<TAG> --format='value(image_summary.digest)'`
    - the revisions: `gcloud run revisions list --service parcel --region us-central1 --project projects-413401 --limit 10 --format='table(metadata.name,metadata.creationTimestamp,spec.containers[0].image)'`
+   - the other runs: the `gh run list` of step 5 again, with `updatedAt` added
+     to `--json`.
 
    `<REVISION>` is the one revision created inside the window whose image ends
-   in `@<digest>`. None, or more than one: the run's revision can't be told, so
-   say so and leave `--expect-revision` out below. Never take it from what
-   serves now: another deploy may have taken over.
+   in `@<digest>`. The window and the image don't prove whose it is, so first:
+   **if another `deploy.yml` run was queued or running at any time inside the
+   window, or more than one revision matches, stop.** Run no `scripts/smoke.py`
+   step; report both, with the traffic lines, and the owner decides (the record
+   and its lock stay). If none matches and no other run overlapped, the run
+   made no new revision that can be told: say so and leave `--expect-revision`
+   out below. A `deploy.sh` run by hand in the same window shows in no run
+   list; say so if you know of one. Never take `<REVISION>` from what serves
+   now.
 
    Then the traffic:
    `gcloud run services describe parcel --region us-central1 --project projects-413401 --format='yaml(status.traffic,status.latestReadyRevisionName)'`
@@ -89,7 +97,11 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      run `scripts/smoke.py production --deployed --tag <TAG> --expect-revision <REVISION> --workflow-run <id> --attempt <n>`,
      then step 7. A workflow failure after traffic moved is reported
      separately, and the smoke still runs.
-   - The run succeeded, so `<REVISION>` served, but another revision serves
+   - What serves now is the record's serving revision (the one `--record`
+     printed): someone moved traffic back. Run neither `--superseded` nor
+     `--abandon` (the kit refuses the first here); report it and the owner
+     decides. Stop.
+   - The run succeeded, so `<REVISION>` served, but a newer revision serves
      now, or `--deployed` is refused for that reason: another deploy replaced
      it. Run `scripts/smoke.py production --superseded --tag <TAG> --expect-revision <REVISION>`,
      which closes the record, never smoked, and releases the deploy lock.
@@ -127,8 +139,10 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND "SQLSTATE"' --project projects-413401 --freshness=1h --limit=20`
 
    (without the revision clause when it can't be told). It is the limit when
-   the lines behind the failure (`readiness check failed`, `internal error`)
-   read `database error SQLSTATE 53100 (insufficient resources)` (storage) or
+   the lines behind the failure (`readiness check failed`, `internal error`,
+   `recording sign-in failed` for `signin.session`, `MCP tool failed`,
+   `content request failed`) read
+   `database error SQLSTATE 53100 (insufficient resources)` (storage) or
    `database error SQLSTATE 53000 (insufficient resources)` (a plan quota), or
    the owner says Neon's console shows the limit reached. (The two codes are
    what Neon is reported to send; parcel hasn't hit either.) Then, when every
@@ -171,7 +185,8 @@ The convention: https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-con
 - If the smoke's `health` checks fail after the workflow reports success, suggest
   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND severity>=ERROR' --limit=50` and inspect the latest revision.
   `/health/ready` pings the DB, so a 503 there means the migrate job succeeded
-  but the service can't reach Neon's pooler.
+  but the service can't reach Neon's pooler, or Neon is at its plan limit
+  ("Database limit", step 7).
 - If the smoke exits 2 for a missing or wrong-mode `smoke-users.toml`, the kit
   prints the fix. Only the owner creates that file (`deploy/README.md`, "Smoke").
 - If `pat.me` is `NOTRUN` with code `pat`, the token was refused and parcel
