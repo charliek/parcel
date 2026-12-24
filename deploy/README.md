@@ -221,7 +221,8 @@ Each release:
 `cloud-run-service.yaml` (`RUN_MIGRATIONS=false` there), grants `allUsers`
 invoker, and probes both domains (a first check, not the verification). By
 hand, with your own gcloud login: `make image-push TAG=…` then
-`deploy/deploy.sh production <tag>`.
+`deploy/deploy.sh production <tag>`. The tag must be a release tag
+(`vYYYY.MM.DD` or `vYYYY.MM.DD.N`); `deploy.sh` refuses any other.
 
 Full-text search (migration 0006) needs no deploy step of its own:
 each parcel's page text is extracted after its next publish, and the server's

@@ -20,6 +20,8 @@ Parcel can sign its sign-in at slauth, the first step to slauth requiring it
 
 ### Maintenance
 - stridelabs-rust v0.14.0.
+- Deploys accept only a release tag (`vYYYY.MM.DD` or `vYYYY.MM.DD.N`);
+  `deploy.sh` refuses anything else before it calls Google Cloud.
 - The post-deploy smoke is on kit version 2: it matches a release tag that is an
   image index to what Cloud Run serves, and treats a deploy history it can't
   attribute as unsafe to roll back alone. Server images are now pushed without
