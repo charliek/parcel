@@ -38,13 +38,17 @@ THE COMMAND (one shape in every app, 3.5; `scripts/smoke.py --help` describes ea
   Beyond 3.5, for the failure procedure (3.8) and its bookkeeping: [--confirm <run id>]
   [--session <token>] [--incident <id> show|discussing|wake|rolled-back|stopped]
   [--workflow-run <id>] [--attempt <n>] (with --deployed) [--feature-reconciled --scenario <name>]
-  [--abandon]. `--tag` is required for staging and production, except with --setup,
-  --incident and --abandon. --only or --skip is a partial run, never a pass.
+  [--abandon] [--superseded]. `--expect-revision <name>` (staging and production) names the
+  revision this deploy made, for --deployed, --superseded and the smoke: nothing is
+  credited to a deploy that another one replaced. `--tag` is required for staging and
+  production, except with --setup, --incident and --abandon. --only or --skip is a partial
+  run, never a pass.
 
 EXIT CODES: 0 PASS; 1 FAIL (a required check failed); 2 couldn't start, nothing tested
 (usage, a refused host, no credential or a missing field, a file others can read, the lock
 held, slauth's discovery unreachable, any uncaught error in the kit or the app's smoke);
-3 NOT A PASS (nothing failed, but a required check didn't run).
+3 NOT A PASS (nothing failed, but a required check didn't run; or, with --expect-revision,
+another deploy took over during the run, whatever the checks said).
 
 OUTPUT: one line per check, `<STATUS> <tier>.<name>: <detail>` with STATUS PASS, FAIL,
 WARN (a report-only check failed), NOTRUN or SKIP; `IMPACT` after a FAIL; `INFO` while a
@@ -55,7 +59,7 @@ cookie, TOTP secret, database URL, a URL's path or query, a response body or an
 exception's text: an uncaught error prints its type and line only.
 
 RUN ORDER (3.2): build, health, anon; one password sign-in at slauth (`signin.slauth`,
-then `signin.not-admin`); the signin, mcp, pat, write and ui checks on that session; logs;
+then `signin.not-admin`), kept when --tag is too old for every check that needs it; the signin, mcp, pat, write and ui checks on that session; logs;
 `RESULT fast` (flushed); the feature, only if every fast check passed; cleanup while signed
 in (the app's own cleanups; a second user's client's `cleanup.revoke.<table>`,
 `.disconnect.<table>`, `.signout.<table>`; `cleanup.revoke`, `cleanup.disconnect`);
@@ -73,7 +77,7 @@ goes through the redactor); a fast failure's `failure-<run id>.json` (what --con
 CREDENTIALS come through one interface, `CredentialSource` (`load(env) -> dict`,
 `update(env, fields)`; a source that overrides `update` can write, unless it sets
 `writable = False`). `SmokeUsersFile` reads `smoke-users.toml` at the main checkout's root
-(`SMOKE_USERS_FILE` may name another file under the main checkout); before every read and
+(`SMOKE_USERS_FILE` may name another `smoke-users.toml` under the main checkout); before every read and
 write the opened file must be a regular file owned by this user with mode 0600, else exit
 2 with the fix. Its grammar is restricted so the kit can edit it safely: comments, `[env]`
 and `[env.mfa]` headers, bare keys with a one-line basic or literal string or a date.
@@ -130,7 +134,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-KIT_VERSION = "2"
+KIT_VERSION = "4"
 
 PASS, FAIL, WARN, NOTRUN, SKIP = "PASS", "FAIL", "WARN", "NOTRUN", "SKIP"
 ABSENT = "ABSENT"  # a reconcile hook's word: no job exists under the scenario's name
@@ -154,6 +158,7 @@ NO_CREDENTIAL_TIERS = ("build", "health", "anon")
 SIGNED_IN_TIERS = ("signin", "mcp", "pat", "write", "ui")
 MINIMUM_TIERS = ("health", "anon", "signin")
 KIT_CHECKS = ("signin.slauth", "signin.not-admin")  # the sign-in every run makes
+REVISION_CHECK = "build.revision"  # --expect-revision's; never selected
 REPORT_ONLY_TIERS = ("logs", "ui")
 SECRET_FIELDS = ("password", "totp_secret", "pat", "email", "token")  # of a credential
 ENVIRONMENTS = ("local", "staging", "production")
@@ -193,6 +198,9 @@ WAKE_WINDOW = 300
 ALERT_EVERY = 3600
 TOTP_STEP_SECONDS = 30
 REDIRECT_HOPS = 12
+# Every state file is synced to disk. `slsmoke_fakes` turns it off for the test process that
+# imports it (a smoke never does): a suite writes thousands of throwaway files.
+SYNC = True
 
 
 # --- errors ---------------------------------------------------------------------------
@@ -612,6 +620,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _UNSAFE = ("POST", "PUT", "PATCH", "DELETE")
 
 
+def _seconds(value) -> float:
+    """A call's own `timeout`: a positive, finite number of seconds."""
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if not number or not 0 < value < float("inf"):  # NaN compares false
+        raise KitError("a call's timeout is a positive number of seconds")
+    return float(value)
+
+
 class Http:
     """The kit's only HTTP client. Every request:
     - goes only to an allowlisted origin (storage hosts only credential-less);
@@ -622,10 +638,12 @@ class Http:
       `Secret`) only to an origin it is bound to;
     - verifies TLS, except for a local host (loopback, `localhost`, `local_hosts`);
     - carries `User-Agent: slsmoke/<kit> (<app>; <env>)`;
-    - times out after 30 s, or at the current budget's end (then it is the budget's NOTRUN);
+    - times out after 30 s without an answer or a byte of it (`timeout`, or a request's
+      own), or at the current budget's end (then it is the budget's NOTRUN);
     - counts each request it sends toward the run's runaway guard (`limit`, 300) and the
       current part's cap inside it (`start_phase`); one the guard refuses isn't sent and
-      counts toward nothing. Nothing resets or raises the run's count."""
+      counts toward nothing. Nothing resets the run's count, and only the kit's own few
+      reads of what serves are outside both limits (`aside`)."""
 
     def __init__(
         self,
@@ -706,6 +724,20 @@ class Http:
             limit = left if limit is None else min(limit, left)
         self._guard.update(phase=0, limit=limit)
 
+    @contextlib.contextmanager
+    def aside(self, limit: int):
+        """At most `limit` requests of the kit's own bookkeeping, outside the current part:
+        they are counted, but take nothing from its cap or from what later parts have."""
+        guard = self._guard
+        phase, part_limit, total = guard["phase"], guard["limit"], guard["total"]
+        guard.update(phase=0, limit=limit)
+        try:
+            yield
+        finally:
+            guard.update(phase=phase, limit=part_limit)
+            if guard["cap"] is not None:
+                guard["cap"] += guard["total"] - total
+
     def time_left(self, wanted: float) -> float:
         """`wanted` seconds, or what is left of the current budget if less; NOTRUN
         (budget) when nothing is left."""
@@ -749,7 +781,12 @@ class Http:
         form=None,
         bearer: Secret | None = None,
         storage: bool = False,
+        timeout: float | None = None,
     ) -> Response:
+        """One request. `timeout` is the seconds to wait for this answer, in place of the
+        client's 30: like them, for each wait (to connect, for the head, for more of the
+        body), and never past the current budget."""
+        timeout = self.timeout if timeout is None else _seconds(timeout)
         target = origin_of(url)
         headers = dict(headers or {})
         sensitive = [n for n in headers if n.lower() in ("authorization", "cookie")]
@@ -779,8 +816,8 @@ class Http:
             raise NotRun(
                 f"runaway guard: more than {self.limit} requests", code="guard"
             )
-        wait = self.time_left(self.timeout)
-        capped = wait < self.timeout
+        wait = self.time_left(timeout)
+        capped = wait < timeout
         if json_body is not None:
             body = json.dumps(json_body).encode()
             headers.setdefault("Content-Type", "application/json")
@@ -796,7 +833,7 @@ class Http:
         self._guard["total"] += 1
         self._guard["phase"] += 1
         try:
-            response = self._open(opener, request, wait, capped, url)
+            response = self._open(opener, request, wait, capped, url, timeout)
         except Unreachable:
             late = self.deadline is not None and self.clock.now() >= self.deadline
             if not (watch.fired or late):
@@ -809,27 +846,29 @@ class Http:
             raise OverBudget()
         return response
 
-    def _open(self, opener, request, wait: float, capped: bool, url: str):
+    def _open(
+        self, opener, request, wait: float, capped: bool, url: str, timeout: float
+    ):
         target = origin_of(url)
         try:
             with opener.open(request, timeout=wait) as answer:
                 self._cookies(answer.headers)
-                data = self._body(answer)
+                data = self._body(answer, timeout)
                 _finish_watch(request)
                 return Response(answer.status, answer.headers, data, url)
         except urllib.error.HTTPError as error:
             self._cookies(error.headers)
             try:
-                data = self._body(error)
+                data = self._body(error, timeout)
             except (OSError, http.client.HTTPException):
                 data = b""
             _finish_watch(request)
             return Response(error.code, error.headers, data, url)
         except TimeoutError as error:
-            raise self._timed_out(target, capped) from error
+            raise self._timed_out(target, capped, timeout) from error
         except urllib.error.URLError as error:
             if isinstance(error.reason, TimeoutError):
-                raise self._timed_out(target, capped) from error
+                raise self._timed_out(target, capped, timeout) from error
             kind = (
                 type(error.reason).__name__
                 if not isinstance(error.reason, str)
@@ -841,7 +880,7 @@ class Http:
             self._guard["lost"] += 1
             raise Unreachable(target, f"no answer ({type(error).__name__})") from error
 
-    def _body(self, answer) -> bytes:
+    def _body(self, answer, timeout: float) -> bytes:
         """The answer's body, at most MAX_BODY bytes, read in chunks. Before each, the
         socket waits at most what is left of the budget (or the per-request time-out),
         so a body sent slowly can't outlast the deadline: past it, the read stops as the
@@ -851,7 +890,7 @@ class Http:
         data = bytearray()
         while len(data) < MAX_BODY:
             try:
-                wait = self.time_left(self.timeout)
+                wait = self.time_left(timeout)
             except OverBudget:
                 self._guard["lost"] += 1
                 raise
@@ -861,7 +900,7 @@ class Http:
             try:
                 chunk = read(min(BODY_CHUNK, MAX_BODY - len(data)))
             except TimeoutError:
-                if wait < self.timeout:  # the budget's end, not the service's silence
+                if wait < timeout:  # the budget's end, not the service's silence
                     self._guard["lost"] += 1
                     raise OverBudget() from None
                 raise
@@ -870,11 +909,11 @@ class Http:
             data += chunk
         return bytes(data)
 
-    def _timed_out(self, target: str, capped: bool):
+    def _timed_out(self, target: str, capped: bool, timeout: float):
         self._guard["lost"] += 1
         if capped:
             return OverBudget()
-        return Unreachable(target, f"timed out after {int(self.timeout)}s")
+        return Unreachable(target, f"timed out after {timeout:g}s")
 
     def _cookies(self, headers) -> None:
         """Every cookie value the answer sets is a secret from now on."""
@@ -1067,7 +1106,7 @@ class Totp:
         state.truncate()
         state.write(str(step))
         state.flush()
-        os.fsync(state.fileno())
+        _sync(state.fileno())
         self.last = step
         return totp_code(self.secret, step)
 
@@ -1095,7 +1134,9 @@ def is_screened(redirect: str) -> bool:
 @dataclasses.dataclass
 class TokenSet:
     """One flow's tokens. The values are `Secret`s bound to the issuer and the resource's
-    origin, so they are only ever sent there; claims are read, never printed."""
+    origin, so they are only ever sent there; claims are read, never printed. In a local
+    run with --url, a resource on the app's declared origin counts for --url's too; the
+    refresh token only ever goes to the issuer."""
 
     client: str
     redirect: str
@@ -1144,6 +1185,7 @@ class Slauth:
         on_refused=None,
         label: str = "smoke user",
         max_sign_ins: int | None = None,
+        moved: tuple[str, str] | None = None,
     ):
         self.http = http
         self.issuer = issuer.rstrip("/")
@@ -1162,6 +1204,8 @@ class Slauth:
         self.connectors: list[tuple[str, str]] = []  # (client id, audience)
         self.signed_out = False
         self.max_sign_ins = max_sign_ins
+        # (the app's declared base, --url's): a local run asks the app at another origin.
+        self.moved = tuple(map(origin_of, moved)) if moved else None
         self.failed_sign_in: Outcome | None = None
         secret = (user.get("totp_secret") or "").strip()
         self.totp = Totp(secret, totp_state, self.clock) if secret else None
@@ -1565,6 +1609,8 @@ class Slauth:
         ):
             lifetime = 900
         origins = [resource] if resource else []
+        if resource and self.moved and origin_of(resource) == self.moved[0]:
+            origins.append(self.moved[1])  # the same app, where --url reaches it
         scope = body.get("scope")
         if not isinstance(scope, str):
             scope = claims.get("scope") if isinstance(claims.get("scope"), str) else ""
@@ -1970,7 +2016,8 @@ class Slauth:
 
 class Mcp:
     """JSON-RPC over streamable HTTP with a bearer: `initialize`, `tools` (whole tool
-    objects) or `tools_list` (their names), `call`. A tool result with `isError` fails."""
+    objects) or `tools_list` (their names), `call`. A tool result with `isError` fails,
+    unless the call asks to classify it (`check=False`)."""
 
     def __init__(self, run, url: str, token: Secret, *, protocol: str = "2025-06-18"):
         self.run = run
@@ -1980,7 +2027,15 @@ class Mcp:
         self.session_id: str | None = None
         self._next = 0
 
-    def rpc(self, method: str, params=None, *, notify: bool = False):
+    def rpc(
+        self,
+        method: str,
+        params=None,
+        *,
+        notify: bool = False,
+        timeout: float | None = None,
+    ):
+        """One message, and its result. `timeout` is `run.call`'s."""
         self._next += 1
         message = {"jsonrpc": "2.0", "method": method}
         if params is not None:
@@ -2000,6 +2055,7 @@ class Mcp:
             json=message,
             headers=headers,
             origin=False,
+            timeout=timeout,
         )
         if notify:
             self.run.expect(answer, 200, 202, 204, what=f"MCP {method}")
@@ -2044,9 +2100,22 @@ class Mcp:
     def tools_list(self) -> list[str]:
         return [t.get("name") for t in self.tools()]
 
-    def call(self, name: str, arguments=None) -> dict:
-        result = self.rpc("tools/call", {"name": name, "arguments": arguments or {}})
-        if result.get("isError"):
+    def call(
+        self,
+        name: str,
+        arguments=None,
+        *,
+        check: bool = True,
+        timeout: float | None = None,
+    ) -> dict:
+        """One tools/call's result. A JSON-RPC error always fails. So does a result with
+        `isError`, unless `check=False` returns it for the app to classify (a rate limit
+        isn't a fault). Its text is the server's: print it only through
+        `slsmoke.safe_word`, or as the app's own words for a text it knows. `timeout` is
+        `run.call`'s, for a tool that answers only when its work is done."""
+        params = {"name": name, "arguments": arguments or {}}
+        result = self.rpc("tools/call", params, timeout=timeout)
+        if check and result.get("isError"):
             raise Failed(f"MCP tools/call {name}: isError")
         return result
 
@@ -2219,7 +2288,9 @@ class SmokeUsersFile(CredentialSource):
         self.environ = environ if environ is not None else os.environ
 
     def resolve(self, main_checkout) -> SmokeUsersFile:
-        """Bind to the main checkout; SMOKE_USERS_FILE overrides the path, under it."""
+        """Bind to the main checkout. SMOKE_USERS_FILE overrides the path: a
+        `smoke-users.toml` under it, the one name each repo's ignore and deny rules match
+        (as given and with its links resolved, so neither name escapes them)."""
         self.main_checkout = Path(main_checkout).resolve()
         override = self.environ.get("SMOKE_USERS_FILE")
         if override:
@@ -2227,6 +2298,11 @@ class SmokeUsersFile(CredentialSource):
             if not candidate.is_relative_to(self.main_checkout):
                 raise KitError(
                     "SMOKE_USERS_FILE must name a file under the main checkout"
+                )
+            if {Path(override).name, candidate.name} != {"smoke-users.toml"}:
+                raise KitError(
+                    "SMOKE_USERS_FILE must name a file called smoke-users.toml (and not a "
+                    "link to another name): the ignore and deny rules match only that name"
                 )
             self.path = candidate
         elif self.path is None:
@@ -2379,6 +2455,11 @@ class SmokeUsersFile(CredentialSource):
         _atomic_write(self.path, text.encode("utf-8"))
 
 
+def _sync(fd: int) -> None:
+    if SYNC:
+        os.fsync(fd)
+
+
 def _atomic_write(path: Path, data: bytes, *, exclusive: bool = False) -> None:
     """A 0600 temporary file beside `path` (never through a link), synced, then renamed
     over it, or with `exclusive` linked into place (FileExistsError when `path` exists),
@@ -2390,7 +2471,7 @@ def _atomic_write(path: Path, data: bytes, *, exclusive: bool = False) -> None:
             os.fchmod(handle.fileno(), 0o600)
             handle.write(data)
             handle.flush()
-            os.fsync(handle.fileno())
+            _sync(handle.fileno())
         (os.link if exclusive else os.replace)(temp, path)
     finally:
         with contextlib.suppress(FileNotFoundError):
@@ -2398,7 +2479,7 @@ def _atomic_write(path: Path, data: bytes, *, exclusive: bool = False) -> None:
     with contextlib.suppress(OSError):
         dir_fd = os.open(path.parent, os.O_RDONLY)
         try:
-            os.fsync(dir_fd)
+            _sync(dir_fd)
         finally:
             os.close(dir_fd)
 
@@ -2507,6 +2588,21 @@ class Serving:
     deployed_at: float | None = None
     why: str | None = None  # why the tag is unknown
     deployed_digest: str | None = None  # only while the template is the revision's
+
+    def as_record(self) -> dict:
+        """What a deployment record holds. `deployed_digest` only when it tells more than
+        `digest`: a kit 1 reader refuses a field it doesn't know, which is right for an
+        image index (it would call its rollback safe) and needless for any other image."""
+        value = dataclasses.asdict(self)
+        if self.deployed_digest in (None, self.digest):
+            del value["deployed_digest"]
+        return value
+
+    @classmethod
+    def from_record(cls, value: dict) -> Serving:
+        """A record's, whichever kit wrote it: a field this kit doesn't know is ignored."""
+        known = {field.name for field in dataclasses.fields(cls)}
+        return cls(**{k: v for k, v in value.items() if k in known})
 
 
 class CloudRun:
@@ -2802,7 +2898,9 @@ class Rollback:
     `command` is one line with {target}, {env}, {new_revision}, {new_tag}, {target_tag},
     {target_revision} filled in from the record; `target` names which value {target} is
     ("tag" or "revision"). `migrations` and `blockers` are paths whose change between the
-    serving and the new release makes it unsafe; `floors` are tags a rollback mustn't
+    serving and the new release makes it unsafe. They compare those two releases only: an app
+    whose rollback applies files from `main` (a service manifest, the workflow) must compare
+    the target with `main` in `conditions` before `rehearsed` is set. `floors` are tags a rollback mustn't
     cross; `rehearsed` maps an environment to the date it was rehearsed (None: never).
     `deploy_runs` reads failed and active deploy runs (GitHubRuns); without it nothing is
     safe. `conditions(ops, record)` returns the app's own reasons (a list) against it."""
@@ -3007,7 +3105,8 @@ class Feature:
     """The billable `feature` tier (3.14): one real scenario of the app's core job.
 
     `budget` (seconds, at most 30 minutes) includes cleanup: the scenario stops waiting
-    with two minutes left. `cost` is the declared cost per run, `poll` the most polls,
+    with `cleanup_reserve` seconds left (two minutes; at least 30 s, for an app whose
+    cleanup is short, so that a short scenario can have a short budget). `cost` is the declared cost per run, `poll` the most polls,
     `storage_hosts` where credential-less fetches of returned URLs may go. The app
     supplies `scenario(run, fx)` (it creates its objects, journals each id with
     `fx.journal`, calls `fx.submitting()` immediately before the billable call and
@@ -3036,12 +3135,20 @@ class Feature:
     cleanup: object = None
     reconcile: object = None
     impact: str | None = None
+    cleanup_reserve: float = FEATURE_CLEANUP_RESERVE
 
     def __post_init__(self):
         if not 0 < self.budget <= FEATURE_MAX_BUDGET:
             raise KitError("a feature's budget is at most 30 minutes, cleanup included")
-        if self.budget <= FEATURE_CLEANUP_RESERVE:
-            raise KitError("a feature's budget must leave its two minutes of cleanup")
+        self.cleanup_reserve = float(self.cleanup_reserve)
+        if not self.cleanup_reserve >= CLEANUP_BUDGET:  # NaN too
+            raise KitError(
+                f"a feature's cleanup_reserve is at least {CLEANUP_BUDGET:g} seconds"
+            )
+        if self.budget <= self.cleanup_reserve:
+            raise KitError(
+                f"a feature's budget must leave its {self.reserve_text} of cleanup"
+            )
         self.budget, self.poll = float(self.budget), int(self.poll)
         self.interval, self.storage_hosts = (
             float(self.interval),
@@ -3051,6 +3158,13 @@ class Feature:
     @property
     def id(self) -> str:
         return f"feature.{self.name}"
+
+    @property
+    def reserve_text(self) -> str:
+        """`cleanup_reserve` in words."""
+        if self.cleanup_reserve == FEATURE_CLEANUP_RESERVE:
+            return "two minutes"
+        return f"{self.cleanup_reserve:g} seconds"
 
 
 @dataclasses.dataclass
@@ -3086,7 +3200,8 @@ class App:
     field is exit 2. `under_test=True` is slauth's own smoke (slauth's trouble is then a
     FAIL, and --url moves the issuer with the base). `adopted` is the app's first release
     carrying the kit: an older --tag runs only the minimum (health, anon, signin, and build
-    checks with no `since`), never the feature. `setup(run)` is the app's onboarding for --setup. `impact` overrides the
+    checks with no `since`), never the feature; the kit's own sign-in stays when that drops
+    every check that signs in. `setup(run)` is the app's onboarding for --setup. `impact` overrides the
     default IMPACT per tier. `routes` are the app's route templates (`/api/items/{id}`):
     a path is printed only as one of these or slauth's, any other as `/…`. `secret_fields`
     names the credential fields to keep out of every output beside the kit's own
@@ -3240,6 +3355,7 @@ _SWITCHES = {
     "--deployed": "add the new revision to the record, then exit",
     "--feature-reconciled": "a person reconciled a submitted feature",
     "--abandon": "the recorded deploy never served: release its lock",
+    "--superseded": "the recorded deploy served and was replaced before --deployed: close its record",
 }
 _OPTIONS = {  # "--flag [METAVAR]": help
     "--tag": "the release tag (required for staging and production)",
@@ -3252,6 +3368,7 @@ _OPTIONS = {  # "--flag [METAVAR]": help
     "--drill-fail CHECK_ID": "staging only: that check reports a synthetic FAIL",
     "--confirm RUN_ID": "confirm a failed production run (its NEXT lines say how)",
     "--session": "the session token an incident is opened with",
+    "--expect-revision NAME": "with --deployed, --superseded or a smoke run: the revision this deploy made",
     "--scenario NAME": "with --feature-reconciled: the scenario a person reconciled, as its NEXT line names it",
 }
 
@@ -3292,7 +3409,7 @@ class FeatureContext:
         self.name = f"smoke-{run.run_id}"
         self.started = run.clock.now()
         self.deadline = self.started + feature.budget
-        self.wait_until = self.deadline - FEATURE_CLEANUP_RESERVE
+        self.wait_until = self.deadline - feature.cleanup_reserve
         self.polls = 0
         self.app_run_id: str | None = None
         self.sending = False
@@ -3320,6 +3437,11 @@ class FeatureContext:
         first, so a crash or a lost answer leaves it, and no later run starts another
         scenario until the app's `reconcile` finds this one by its name (`smoke-<run id>`)
         or a person runs --feature-reconciled --scenario <its name>."""
+        if not self.run._still_serves():  # raised before anything is spent or recorded
+            raise NotRun(
+                "not submitted: the expected revision isn't known to serve any more",
+                code="superseded" if self.run.superseded_by else "operator",
+            )
         self.sending, self.lost_mark = True, self.run.http.lost
         self.run._feature_state(state="submitting")
 
@@ -3394,7 +3516,7 @@ class FeatureContext:
         """Call `step()` until it returns something other than None (the job ended: a
         terminal result was seen), sleeping `interval` between calls, refreshing the run's
         tokens when less than two minutes remain. Stops (NOTRUN, budget) at the declared
-        poll count or with two minutes left."""
+        poll count or with the feature's `cleanup_reserve` (two minutes) left."""
         interval = self.feature.interval if interval is None else interval
         while True:
             if self.polls >= self.feature.poll:
@@ -3404,7 +3526,8 @@ class FeatureContext:
                 )
             if self.run.clock.now() >= self.wait_until:
                 raise NotRun(
-                    "stopped waiting with two minutes left for cleanup", code="budget"
+                    f"stopped waiting with {self.feature.reserve_text} left for cleanup",
+                    code="budget",
                 )
             self.polls += 1
             self.run.keep_tokens_alive()
@@ -3506,6 +3629,12 @@ class Run:
         self.measured_cost: str | None = None
         self.uncaught: BaseException | None = None
         self._fx: FeatureContext | None = None
+        self.expected_revision: str | None = None  # --expect-revision
+        self.superseded_by: str | None = None  # the other revision seen serving since
+        self.revision_unread = False  # a later read of what serves failed
+        self.unattributed = (
+            False  # a feature outcome was saved without knowing what serves
+        )
 
     # The API a check uses.
 
@@ -3565,11 +3694,14 @@ class Run:
         storage=False,
         body=None,
         origin=True,
+        timeout: float | None = None,
     ):
         """A request to the app (a path on its base, or a full allowlisted URL). Unsafe
         requests carry the app's public Origin (`origin=False` leaves it off, as an MCP
         client does). No answer is the service failing (FAIL), or slauth's (NOTRUN) in an
-        app's smoke, or with `storage=True` the storage host's (NOTRUN, storage)."""
+        app's smoke, or with `storage=True` the storage host's (NOTRUN, storage).
+        `timeout` is the seconds to wait for this answer in place of 30, for a synchronous
+        call known to be slow; the current budget still ends it."""
         url = path if path.startswith(("http://", "https://")) else self.url + path
         headers = dict(headers or {})
         unsafe = method.upper() in _UNSAFE
@@ -3594,6 +3726,7 @@ class Run:
                     body=body,
                     bearer=bearer,
                     storage=storage,
+                    timeout=timeout,
                 )
         except Unreachable as error:
             outcome = self._as_outcome(error)
@@ -3630,7 +3763,14 @@ class Run:
 
     def pat_refused(self, what: str):
         """The app refused the PAT: FAIL if slauth's validation still accepts it, else
-        NOTRUN ("PAT not usable")."""
+        NOTRUN ("PAT not usable").
+
+        A known gap: it asks `/api/v1/pat/validate`, which accepts a live PAT whoever holds
+        it, so when the smoke user has lost its grant for this app the refusal reads as the
+        app's FAIL. Introspection would tell, but answers only a resource server with a key.
+        Plan 035 removes that route. Before then this needs the app's resource server key in
+        smoke-users.toml, a signer for its assertion in the kit, and a decided answer for an
+        app that has no key."""
         try:
             valid = self.slauth.pat_valid(self.pat)
         except Outcome:
@@ -3688,7 +3828,8 @@ class Run:
         line names `grant` (the token's name or id, never its value, as in `the PAT smoke
         (id 42)`) for a person to revoke before running --setup again, on `where`: slauth's
         /tokens page, unless the app names its own (`parcel's /settings/tokens page`, a
-        path printed only when it is one of App.routes)."""
+        path printed only when it is one of App.routes). That instruction comes first in the
+        line and the write's error last: a line is cut at 300 characters."""
         try:
             self._register_secrets({table: fields} if table else fields)
             self.source.update(self.env_name, fields, table)
@@ -3702,18 +3843,21 @@ class Run:
                 except BaseException:  # noqa: BLE001 - reported below, never raised
                     revoked = False
             why = str(error) if isinstance(error, KitError) else type(error).__name__
+            line = (
+                f"couldn't write {', '.join(sorted(fields))} to the credentials ({why})"
+            )
             if revoked:
-                after = "the token just minted was revoked"
+                line += "; the token just minted was revoked"
             elif revoke is None and grant is None and where is None:
-                after = "no revocation is declared, so nothing was revoked"
+                line += "; no revocation is declared, so nothing was revoked"
             else:
-                after = (
+                by_hand = (
                     ("the revocation failed too: " if revoke else "")
                     + f"REVOKE {grant or 'the token just minted'} by hand on "
                     + (where or f"slauth's /tokens page ({self.issuer})")
                     + ", then run --setup again"
                 )
-            line = f"couldn't write {', '.join(sorted(fields))} to the credentials ({why}); {after}"
+                line = f"{by_hand}; {line}"
             if not isinstance(error, Exception):
                 print(self.redactor(f"ERROR   {line}"), file=self.err, flush=True)
                 raise
@@ -4061,6 +4205,26 @@ class Run:
             tag is not None and self.app.adopted and tag < parse_tag(self.app.adopted)
         )
 
+    def _sign_in_dropped(self, selected: list[Check]) -> bool:
+        """The tag is too old for every check that signs in (`selected`: what it left),
+        where a current one signs in: the kit's own sign-in still runs, or a complete run,
+        a rollback's smoke say, would PASS with slauth's login down. A feature counts, with
+        --no-feature too (that smoke's flag), but not in `local`, where it is off. Not in
+        an app that never signs in, nor a partial run that leaves `signin` out."""
+        if any(c.tier in SIGNED_IN_TIERS for c in selected):
+            return False
+        declared = any(
+            c.tier in SIGNED_IN_TIERS
+            and (not c.profiles or self.env_name in c.profiles)
+            for c in self.app.checks
+        )
+        feature = (
+            self.app.feature is not None
+            and self.env_name != "local"
+            and self._before_adoption()
+        )
+        return (declared or feature) and self._wanted("signin.slauth", "signin")
+
     def _filter(self, checks: list[Check]) -> list[Check]:
         def names(value):
             return {n.strip() for n in (value or "").split(",") if n.strip()}
@@ -4179,6 +4343,9 @@ class Run:
             on_refused=refused,
             label=label,
             max_sign_ins=1,
+            moved=(self.env.url, self.url)
+            if self.args.url and self.env_name == "local"
+            else None,
         )
 
     def slauth_for(self, table: str) -> Slauth:
@@ -4204,11 +4371,13 @@ class Run:
             (args.incident, lambda: self._incident(*args.incident)),
             (args.feature_reconciled, self._reconciled_mode),
             (args.abandon, self._abandon_mode),
+            (args.superseded, self._superseded_mode),
         ]
         chosen = [mode for on, mode in modes if on]
         if len(chosen) > 1:
             raise KitError(
-                "--setup, --record, --deployed, --incident, --feature-reconciled and --abandon are separate steps"
+                "--setup, --record, --deployed, --incident, --feature-reconciled, --abandon and "
+                "--superseded are separate steps"
             )
         if args.feature and args.no_feature:
             raise KitError("--feature and --no-feature can't be used together")
@@ -4230,6 +4399,16 @@ class Run:
             raise KitError("--drill-fail is for staging only")
         if args.confirm and not deployed_env:
             raise KitError("--confirm is for staging and production")
+        if args.superseded and args.expect_revision is None:
+            raise KitError("--superseded needs --expect-revision: the revision it made")
+        if args.expect_revision is not None:
+            if not deployed_env:
+                raise KitError("--expect-revision is for staging and production")
+            if chosen and not (args.deployed or args.superseded):
+                raise KitError(
+                    "--expect-revision goes with --deployed, --superseded or a smoke run"
+                )
+            self._expect_revision(args.expect_revision)
         if deployed_env and not (args.setup or args.incident or args.abandon):
             if not args.tag:
                 raise KitError(f"--tag is required for {self.env_name}")
@@ -4259,7 +4438,8 @@ class Run:
             ) from None
 
     def _smoke(self) -> int:
-        checks = self._filter(self._select())
+        selected = self._select()
+        checks = self._filter(selected)
         drill = self.args.drill_fail
         if drill and drill not in {c.id for c in checks} | set(KIT_CHECKS):
             raise KitError(f"--drill-fail {drill} names no check in this run")
@@ -4281,8 +4461,13 @@ class Run:
             and not self.args.no_feature
             and (self.env_name != "local" or self.args.feature)
         )
-        signs_in = bool(tiers & set(SIGNED_IN_TIERS)) or runs_feature
+        signs_in = (
+            bool(tiers & set(SIGNED_IN_TIERS))
+            or runs_feature
+            or self._sign_in_dropped(selected)
+        )
         with self.state_dir.run_lock(self.app.name, self.env_name):
+            self._expect_at_start()
             if signs_in:
                 self._load_credentials()
                 self._require_fields(tiers | ({"feature"} if runs_feature else set()))
@@ -4335,6 +4520,7 @@ class Run:
                 else:
                     self._run_check(check)
         self.http.deadline = None
+        self._still_serves()  # before the feature may spend: it runs only on a PASS
         fast = [r for r in self.results if r.part == "fast"]
         self.fast_verdict = _verdict(fast)
         counts = _counts(fast)
@@ -4356,20 +4542,146 @@ class Run:
         self.slauth.not_admin()
         self.pass_("admin: false")
 
+    # --expect-revision: the revision this deploy made.
+
+    def _expect_revision(self, name: str) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", name):
+            raise KitError("--expect-revision names one revision (is it empty?)")
+        if self.env.serving is None:
+            raise KitError(
+                "--expect-revision: this environment declares no way to read what serves"
+            )
+        if any(c.id == REVISION_CHECK for c in self.app.checks):
+            raise KitError(
+                f"--expect-revision reports as {REVISION_CHECK}, an id this app's own check has"
+            )
+        self.expected_revision = name
+
+    def _expect_at_start(self) -> None:
+        """Before any sign-in, the expected revision must serve. A confirmation run without
+        the flag takes the failed run's, and another one is refused."""
+        if self.args.confirm:
+            failure = self._failure() or {}
+            name = failure.get("expected_revision")
+            if name and self.expected_revision not in (None, name):
+                raise KitError(
+                    f"--confirm {self.args.confirm}: the failed run expected {name}, not {self.expected_revision}"
+                )
+            if name:
+                self._expect_revision(name)
+        if not self.expected_revision:
+            return
+        now = self._serving_revision()
+        if now is None:
+            raise KitError(
+                "what serves couldn't be read (gcloud signed out? split traffic?): nothing was tested"
+            )
+        if now != self.expected_revision:
+            raise self._another_serves(now, "nothing was tested")
+
+    def _serving_revision(self) -> str | None:
+        """The revision serving now, or None when it can't be read, for whatever reason:
+        an error here must not lose the run's verdict or its feature state."""
+        try:
+            with self.http.aside(1):  # an app's /version, whatever the checks have used
+                return getattr(self._serving(), "revision", None) or None
+        except Exception:  # noqa: BLE001 - unreadable, which credits no pass
+            return None
+
+    def _still_serves(self) -> bool:
+        """Whether the expected revision still serves (True without --expect-revision).
+        Another one serving supersedes the run, for good: no further read, and no check's
+        PASS or FAIL counts. A read that fails is tried once more; failing again, it credits
+        no PASS, and leaves a FAIL as it is."""
+        if not self.expected_revision:
+            return True
+        if self.superseded_by:
+            return False
+        now = self._serving_revision()
+        end = self.http.deadline  # a scenario's leaves its cleanup time after it
+        if now is None and (end is None or self.clock.now() + BUSY_DELAY < end):
+            # One slip mustn't cost a paid pass.
+            self.clock.sleep(BUSY_DELAY)
+            now = self._serving_revision()
+        if now == self.expected_revision:
+            return True
+        if now:
+            self.superseded_by = now
+            # In place of an earlier read's `operator`: one result per id.
+            self.results = [r for r in self.results if r.id != REVISION_CHECK]
+            self._result(
+                REVISION_CHECK,
+                NOTRUN,
+                f"{now} serves now, not {self.expected_revision}: another deploy took over during this run",
+                code="superseded",
+            )
+        elif not self.revision_unread:
+            self.revision_unread = True
+            self._result(
+                REVISION_CHECK,
+                NOTRUN,
+                "what serves couldn't be read again, so no pass is credited (operator side)",
+                code="operator",
+            )
+        return False
+
+    def _last_look(self) -> None:
+        """The last read, before the verdict: the PASS line, or a fast part that is no pass
+        (`build.revision` is in it)."""
+        if not self.expected_revision:
+            return
+        if self._still_serves() and not self.revision_unread:
+            self._result(
+                REVISION_CHECK, PASS, f"{self.expected_revision} served at every read"
+            )
+        if self.superseded_by and self.unattributed:
+            # What served when the scenario ended couldn't be read: now it is in doubt.
+            held = "outcome" if self.feature_state.get("state") == "done" else None
+            self._feature_state(
+                **({held: NOTRUN} if held else {}), known_outcome=None, superseded=True
+            )
+            self.feature_verdict = NOTRUN
+        self.fast_verdict = _verdict([r for r in self.results if r.part == "fast"])
+
+    def _another_serves(self, now: str, outcome: str) -> KitError:
+        """What serves isn't the expected revision, and how this deploy's record closes."""
+        held = _read_json(self.state_dir.deploy_lock_path(self.env_name)) or {}
+        mine = [r for _, r in self._tag_records() if r.get("id") == held.get("record")]
+        record = mine[0] if mine else {}
+        if now == (record.get("serving") or {}).get("revision"):
+            what = "the recorded target serves (it was rolled back, or never served)"
+        else:
+            what = "another deploy took over"
+        close = ""
+        if record and (record.get("deployed") or "recorded target" in what):
+            close = ". --abandon releases this deploy's lock"
+        elif record:
+            close = ". Close its record with --superseded, the same --tag and --expect-revision"
+        return KitError(
+            f"{what}: {now} serves, not {self.expected_revision}; {outcome}{close}"
+        )
+
+    def _expected(self) -> list[str]:
+        """The flag, for every smoke command printed for this deploy."""
+        name = self.expected_revision
+        return ["--expect-revision", name] if name else []
+
     # The feature.
+
+    def _recorded_outcome(self) -> str | None:
+        """The feature outcome this deploy's record holds."""
+        state = self.feature_state or {}
+        if state.get("state") == "done":
+            return state.get("outcome")
+        # Still in flight, its FAIL already known.
+        return state.get("known_outcome") if _in_flight(state) else None
 
     def _feature_part(self, feature: Feature | None) -> None:
         self.feature_verdict = None
         if feature is None:
             return
         state = self.feature_state or {}
-        recorded = (
-            state.get("outcome")
-            if state.get("state") == "done"
-            else state.get("known_outcome")  # still in flight, its FAIL already known
-            if _in_flight(state)
-            else None
-        )
+        recorded = self._recorded_outcome()
 
         def stop(verdict, status, detail):
             self.feature_verdict = verdict
@@ -4378,7 +4690,12 @@ class Run:
         def inherit(why):
             if recorded == FAIL and self._incident_unopened():
                 unopened = (
-                    "no incident follows it (its run stopped first): it opens now"
+                    "no incident follows it (its run stopped first): it opens "
+                    + (
+                        "once the fast failure is settled"
+                        if self.fast_verdict == V_FAIL
+                        else "now"
+                    )
                 )
                 stop(FAIL, FAIL, f"{why}, and {unopened}")
             else:
@@ -4390,7 +4707,12 @@ class Run:
             stop(None, SKIP, "off locally (--feature runs it)")
         elif self.fast_verdict != V_PASS:
             why = "not run: the fast tiers didn't all pass, so nothing is spent"
-            stop(NOTRUN, NOTRUN, why)
+            if self.superseded_by:
+                why = "not run: another deploy took over, so nothing is spent"
+            if recorded == FAIL:  # known already, and this run can't change it
+                inherit(f"{why}; recorded outcome: FAIL")
+            else:
+                stop(NOTRUN, NOTRUN, why)
         elif self.env_name != "local" and self.record is None and not self.args.feature:
             why = "no deployment record matches this deploy (--feature runs it anyway)"
             stop(NOTRUN, NOTRUN, why)
@@ -4414,14 +4736,16 @@ class Run:
     def _incident_unopened(self) -> bool:
         """A production deploy (not report-only) with no incident: a feature FAIL it
         recorded was saved before its incident was, so a run that stopped in between left
-        it with none. Not in a confirmation run, which answers for the fast failure."""
+        it with none. Not in a confirmation run, which answers for the fast failure, nor
+        once another deploy took over."""
+        if self.args.confirm or self.superseded_by:
+            return False
+        return self._no_incident()
+
+    def _no_incident(self) -> bool:
+        """This production deploy's record would have an incident for a FAIL, and has none."""
         record = self.record
-        if (
-            self.env_name != "production"
-            or self.args.confirm
-            or record is None
-            or record.get("report_only")
-        ):
+        if self.env_name != "production" or record is None or record.get("report_only"):
             return False
         return not any(
             i.get("record") == record.get("id") for _, i in self.state_dir.incidents()
@@ -4483,12 +4807,14 @@ class Run:
         scenario's (the recorded name, app run id and journal), never this run's; ABSENT
         counts only with a recorded name. An answer that ends the scenario runs its
         cleanup, bound to that `fx`, before `done` is recorded: a FAIL is this run's FAIL,
-        and a cleanup that isn't confirmed makes a PASS NOTRUN (cleanup.incomplete). A
-        FAIL already known (`known_outcome`) stands, whatever the job did since, and once
-        it is recorded `done` it is the deploy's final outcome."""
+        and a cleanup that isn't confirmed makes a PASS NOTRUN (cleanup.incomplete), as
+        does --expect-revision's revision no longer serving. A FAIL already known
+        (`known_outcome`) stands, whatever the job did since, and once it is recorded
+        `done` it is the deploy's final outcome."""
         fid = feature.id
         outcome, late, fx = None, False, None
         known = state.get("known_outcome") == FAIL  # an earlier run found it FAIL
+        superseded = state.get("superseded")  # another deploy took over while it ran
         if feature.reconcile is not None:
             fx = FeatureContext(self, feature)
             fx.name, fx.app_run_id = state.get("name"), state.get("app_run_id")
@@ -4518,16 +4844,25 @@ class Run:
                 part="feature",
             )
             cleaned = self._feature_cleanup(feature, fx)
-            if outcome == PASS and cleaned.status not in (PASS, WARN):
+            serves = self._still_serves()
+            if outcome == PASS and not (serves and cleaned.status in (PASS, WARN)):
                 outcome = NOTRUN
+            superseded = superseded or bool(self.superseded_by)
+            if superseded and not known:  # found on another revision, maybe
+                outcome = NOTRUN
+            mark = {"superseded": True} if superseded else {}
+            self.unattributed = not (serves or superseded or known)
             if fx.uncertain:  # the job may still run: it stays in flight, guarding
                 outcome = FAIL if outcome == FAIL else NOTRUN
                 self._feature_state(
                     note="cleanup.incomplete: the run may still be in flight",
                     known_outcome=outcome,  # a FAIL a retry can still report
+                    **mark,
                 )
             else:
-                self._feature_state(state="done", outcome=outcome, reconciled=True)
+                self._feature_state(
+                    state="done", outcome=outcome, reconciled=True, **mark
+                )
             self.feature_verdict = outcome
             return
         self.feature_verdict = FAIL if known else NOTRUN
@@ -4556,7 +4891,7 @@ class Run:
             fid,
             f"{feature.describe or fx.name}; budget {int(feature.budget // 60)}m, declared cost {feature.cost}",
         )
-        # The scenario's requests stop two minutes before the budget's end: cleanup's time.
+        # The scenario's requests stop `cleanup_reserve` before the budget's end: cleanup's time.
         self.http.deadline = fx.wait_until
         if feature.precheck:
             status, detail, code = self._classify(lambda: feature.precheck(self, fx))
@@ -4579,6 +4914,7 @@ class Run:
             app_run_id=None,
             outcome=None,
             known_outcome=None,  # an earlier scenario's, never this one's
+            superseded=None,
             note=None,
         )
 
@@ -4627,6 +4963,17 @@ class Run:
         if error is not None:
             statuses.append(NOTRUN)
         outcome = FAIL if FAIL in statuses else NOTRUN if NOTRUN in statuses else PASS
+        # An interrupt (Ctrl-C) isn't held up by the read: with --expect-revision, its
+        # outcome is nobody's.
+        read = error is None or isinstance(error, (Exception, SystemExit))
+        serves = not read or self._still_serves()
+        self.unattributed = not serves and not self.superseded_by
+        unknown = bool(self.superseded_by or (self.expected_revision and not read))
+        mark = {"superseded": True} if unknown else {}
+        if unknown or (not serves and outcome == PASS):
+            # It may have run on another revision. Neither is credited: a FAIL saved here
+            # could open an incident, and a rollback, when this revision serves again.
+            outcome = NOTRUN
         self.feature_verdict = outcome
         self.measured_cost = fx.measured_cost
         confirmed = feature.cleanup is not None and cleaned.status in (PASS, WARN)
@@ -4636,6 +4983,7 @@ class Run:
                 note="cleanup.incomplete: the run may still be in flight",
                 # Only a FAIL is known already; a pass waits for the job's end.
                 known_outcome=FAIL if outcome == FAIL else None,
+                **mark,
             )
         else:
             self._feature_state(
@@ -4643,6 +4991,7 @@ class Run:
                 outcome=outcome,
                 measured_cost=fx.measured_cost,
                 error=type(error).__name__ if error is not None else None,
+                **mark,
             )
         self._feature_result_line(started)
 
@@ -4743,6 +5092,8 @@ class Run:
                 )
 
     def _finish(self) -> int:
+        if self.uncaught is None:
+            self._last_look()
         parts = [self.fast_verdict or V_NOT_A_PASS]
         if self.feature_verdict is not None:
             parts.append(_part_verdict(self.feature_verdict))
@@ -4757,6 +5108,9 @@ class Run:
         note = ""
         if verdict == V_PASS and self.partial:
             verdict, note = V_NOT_A_PASS, " (a partial run is never a pass)"
+        if self.superseded_by:  # a FAIL too: it may be the other revision's
+            verdict = V_NOT_A_PASS
+            note = " (another deploy took over during the run)"
         if self.uncaught is not None:
             print(_error_line(self.uncaught, self.redactor), file=self.err, flush=True)
             self._emit("RESULT", "no verdict: the run stopped on an error (exit 2)")
@@ -4802,6 +5156,7 @@ class Run:
             "sign_ins": self.slauth.sign_ins if self.slauth else 0,
             "requests": self.http.count,
             "partial": self.partial,
+            "expected_revision": self.expected_revision,
             "record": self.record.get("id") if self.record else None,
             "feature": None
             if feature is None
@@ -4842,7 +5197,7 @@ class Run:
         revision is still ready."""
         if not record.get("serving"):
             return None
-        target = Serving(**record["serving"])
+        target = Serving.from_record(record["serving"])
         if target.revision and self.env.serving is not None:
             target.ready = self.env.serving.revision_ready(self, target.revision)
         return target
@@ -4854,7 +5209,10 @@ class Run:
             return
         revision = None
         if self.env.serving is not None:
-            revision = getattr(self._serving(), "revision", None)
+            # The expected one was just seen serving (`_expect_at_start`).
+            revision = self.expected_revision or getattr(
+                self._serving(), "revision", None
+            )
             if not revision:
                 return
         for path, record in reversed(records):
@@ -4922,7 +5280,7 @@ class Run:
                 "tag": self.tag,
                 "created_at": _iso(now),
                 "report_only": bool(self.args.report_only),
-                "serving": dataclasses.asdict(serving) if serving else None,
+                "serving": serving.as_record() if serving else None,
                 "rollback": {
                     "command": command,
                     "safe_alone": safe,
@@ -4984,6 +5342,10 @@ class Run:
                 raise KitError(
                     "the recorded target still serves: the deploy didn't move traffic; nothing to smoke"
                 )
+            if self.expected_revision and new_revision != self.expected_revision:
+                raise self._another_serves(
+                    new_revision, "nothing is recorded as deployed"
+                )
             serving_tag = serving.tag if serving else None
             if serving_tag != self.tag:
                 what = (
@@ -5004,6 +5366,7 @@ class Run:
             record["deployed"] = {
                 "revision": new_revision,
                 "digest": serving.digest if serving else None,
+                "deployed_digest": serving.deployed_digest if serving else None,
                 "workflow_run": self.args.workflow_run,
                 "attempt": self.args.attempt,
                 "at": _iso(self.clock.time()),
@@ -5052,10 +5415,129 @@ class Run:
             )
             return 0
 
+    def _superseded_mode(self) -> int:
+        """The recorded deploy's revision (--expect-revision) served, and another replaced
+        it before --deployed ran: close its record, never smoked, and release the deploy
+        lock. It is marked `abandoned` too, which every kit skips."""
+        mine = self.expected_revision
+        with self.state_dir.run_lock(self.app.name, self.env_name):
+            lock = self.state_dir.deploy_lock_path(self.env_name)
+            held = _read_json(lock) or {}
+            for _, r in self.state_dir.records(self.env_name):
+                if (
+                    r.get("id") == held.get("record")
+                    and (r.get("app"), r.get("tag")) == (self.app.name, self.tag)
+                    and (r.get("superseded") or {}).get("revision") == mine
+                ):  # stopped after the record was saved, before the lock went
+                    lock.unlink()
+                    self._emit(
+                        "RECORD",
+                        f"{r['id']} was closed already; the deploy lock is released",
+                    )
+                    return 0
+            records = [
+                (path, r)
+                for path, r in self._tag_records()
+                if r.get("id") == held.get("record") and r.get("app") == self.app.name
+            ]
+            if not records:
+                raise KitError(
+                    f"no recorded deploy of {self.env_name} {self.tag} holds the deploy lock"
+                )
+            path, record = records[0]
+            if record.get("deployed"):
+                raise KitError(
+                    f"{record['id']} has its deployed revision already: --superseded is for one that --deployed never saw"
+                )
+            serving = self._serving()
+            now = getattr(serving, "revision", None)
+            if not now:
+                raise KitError(
+                    "what serves couldn't be read (gcloud signed out? split traffic?)"
+                )
+            target = (record.get("serving") or {}).get("revision")
+            if now == mine:
+                raise KitError(f"{mine} still serves: run --deployed, then the smoke")
+            if now == target:
+                raise KitError(
+                    f"the recorded target {now} serves: this deploy never served (--abandon), or was rolled back "
+                    "(the owner decides)"
+                )
+            if any(  # a repeated command must not close a later deploy of the same tag
+                mine
+                in (
+                    (r.get("superseded") or {}).get("revision"),
+                    (r.get("deployed") or {}).get("revision"),
+                )
+                for _, r in self.state_dir.records(self.env_name)
+                if r.get("app") == self.app.name
+            ):
+                raise KitError(
+                    f"{mine} is another record's revision, not {record['id']}'s: nothing is closed"
+                )
+            if mine == target:
+                raise KitError(
+                    f"{mine} is the recorded target, not the revision this deploy made"
+                )
+            reader = self.env.serving
+            unread = f"the revision {mine} couldn't be read (gcloud signed out? another name?)"
+            if isinstance(reader, CloudRun):
+                self._made_since(reader.revision(self, mine), mine, record, unread)
+            elif (
+                not isinstance(reader, VersionEndpoint)  # it has no revisions to read
+                and reader.revision_ready(self, mine) is None
+            ):
+                raise KitError(unread)
+            recorded = any(
+                (r.get("deployed") or {}).get("revision") == now
+                and (r.get("app"), r.get("tag")) == (self.app.name, serving.tag)
+                and not r.get("abandoned")
+                for _, r in self.state_dir.records(self.env_name)
+            )
+            at = _iso(self.clock.time())
+            record["superseded"] = {
+                "at": at,
+                "revision": mine,
+                "by_revision": now,
+                "by_tag": serving.tag,
+            }
+            record["abandoned"] = at
+            self._save(path, record)
+            lock.unlink()
+            self._say(
+                "RECORD",
+                f"{record['id']}: superseded; {mine} was replaced by {now} ({serving.tag or 'unknown tag'})",
+                f"{self.tag} was never smoked in {self.env_name}; the deploy lock is released",
+                f"{now} has a deployment record of its own: smoke it as that deploy"
+                if recorded
+                else f"{now} has no deployment record of its own: its smoke reports, and arms nothing",
+            )
+            return 0
+
+    @staticmethod
+    def _made_since(revision, name: str, record: dict, unread: str) -> None:
+        """A revision made before the record was written is an earlier deploy's, maybe of
+        the same tag, and closes nothing. No slack for a clock that differs: a deploy takes
+        longer than that, and a wrong refusal costs only a look."""
+        if not isinstance(revision, dict):
+            raise KitError(unread)
+        made = _parse_time((revision.get("metadata") or {}).get("creationTimestamp"))
+        recorded = _parse_time(record.get("created_at"))
+        if made is None or recorded is None:
+            raise KitError(
+                f"when {name} was created couldn't be told from {record['id']}'s time: nothing is closed"
+            )
+        if made < recorded:
+            raise KitError(
+                f"{name} was created before {record['id']} was recorded: it is an earlier deploy's, "
+                "so nothing is closed. --expect-revision names the revision this deploy made"
+            )
+
     def _reconciled_mode(self) -> int:
         """The scenario a person reconciled (`--scenario`: its name, or its record's id),
-        of this tag and still in flight, is recorded done (NOTRUN). Bound to that one
-        scenario: a later one of the same tag is never cleared by an earlier inspection."""
+        of this tag and still in flight, is recorded done: NOTRUN, or FAIL when an earlier
+        run had found it FAIL, which stands. Bound to that one scenario: a later one of the
+        same tag is never cleared by an earlier inspection."""
         wanted = self.args.scenario
         if not wanted:
             raise KitError(
@@ -5075,14 +5557,21 @@ class Run:
                     "nothing to reconcile (it changed, or was reconciled already)"
                 )
             for path, record in found:
-                record["feature"].pop("known_outcome", None)
+                known = record["feature"].pop("known_outcome", None) == FAIL
                 record["feature"].update(
-                    state="done", outcome=NOTRUN, reconciled=_iso(self.clock.time())
+                    state="done",
+                    outcome=FAIL if known else NOTRUN,
+                    reconciled=_iso(self.clock.time()),
                 )
                 self._save(path, record)
                 self._emit(
                     "RECORD",
-                    f"{record['id']}: the feature is recorded done (NOTRUN, reconciled by a person)",
+                    f"{record['id']}: the feature is recorded done "
+                    + (
+                        "(FAIL, reconciled by a person): an earlier run found it FAIL, which stands"
+                        if known
+                        else "(NOTRUN, reconciled by a person)"
+                    ),
                 )
             return 0
 
@@ -5140,7 +5629,14 @@ class Run:
 
     def _next(self, verdict: str, summary: Path) -> None:
         failed = verdict == V_FAIL
-        if verdict == V_PASS:
+        if self.superseded_by:
+            self._say_next(
+                f"SUPERSEDED: another deploy (or a rollback) took over during this run: {self.superseded_by} serves now,",
+                f"not {self.expected_revision}. Neither a pass nor a failure can be credited to this deploy ({self.tag}):",
+                "no incident, no clock, and never a rollback on it.",
+                "Report this run as superseded, with its RESULT lines, then smoke what serves now, with its own tag.",
+            )
+        elif verdict == V_PASS:
             self._say_next(
                 f"report the RESULT lines and the summary ({summary.name}); nothing else to do"
             )
@@ -5175,7 +5671,7 @@ class Run:
             "2. Wait for the cause to clear: "
             + ("the Retry-After above, or " if retry else "")
             + "15 minutes.",
-            f"3. Re-run once: {self._cmd('--tag', self.tag, '--no-feature')}",
+            f"3. Re-run once: {self._cmd('--tag', self.tag, '--no-feature', *self._expected())}",
             "   The recorded feature outcome carries over; a feature that never ran isn't re-run without the owner's word.",
             "4. A definitive FAIL on that re-run starts the failure procedure its NEXT lines print. Still not a pass: report and leave.",
         )
@@ -5228,14 +5724,17 @@ class Run:
             "environment": self.env_name,
             "tag": self.tag,
             "record": self.record.get("id"),
-            "failing": [r.id for r in failing],
+            # What the confirmation runs again: never the feature, whose FAIL is recorded.
+            "failing": [r.id for r in failing if r.part != "feature"],
             "tiers": tiers,
+            "expected_revision": self.expected_revision,
             "at": _iso(self.clock.time()),
         }
         self.state_dir.ensure()
         self._save(self.state_dir.failure_path(self.run_id), failure)
         drill = ["--drill-fail", self.args.drill_fail] if self.args.drill_fail else []
         confirm = ["--only", ",".join(tiers), "--confirm", self.run_id, *drill]
+        confirm += self._expected()
         self._say_next(
             "1. Confirm now: re-run the failed fast tiers once (one more sign-in):"
         )
@@ -5284,12 +5783,19 @@ class Run:
             return True
         return False
 
+    def _failure(self) -> dict | None:
+        """The failed run of this environment and tag that --confirm names."""
+        failure = _read_json(self.state_dir.failure_path(self.args.confirm)) or {}
+        here = (self.env_name, self.tag)
+        return (
+            failure
+            if (failure.get("environment"), failure.get("tag")) == here
+            else None
+        )
+
     def _confirmation(self, verdict: str) -> None:
-        failure = _read_json(self.state_dir.failure_path(self.args.confirm))
-        if not failure or (failure.get("environment"), failure.get("tag")) != (
-            self.env_name,
-            self.tag,
-        ):
+        failure = self._failure()
+        if not failure:
             self._say_next(
                 f"--confirm {self.args.confirm}: no failed run of {self.env_name} {self.tag} by that id; report both runs, no clock"
             )
@@ -5307,7 +5813,8 @@ class Run:
                 )
                 return
             self._open_incident([r for r in self.results if r.id in again], "fast")
-        elif all(statuses.get(i) == PASS for i in original):
+            return
+        if not self.revision_unread and all(statuses.get(i) == PASS for i in original):
             self._say_next(
                 "the failure did not reproduce: report it to the owner as a flake, with both runs' RESULT lines",
                 f"(run {failure['run']} and run {self.run_id}). Arm no clock.",
@@ -5315,6 +5822,11 @@ class Run:
         else:
             self._say_next(
                 "the confirmation didn't run completely: report both runs to the owner. No clock; never roll back on it."
+            )
+        if self._recorded_outcome() == FAIL and self._no_incident():
+            self._say_next(
+                "The feature FAIL recorded for this deploy still stands, with no incident: run",
+                f"{self._cmd('--tag', self.tag, '--no-feature', *self._expected())}, and do what its NEXT lines say.",
             )
 
     def _open_incident(self, failing: list[Result], part: str) -> None:
@@ -5623,6 +6135,8 @@ class Run:
         self._emit("COMMAND", incident.get("command") or "none declared")
         say(
             f"8.2 Then run: {self._cmd('--tag', target, '--no-feature')}",
+            "    If it exits 3 because slauth didn't answer, wait 5 minutes and run it once more: that isn't",
+            "    the restored release failing. Its second result is the one that counts below.",
             "8.3 The command finished and that smoke didn't fail (exit 0, or exit 3 with only the feature",
             f"    not run): report `ROLLED BACK: {self.app.name} {self.env_name} from {incident.get('tag')} to {target}` with",
             f"    the smoke's RESULT lines, push, and run `{self._cmd('--incident', incident_id, 'rolled-back')}`.",

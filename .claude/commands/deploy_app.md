@@ -54,7 +54,8 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      and then only back to a release built with `provenance: false`
      (`deploy/README.md`, "Rollback"; the kit also reads deploy history by
      `deploy.yml`'s `run-name`). Until it says yes, a production FAIL means
-     alert, don't act. Say so rather than hiding it.
+     alert, don't act. Say so rather than hiding it. Nor is a failure that is
+     the database's plan limit a reason to roll back ("Database limit" below).
    - A record whose deploy never serves is released with
      `scripts/smoke.py production --abandon`.
 
@@ -70,30 +71,109 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      `gh api repos/charliek/parcel/actions/runs/<id> --jq .run_attempt`
      (gh 2.45 here lacks the `attempt` field in `gh run list`).
 
-6. **However it ends, read the actual traffic:**
-   `gcloud run services describe parcel --region us-central1 --project projects-413401 --format='yaml(status.traffic,status.latestReadyRevisionName)'`
-   - The new revision serves 100%: run
-     `scripts/smoke.py production --deployed --tag <TAG> --workflow-run <id> --attempt <n>`,
+6. **However it ends, name the revision the run made, then read the actual
+   traffic.** `gcloud run services replace` prints no revision name, so read
+   it back:
+   - the run's window: `gh run view <id> --json createdAt,updatedAt`
+   - the tag's digest: `gcloud artifacts docker images describe us-central1-docker.pkg.dev/projects-413401/stridelabs/parcel:<TAG> --format='value(image_summary.digest)'`
+   - the revisions: `gcloud run revisions list --service parcel --region us-central1 --project projects-413401 --limit 10 --format='table(metadata.name,metadata.creationTimestamp,spec.containers[0].image)'`
+   - the other runs: the `gh run list` of step 5 again, with `updatedAt` added
+     to `--json` and `-L 1000`. That must be the whole history (a rerun of an
+     old run sits far down the list): if it returns 1000 runs, it may not be,
+     so stop as for an overlapping run.
+
+   `<REVISION>` is the one revision created inside the window whose image ends
+   in `@<digest>`. The window and the image don't prove whose it is, so
+   **stop if another `deploy.yml` run was queued or running at any time inside
+   the window, or more than one revision matches**: run no `scripts/smoke.py`
+   step, report both runs with the traffic lines, and the owner decides (the
+   record and its lock stay). A `deploy.sh` run by hand in the same window
+   shows in no run list; say so if you know of one. Never take `<REVISION>`
+   from what serves now.
+
+   Then the traffic:
+   `gcloud run services describe parcel --region us-central1 --project projects-413401 --format='yaml(metadata.generation,status.observedGeneration,status.conditions,status.traffic,status.latestReadyRevisionName)'`
+
+   A cancelled or failed run can leave Cloud Run still working on its change,
+   which may take traffic later. So run `--abandon` below only once the service
+   has settled: `status.observedGeneration` equals `metadata.generation` and
+   the `Ready` condition is `True` or `False`, not `Unknown`. Until then read
+   again; if it doesn't settle, keep the record and report the pending state.
+   `<REVISION>` **served** if the run succeeded, or its log shows that
+   `gcloud run services replace` finished before a later step failed. If the
+   log can't settle that, treat it as served.
+
+   - **No revision matches** (the run made none that can be told): never run
+     `--deployed`, since what serves may be a later deploy's. If the record's
+     serving revision (the one `--record` printed) still serves 100%, run
+     `scripts/smoke.py production --abandon` and report that the deploy put
+     nothing new in service. Otherwise stop: report the traffic lines and the
+     owner decides. Stop either way.
+   - `<REVISION>` serves 100%: run
+     `scripts/smoke.py production --deployed --tag <TAG> --expect-revision <REVISION> --workflow-run <id> --attempt <n>`,
      then step 7. A workflow failure after traffic moved is reported
      separately, and the smoke still runs.
-   - Confirmed 0% for the new revision (it isn't serving at all): report the
-     failed deploy (`gh run view <id> --log-failed | tail -200` and the hints
-     under Error Handling). There is nothing to smoke or roll back. Run
+   - `<REVISION>` served, but what serves now is the record's serving revision
+     (the one `--record` printed): someone moved traffic back. Run neither
+     `--superseded` nor `--abandon` (the kit refuses the first here); report it
+     and the owner decides. Stop.
+   - `<REVISION>` served, but a newer revision serves now, or `--deployed` is refused for that reason: another deploy replaced
+     it. Run `scripts/smoke.py production --superseded --tag <TAG> --expect-revision <REVISION>`,
+     which closes the record, never smoked, and releases the deploy lock.
+     Report it, and tell the user what serves. Stop.
+   - `<REVISION>` never served, and confirmed 0% for it (it isn't serving at
+     all): report the failed deploy
+     (`gh run view <id> --log-failed | tail -200` and the hints under Error
+     Handling). There is nothing to smoke or roll back. Run
      `scripts/smoke.py production --abandon`. Stop.
    - Split traffic, or traffic you can't read: do NOT abandon. Users are on
-     the new revision in part (the kit's build.digest would FAIL a split
+     `<REVISION>` in part (the kit's build.digest would FAIL a split
      anyway). Stop and report it to the owner with the traffic lines; the
      owner decides.
 
-7. **Smoke the deploy**: `scripts/smoke.py production --tag <TAG>` (an agent
-   runs it in the background). It replaces hand-run health curls. Exit codes:
+7. **Smoke the deploy**: `scripts/smoke.py production --tag <TAG> --expect-revision <REVISION>`
+   (an agent runs it in the background). It replaces hand-run health curls.
+   Exit codes:
    - 0: report.
    - 2: fix the cause and re-run; the deploy is "not verified" until a run
      finishes.
-   - 3: re-run once when the cause clears; never a reason to roll back.
+   - 3: re-run once when the cause clears; never a reason to roll back. When it
+     says `SUPERSEDED`, another deploy took over during the run: report that,
+     with no incident and no rollback, and smoke what serves with its own tag.
    - 1: do exactly what its `NEXT` lines say, and quote that instruction
      verbatim to the user. With `--report-only`, report the failure with the
-     command and do nothing else.
+     command and do nothing else. The one exception is below.
+
+   **Database limit.** parcel's Neon database is at or near its plan limit (the
+   owner, 2026-12-24). A failure that limit causes is **not** a reason to roll
+   back: the previous revision uses the same database. The clients and the
+   smoke see only what any database outage gives: `503 {"status":"unavailable"}`
+   from `/health/ready` and `500` `internal server error` from the API. The
+   server's log tells them apart:
+
+   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND resource.labels.revision_name=<REVISION> AND "SQLSTATE"' --project projects-413401 --freshness=1h --limit=20`
+
+   **It is the limit only when the owner says Neon's console shows it
+   reached.** The sign to ask them is `database error SQLSTATE 53000
+   (insufficient resources)` (a plan quota) or `53100 (insufficient resources)`
+   (storage) in the lines behind the failure (`readiness check failed`,
+   `internal error`, `recording sign-in failed` for `signin.session`, `MCP tool
+   failed`, `content request failed`): put the line in the report and ask. A
+   code alone isn't proof, since other resource errors send both (a full
+   temporary disk, say), and a new release can cause those. (Neon is reported
+   to send these codes; parcel hasn't hit either.) Until the owner confirms, it
+   is any other `FAIL`. Once they do, and every `FAIL` is one the limit
+   explains (only `health.ready`, `signin.session`, `mcp.whoami`, `pat.me`,
+   `write.page` and the cleanups `cleanup.page` and `cleanup.session` can be,
+   and not one whose log line shows another error):
+   - report the failure, the log line and that nothing is being rolled back;
+   - if the `NEXT` lines had you open an incident, start no clock: run
+     `scripts/smoke.py production --incident <incident id> stopped`.
+
+   Any other `FAIL` follows the rule, `53300 (too many connections)` included.
+   So do `database ping timed out`, `timed out waiting for a pool connection`
+   and `database error (no SQLSTATE)` on their own, which don't show the cause:
+   put them in the report.
 
 8. **Report result**:
    - Image tag deployed
@@ -123,7 +203,8 @@ The convention: https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-con
 - If the smoke's `health` checks fail after the workflow reports success, suggest
   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND severity>=ERROR' --limit=50` and inspect the latest revision.
   `/health/ready` pings the DB, so a 503 there means the migrate job succeeded
-  but the service can't reach Neon's pooler.
+  but the service can't reach Neon's pooler, or Neon is at its plan limit
+  ("Database limit", step 7).
 - If the smoke exits 2 for a missing or wrong-mode `smoke-users.toml`, the kit
   prints the fix. Only the owner creates that file (`deploy/README.md`, "Smoke").
 - If `pat.me` is `NOTRUN` with code `pat`, the token was refused and parcel

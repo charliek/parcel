@@ -10,6 +10,6 @@ data
 .git
 site-build
 tests
-smoke-users.toml
+**/smoke-users.toml
 .smoke
-.smoke-users.toml.*.tmp
+**/.smoke-users.toml.*.tmp
