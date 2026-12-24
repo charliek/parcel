@@ -164,7 +164,7 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    to send these codes; parcel hasn't hit either.) Until the owner confirms, it
    is any other `FAIL`. Once they do, and every `FAIL` is one the database
    explains (`health.ready`, `signin.session`, `mcp.whoami`, `pat.me`,
-   `write.page`):
+   `write.page`, and their cleanups `cleanup.page` and `cleanup.session`):
    - report the failure, the log line and that nothing is being rolled back;
    - if the `NEXT` lines had you open an incident, start no clock: run
      `scripts/smoke.py production --incident <incident id> stopped`.
