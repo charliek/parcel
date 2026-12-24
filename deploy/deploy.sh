@@ -14,12 +14,18 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 case "$env_name" in
   staging|production) ;;
-  *) echo "unknown environment: $env_name" >&2; exit 2 ;;
+  *) echo "the environment must be staging or production" >&2; exit 2 ;;
 esac
 
-# Only a release tag, the shape release.yml builds and the smoke expects.
-if [[ ! "$tag" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]]; then
-  echo "not a release tag (vYYYY.MM.DD or vYYYY.MM.DD.N): $(printf %q "$tag")" >&2
+# Only a release tag, the shape release.yml builds and the smoke expects. In
+# the C locale: in others, [0-9] also matches digits that aren't ASCII.
+is_release_tag() {
+  local LC_ALL=C
+  [[ "$1" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]]
+}
+# Neither refusal repeats its argument, which could be anything.
+if ! is_release_tag "$tag"; then
+  echo "the image tag must be a release tag: vYYYY.MM.DD or vYYYY.MM.DD.N" >&2
   exit 2
 fi
 

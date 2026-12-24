@@ -40,7 +40,13 @@ NOT_TAGS = [
     f'{TAG}"; touch MARKER; "',
     f"{TAG}$(touch MARKER)",
     f"{TAG}`touch MARKER`",
+    "v２０２６.12.22",
+    f"{TAG}.²",
 ]
+
+# A locale whose [0-9] matches digits that aren't ASCII (Ubuntu's C.UTF-8 doesn't).
+WIDE_LOCALE = "en_US.utf8"
+WIDE_PROBE = '[[ "²" =~ ^[0-9]$ ]]'
 
 
 class DeployTest(unittest.TestCase):
@@ -117,6 +123,28 @@ class DeployTest(unittest.TestCase):
             with self.subTest(tag=tag):
                 script = str(ROOT / "deploy/deploy.sh")
                 self.assert_refused(self.run_in_tmp([script, "production", tag]))
+
+    def test_the_script_takes_only_ascii_digits_in_any_locale(self):
+        wide = {"LC_ALL": WIDE_LOCALE}
+        if self.run_in_tmp(["bash", "-c", WIDE_PROBE], **wide).returncode != 0:
+            self.skipTest(f"{WIDE_LOCALE} isn't installed here")
+        script = str(ROOT / "deploy/deploy.sh")
+        for tag in ("v２０２６.12.22", f"{TAG}.²"):
+            with self.subTest(tag=tag):
+                self.assert_refused(
+                    self.run_in_tmp([script, "production", tag], **wide)
+                )
+        ran = self.run_in_tmp([script, "production", TAG], **wide)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+
+    def test_a_refusal_does_not_repeat_the_argument(self):
+        script = str(ROOT / "deploy/deploy.sh")
+        for args in (["bad\nCANARY", TAG], ["production", "bad\nCANARY"]):
+            with self.subTest(args=args):
+                ran = self.run_in_tmp([script, *args])
+                self.assert_refused(ran)
+                self.assertNotIn("CANARY", ran.stdout + ran.stderr)
+                self.assertEqual(len(ran.stderr.splitlines()), 1, ran.stderr)
 
     def test_the_workflow_passes_the_tag_as_data(self):
         for tag in NOT_TAGS:
