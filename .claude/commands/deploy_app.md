@@ -200,9 +200,12 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    - New Cloud Run revision name
    - The smoke's `RESULT` lines and its JSON path (`.smoke/...` in the main
      checkout)
-   - After a rollback, run `scripts/smoke.py production --incident <incident id> rolled-back`
-     first, and report `ROLLED BACK` only once it succeeds (the `NEXT` lines'
-     step 8.3)
+   - After the rollback the `NEXT` lines print (their step 8), run
+     `scripts/smoke.py production --incident <incident id> rolled-back` first,
+     and report `ROLLED BACK` only once it succeeds (step 8.3). A rollback the
+     owner orders on an incident that is `stopped` or `discussing` is not one
+     the kit records (it refuses `rolled-back`): report what the owner had done
+     and the smoke of it.
 
 The convention: https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-convention.md
 
