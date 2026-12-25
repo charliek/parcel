@@ -20,7 +20,10 @@ TAG = "v2026.12.22"
 
 FAKE = """#!/bin/sh
 printf '%s\\n' "$(basename "$0") $*" >> "$FAKE_LOG"
-case "$*" in *"images describe"*) echo sha256:feed ;; esac
+case "$*" in
+  *"images describe"*) echo sha256:feed ;;
+  "run services replace "*) cp "$4" "$FAKE_LOG.service.yaml" ;;
+esac
 """
 
 NOT_TAGS = [
@@ -117,6 +120,23 @@ class DeployTest(unittest.TestCase):
                     self.assertEqual(ran.returncode, 0, ran.stderr)
                     self.assertIn(f"/stridelabs/parcel:{tag} ", self.calls())
                     self.assertIn("gcloud run services replace", self.calls())
+
+    def test_the_slauth_client_key_is_a_numbered_secret_version(self):
+        for name, prefix in (("production", "prod"), ("staging", "staging")):
+            with self.subTest(environment=name):
+                rendered = Path(f"{self.log}.service.yaml")
+                rendered.unlink(missing_ok=True)
+                script = str(ROOT / "deploy/deploy.sh")
+                ran = self.run_in_tmp([script, name, TAG])
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertRegex(
+                    rendered.read_text(),
+                    r"- name: AUTH_SLAUTH_CLIENT_KEY\n"
+                    r" +valueFrom:\n"
+                    r" +secretKeyRef:\n"
+                    rf" +name: {prefix}-parcel-slauth-client-key\n"
+                    r' +key: "[1-9][0-9]*"\n',
+                )
 
     def test_the_script_refuses_anything_else_before_calling_gcloud(self):
         for tag in NOT_TAGS:

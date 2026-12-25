@@ -147,9 +147,12 @@ this key in place and deployed, then slauth's release. From then on, no
 rollback may go to a revision without the key.
 
 Production's secret and binding exist, and `cloud-run-service.yaml` names the
-secret: the next deploy starts signing. Its public JWK's `kid` is
+secret: the next deploy starts signing. It reads the numbered version that
+`SLAUTH_CLIENT_KEY_VERSION` gives in `deploy/env.<environment>`, never `latest`.
+Production's is version 1, whose public JWK has the `kid`
 `AA11QEQAItby-9mQDvuVpvpVq9RjaxtkFEyllGqA90Q`. Staging has no secret, and needs
-its own before a first deploy there. How it is set up in an environment (these
+its own before a first deploy there; its number is already 1, the first version
+a new secret gets. How it is set up in an environment (these
 commands are production's):
 
 1. In a slauth checkout, make a key. It prints the public JWK, with its `kid`:
@@ -173,6 +176,33 @@ commands are production's):
 
 If sign-in then fails with `invalid_client` in Parcel's log, the line says what
 to check. The migrate job needs none of this.
+
+#### Rotating the slauth client key
+
+A new secret version changes nothing by itself: the serving revision keeps the
+version it was deployed with. Moving to it is a reviewed change of the number,
+then a deploy. In this order (slauth's side is in its
+[`docs/app-port-guide.md`](https://github.com/stridelabs-ai/slauth/blob/main/docs/app-port-guide.md),
+section 13):
+
+1. Make a new key, as in step 1 above. A slauth release then lists its public
+   JWK **beside** the old one.
+2. Add it as a new version, and delete the local file. The command prints the
+   version's number:
+   ```bash
+   gcloud secrets versions add prod-parcel-slauth-client-key --project projects-413401 \
+     --data-file=<that path>
+   rm <that path>
+   ```
+3. Once that slauth release is serving, change `SLAUTH_CLIENT_KEY_VERSION` in
+   `deploy/env.production`, and the version and `kid` above, in one PR. Merge it
+   and deploy. Don't merge it earlier: every deploy reads `main`.
+4. Compare the boot log's `kid` with the new JWK's, and sign in once.
+5. When nothing signs with the old key any more, a slauth release removes its
+   public JWK. Only then disable the old version.
+
+Until step 5, a rollback to the previous revision brings back the old key, and it
+works. After step 5, no rollback may go to a revision that uses the old version.
 
 ## MCP server
 

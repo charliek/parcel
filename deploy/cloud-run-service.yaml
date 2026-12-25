@@ -63,12 +63,15 @@ spec:
               value: https://${APP_DOMAIN}/api
             # Signs the code exchange (deploy/README.md, "The slauth client
             # key"). Cloud Run fails a deploy that references a secret it can't
-            # read, so the secret and its binding come before the deploy.
+            # read, so the secret and its binding come before the deploy. A
+            # numbered version, never `latest`: instances read it as they start,
+            # so a bad new version would break the serving revision, and a
+            # rollback would read it too.
             - name: AUTH_SLAUTH_CLIENT_KEY
               valueFrom:
                 secretKeyRef:
                   name: ${ENV}-parcel-slauth-client-key
-                  key: latest
+                  key: "${SLAUTH_CLIENT_KEY_VERSION}"
             # MCP at ${APP_DOMAIN}/mcp; slauth registers the resource and the
             # parcel-claude / parcel-claude-code connectors (apps.yaml).
             - name: PARCEL_MCP_ENABLED
