@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2026.12.25
 
 Parcel can sign its sign-in at slauth, the first step to slauth requiring it
 (slauth's plan 033). No migration. One new optional environment variable,
@@ -14,6 +14,7 @@ deploy needs version 1 of the secret `prod-parcel-slauth-client-key` (it exists)
   or the committed local key in production stops the boot. The local stack
   signs with `dev/slauth/parcel-client-key.pem`. Setup:
   `deploy/README.md`, "The slauth client key".
+- `GET /version`: the release tag and commit the server was built from.
 
 ### Changes
 - Sign-in: when the provider refuses Parcel itself (`invalid_client`), the log
