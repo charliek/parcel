@@ -63,6 +63,11 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      the database's plan limit a reason to roll back ("Database limit" below).
    - A record whose deploy never serves is released with
      `scripts/smoke.py production --abandon --record-id <id>`.
+   - The records, locks, incidents and summaries are in
+     `~/.local/state/slsmoke/parcel/`, outside every checkout, so this works from
+     a worktree too; a session sandboxed to its worktree needs write access to
+     that directory. Until every session of parcel has kit 6, don't run two of
+     its deploys or smokes at once, and don't go back to kit 5.
 
 5. **Dispatch, then watch that exact run.** Before dispatching, list the
    `deploy.yml` dispatch run ids:
@@ -198,14 +203,17 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
 8. **Report result**:
    - Image tag deployed
    - New Cloud Run revision name
-   - The smoke's `RESULT` lines and its JSON path (`.smoke/...` in the main
-     checkout)
+   - The smoke's `RESULT` lines and its JSON path, as the kit prints it (in
+     `~/.local/state/slsmoke/parcel/`)
    - After the rollback the `NEXT` lines print (their step 8), run
      `scripts/smoke.py production --incident <incident id> rolled-back` first,
-     and report `ROLLED BACK` only once it succeeds (step 8.3). A rollback the
-     owner orders on an incident that is `stopped` or `discussing` is not one
-     the kit records (it refuses `rolled-back`): report what the owner had done
-     and the smoke of it.
+     and report `ROLLED BACK` only once it succeeds (step 8.3).
+   - A rollback the owner orders, on an incident that is `alerting` or
+     `discussing`: run
+     `scripts/smoke.py production --incident <incident id> rolling-back` before
+     it, and follow the steps it prints. If it was already run by hand,
+     `rolled-back` alone records it. On a `stopped` incident the kit records no
+     rollback: report what the owner had done and the smoke of it.
 
 The convention: https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-convention.md
 

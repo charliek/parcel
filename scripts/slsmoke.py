@@ -21,9 +21,9 @@ An app's `scripts/smoke.py` declares itself and hands over to the kit:
 
     @APP.check("signin.read", tier="signin", since="v2026.12.21")
     def signin_read(run):
-        answer = run.call("GET", "/api/v1/me", bearer=run.get("token").access)
-        run.expect(answer, 200, what="GET /api/v1/me")
-        run.pass_("GET /api/v1/me 200, the smoke user")
+        answer = run.call("GET", "/api/v1/items", bearer=run.get("token").access)
+        run.expect(answer, 200, what="GET /api/v1/items")
+        run.pass_("GET /api/v1/items 200")
 
     if __name__ == "__main__":
         APP.main()
@@ -36,7 +36,7 @@ THE COMMAND (one shape in every app, 3.5; `scripts/smoke.py --help` describes ea
       [--record [--report-only]] [--deployed] [--drill-fail <check id>]
 
   Beyond 3.5, for the failure procedure (3.8) and its bookkeeping: [--confirm <run id>]
-  [--session <token>] [--incident <id> show|discussing|wake|rolled-back|stopped]
+  [--session <token>] [--incident <id> show|discussing|wake|rolling-back|rolled-back|stopped]
   [--workflow-run <id>] [--attempt <n>] (with --deployed) [--feature-reconciled --scenario <name>]
   [--abandon] [--superseded]. `--record-id <id>` binds --deployed, --abandon, --superseded or
   a smoke to the one record --record printed: a late command never touches a later deploy's.
@@ -46,9 +46,10 @@ THE COMMAND (one shape in every app, 3.5; `scripts/smoke.py --help` describes ea
   production, except with --setup, --incident and --abandon. --only or --skip is a partial
   run, never a pass.
 
-EXIT CODES: 0 PASS; 1 FAIL (a required check failed); 2 couldn't start, nothing tested
-(usage, a refused host, no credential or a missing field, a file others can read, the lock
-held, slauth's discovery unreachable, any uncaught error in the kit or the app's smoke);
+EXIT CODES: 0 PASS; 1 FAIL (a required check failed); 2 nothing is a verdict: it couldn't
+start (usage, a refused host, no credential or a missing field, a file others can read, the
+lock held, slauth's discovery unreachable), or it stopped on an uncaught error in the kit or
+the app's smoke, or on Ctrl-C (it still cleans up; a second Ctrl-C stops at once);
 3 NOT A PASS (nothing failed, but a required check didn't run; or, with --expect-revision,
 another deploy took over during the run, whatever the checks said).
 
@@ -67,14 +68,18 @@ in (the app's own cleanups; a second user's client's `cleanup.revoke.<table>`,
 `.disconnect.<table>`, `.signout.<table>`; `cleanup.revoke`, `cleanup.disconnect`);
 `cleanup.signout` last; the overall `RESULT`.
 
-FILES in `.smoke/` of the main checkout (git-ignored; none holds a secret): the run lock
+FILES in `~/.local/state/slsmoke/<app>/`, outside every checkout, so that a session confined
+to a worktree can write them (none holds a secret): the run lock
 `run-<app>-<env>.lock` (one smoke per app and environment; a second run exits 2); the
 deploy lock `deploy-<env>.lock` (from --record until the smoke's verdict); the deployment
 records `deploy-<env>-<tag>-<UTC time>.json` (never overwritten: each --record is a new
 file; the feature's state `reserved` -> `submitting` (written just before the billable
 call) -> `submitted` -> `done`, its journal of ids, the smoke user it ran as and a cleanup
 still due live in it; every value written there goes through the redactor); a fast failure's `failure-<run id>.json` (what --confirm compares); the incidents
-`incident-<id>.json`; the TOTP state `totp-<env>-<hash>`; the JSON summaries.
+`incident-<id>.json`; the TOTP state `totp-<env>-<hash>`; the JSON summaries. Kits 1 to 5
+kept them in `.smoke/` of the main checkout: what is there is still read, and a deploy or an
+incident recorded there is finished there, but no new file is made in it. With `root=` (a
+test), `.smoke/` of that checkout holds everything.
 
 CREDENTIALS come through one interface, `CredentialSource` (`load(env) -> dict`,
 `update(env, fields)`; a source that overrides `update` can write, unless it sets
@@ -119,6 +124,7 @@ import http.cookiejar
 import ipaddress
 import json
 import os
+import pwd
 import re
 import secrets
 import socket
@@ -136,7 +142,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-KIT_VERSION = "5"
+KIT_VERSION = "6"
 
 PASS, FAIL, WARN, NOTRUN, SKIP = "PASS", "FAIL", "WARN", "NOTRUN", "SKIP"
 ABSENT = "ABSENT"  # a reconcile hook's word: no job exists under the scenario's name
@@ -200,6 +206,7 @@ WAKE_WINDOW = 300
 ALERT_EVERY = 3600
 TOTP_STEP_SECONDS = 30
 REDIRECT_HOPS = 12
+STATE_HOME = ".local/state/slsmoke"  # under the user's home
 # Every state file is synced to disk. `slsmoke_fakes` turns it off for the test process that
 # imports it (a smoke never does): a suite writes thousands of throwaway files.
 SYNC = True
@@ -2499,13 +2506,13 @@ def _atomic_write(path: Path, data: bytes, *, exclusive: bool = False) -> None:
             os.close(dir_fd)
 
 
-# --- .smoke/: locks, records, incidents -----------------------------------------------
+# --- the state: locks, records, incidents ---------------------------------------------
 
 
 def _write_json(
     path: Path, value, redactor: Redactor, *, exclusive=False, limit=None
 ) -> None:
-    """The one writer of `.smoke/` (and of --json): every string through the redactor
+    """The one writer of the state (and of --json): every string through the redactor
     (no secret, URL path or query, journal values an app returned included), then
     atomic (`_atomic_write`). `exclusive` refuses an existing target (records are never
     overwritten by a new --record, and the deploy lock is one file)."""
@@ -2522,11 +2529,40 @@ def _read_json(path: Path) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-class StateDir:
-    """`.smoke/` in the main checkout."""
+def _state_home(app_name: str) -> Path:
+    """`~/.local/state/slsmoke/<app>`. The home is the password database's, not $HOME or
+    $XDG_STATE_HOME: two sessions with different environments must see one deploy lock."""
+    try:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        home = Path.home()
+    return home / STATE_HOME / app_name
 
-    def __init__(self, path):
+
+class StateDir:
+    """Where the state lives: `path`, and `legacy`, the main checkout's `.smoke/` that kits
+    1 to 5 wrote (None: `path` is itself a checkout's). What is in `legacy` is read, and
+    changed where it is, but no new file is made there."""
+
+    def __init__(self, path, legacy=None):
         self.path = Path(path)
+        self.legacy = Path(legacy) if legacy else None
+
+    def show(self, path: Path) -> str:
+        """A state file's place, for a printed line: with `~` only where a shell's `~` is
+        the same home."""
+        if self.legacy and path.parent == self.path:
+            tilde = self.path == Path.home() / STATE_HOME / self.path.name
+            folder = f"~/{STATE_HOME}/{self.path.name}" if tilde else self.path
+            return f"{folder}/{path.name}"
+        return f".smoke/{path.name}"
+
+    def _file(self, name: str) -> Path:
+        """The file of that name, wherever it is; a new one's place is `path`."""
+        path = self.path / name
+        if self.legacy and not path.exists() and (self.legacy / name).exists():
+            return self.legacy / name
+        return path
 
     def ensure(self) -> Path:
         self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -2534,24 +2570,36 @@ class StateDir:
 
     @contextlib.contextmanager
     def run_lock(self, app: str, env: str):
-        """One smoke per app and environment on this machine: a second run exits 2."""
+        """One smoke per app and environment on this machine: a second run exits 2. The old
+        directory's lock is taken too, where there is one: a kit 5 smoke holds that."""
         self.ensure()
-        fd = os.open(self.path / f"run-{app}-{env}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        name = f"run-{app}-{env}.lock"
+        fds = [os.open(self.path / name, os.O_RDWR | os.O_CREAT, 0o600)]
         try:
+            if self.legacy:
+                with contextlib.suppress(FileNotFoundError):
+                    fds.append(os.open(self.legacy / name, os.O_RDONLY))
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for fd in fds:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise KitError(
                     f"another smoke of {app} {env} holds the lock; wait for it"
                 ) from None
             yield
         finally:
-            os.close(fd)
+            for fd in fds:
+                os.close(fd)
 
     # Deployment records.
 
     def _read_all(self, pattern: str) -> list[tuple[Path, dict]]:
-        found = ((path, _read_json(path)) for path in sorted(self.path.glob(pattern)))
+        """Every readable file that matches, by name; `path`'s for a name in both."""
+        files = {}
+        for folder in (self.legacy, self.path):
+            if folder:
+                files.update((path.name, path) for path in folder.glob(pattern))
+        found = ((files[name], _read_json(files[name])) for name in sorted(files))
         return [(path, value) for path, value in found if value]
 
     def records(self, env: str) -> list[tuple[Path, dict]]:
@@ -2574,16 +2622,16 @@ class StateDir:
         return found
 
     def record_path(self, record_id) -> Path:
-        return self.path / f"{record_id}.json"
+        return self._file(f"{record_id}.json")
 
     def deploy_lock_path(self, env: str) -> Path:
-        return self.path / f"deploy-{env}.lock"
+        return self._file(f"deploy-{env}.lock")
 
     def failure_path(self, run_id) -> Path:
-        return self.path / f"failure-{run_id}.json"
+        return self._file(f"failure-{run_id}.json")
 
     def incident_path(self, incident_id) -> Path:
-        return self.path / f"incident-{incident_id}.json"
+        return self._file(f"incident-{incident_id}.json")
 
     def incidents(self) -> list[tuple[Path, dict]]:
         return self._read_all("incident-*.json")
@@ -3371,6 +3419,8 @@ class App:
 def _error_line(error: BaseException, redactor) -> str:
     """exit 2's lines: a KitError's own text, redacted, each of its lines by itself (a line
     is cut at 300 characters); any other error shows none."""
+    if isinstance(error, KeyboardInterrupt):
+        return "ERROR   interrupted (KeyboardInterrupt); exit 2 (nothing is a verdict)"
     if isinstance(error, KitError):
         lines = str(error).splitlines() or [""]
         return "\n".join(redactor(f"ERROR   {line}") for line in lines)
@@ -3400,7 +3450,7 @@ _OPTIONS = {  # "--flag [METAVAR]": help
     "--only": "tiers or check ids, comma-separated: a partial run, never a pass",
     "--skip": "tiers or check ids, comma-separated: a partial run, never a pass",
     "--url": "the app's base, for local only",
-    "--json": "where the summary goes (default .smoke/<env>-<tag>.json)",
+    "--json": f"where the summary goes (default ~/{STATE_HOME}/<app>/<env>-<tag>.json)",
     "--workflow-run": "with --deployed: the deploy's workflow run id",
     "--attempt": "with --deployed: the workflow run's attempt",
     "--drill-fail CHECK_ID": "staging only: that check reports a synthetic FAIL",
@@ -3431,7 +3481,7 @@ def _parser(app: App) -> argparse.ArgumentParser:
         "--incident",
         nargs=2,
         metavar=("ID", "EVENT"),
-        help="show|discussing|wake|rolled-back|stopped",
+        help="show|discussing|wake|rolling-back|rolled-back|stopped",
     )
     return parser
 
@@ -3623,7 +3673,12 @@ class Run:
         self.started_wall = clock.time()
         self.root = Path(root).resolve() if root else _checkout_root(runner)
         self.main_checkout = _main_checkout(runner, self.root)
-        self.state_dir = StateDir(self.main_checkout / ".smoke")
+        smoke = self.main_checkout / ".smoke"
+        self.state_dir = (
+            StateDir(smoke) if root else StateDir(_state_home(app.name), legacy=smoke)
+        )
+        if not root:  # printed for a person to open (`StateDir.show`)
+            redactor.public_paths.add(str(self.state_dir.path))
         self.url = (args.url or self.env.url).rstrip("/")
         # slauth's own smoke runs against the issuer itself, so its --url moves both.
         moved = args.url if app.under_test else None
@@ -3668,6 +3723,8 @@ class Run:
         self.feature_state: dict | None = None
         self.measured_cost: str | None = None
         self.uncaught: BaseException | None = None
+        self.interrupted: BaseException | None = None  # the Ctrl-C a feature stopped on
+        self.opened: dict | None = None  # the incident this run opened
         self._fx: FeatureContext | None = None
         self.expected_revision: str | None = None  # --expect-revision
         self.superseded_by: str | None = None  # the other revision seen serving since
@@ -4408,8 +4465,12 @@ class Run:
             digest = hashlib.sha256(
                 str(credential.get("email", "")).strip().lower().encode()
             ).hexdigest()[:16]
-            self.state_dir.ensure()
-            totp_state = str(self.state_dir.path / f"totp-{self.env_name}-{digest}")
+            name = f"totp-{self.env_name}-{digest}"
+            path = self.state_dir.ensure() / name
+            used = self.state_dir._file(name)
+            if used != path and used.exists():  # the last step an older kit used
+                _atomic_write(path, used.read_bytes())
+            totp_state = str(path)
 
         def refused(who):
             self.refused_users.add(who)
@@ -4581,10 +4642,19 @@ class Run:
             try:
                 self._fast(checks, signs_in)
                 self._feature_part(feature)
-            except (Exception, SystemExit) as error:  # noqa: BLE001 - any error (a SystemExit too) is exit 2, after cleanup
+                self._cleanup_part()
+            except (Exception, SystemExit, KeyboardInterrupt) as error:
+                # Any error (a SystemExit or Ctrl-C too) is exit 2, after cleanup.
+                again = isinstance(error, KeyboardInterrupt) and self.interrupted
+                if again and error is not self.interrupted:
+                    raise  # a second Ctrl-C, in the feature's cleanup: stop at once
                 self.uncaught = error
-            self._cleanup_part()
-            return self._finish()
+                self._cleanup_part()
+            try:
+                return self._finish()
+            except KeyboardInterrupt as error:
+                self.uncaught = error  # the summary may hold a verdict already
+                return self._finish()
 
     def _say_too_old(self, checks: list[Check]) -> None:
         """The wanted build checks an old --tag drops are named, never silently gone. In
@@ -4813,11 +4883,7 @@ class Run:
         revision; or one not deployed yet, unless that revision was created before it (an
         earlier deploy's; None when that can't be read)."""
         held = _read_json(self.state_dir.deploy_lock_path(self.env_name)) or {}
-        found = [
-            r
-            for _, r in self._tag_records()
-            if (r.get("id"), r.get("app")) == (held.get("record"), self.app.name)
-        ]
+        found = [r for _, r in self._tag_records() if r.get("id") == held.get("record")]
         if not found:
             return {}, False
         record, name = found[0], self.expected_revision
@@ -5047,7 +5113,7 @@ class Run:
         self._emit(
             "INFO",
             self.app.feature.id,
-            f"no deployment record matches: this scenario's state is kept in .smoke/{record_id}.json",
+            f"no deployment record matches: this scenario's state is kept in {self.state_dir.show(path)}",
         )
 
     def _reconcile(self, feature: Feature, state: dict) -> None:
@@ -5198,6 +5264,8 @@ class Run:
                 )
         except BaseException as caught:
             error = caught
+            if isinstance(caught, KeyboardInterrupt):
+                self.interrupted = caught
             raise
         finally:
             self._end_feature(feature, fx, started, error)
@@ -5307,8 +5375,19 @@ class Run:
     def _cleanup_part(self) -> None:
         self.http.deadline = self.clock.now() + CLEANUP_BUDGET
         self.http.start_phase(CLEANUP_REQUESTS)
-        for check_id, fn in reversed(self._cleanups):
-            self._run(check_id, check_id.split(".", 1)[0], fn, part="cleanup")
+        for step in reversed(list(self._cleanups)):
+
+            def once(step=step):
+                try:
+                    step[1]()
+                except KeyboardInterrupt:
+                    raise  # not ended: the cleanup after this Ctrl-C runs it again
+                except BaseException:
+                    self._cleanups.remove(step)
+                    raise
+                self._cleanups.remove(step)
+
+            self._run(step[0], step[0].split(".", 1)[0], once, part="cleanup")
         # A second user's client first (`cleanup.<step>.<table>`), the main one last.
         for table, slauth in self.others.items():
             self._sign_off(slauth, f".{table}")
@@ -5376,11 +5455,21 @@ class Run:
             verdict = V_NOT_A_PASS
             note = " (another deploy took over during the run)"
         if self.uncaught is not None:
-            print(_error_line(self.uncaught, self.redactor), file=self.err, flush=True)
-            self._emit("RESULT", "no verdict: the run stopped on an error (exit 2)")
+            self._disarm()
             self._write_summary(None, EXIT_CANT_START)
+            print(_error_line(self.uncaught, self.redactor), file=self.err, flush=True)
+            interrupted = isinstance(self.uncaught, KeyboardInterrupt)
+            why = "was interrupted" if interrupted else "stopped on an error"
+            self._emit("RESULT", f"no verdict: the run {why} (exit 2)")
+            ran = (self.feature_state or {}).get("run") == self.run_id
+            # --feature starts a new scenario whatever the record holds.
+            again = ", without --feature (its scenario ran)" * bool(
+                ran and self.args.feature
+            )
             self._say_next(
-                "exit 2: nothing is a verdict. Fix the smoke or its setup and re-run; never act on it."
+                f"exit 2: interrupted, so nothing is a verdict. Run the same command again{again}; never act on it."
+                if interrupted
+                else f"exit 2: nothing is a verdict. Fix the smoke or its setup and re-run{again}; never act on it."
             )
             return EXIT_CANT_START
         self._emit("RESULT", verdict + note)
@@ -5390,15 +5479,47 @@ class Run:
         self._release_deploy_lock()
         return code
 
-    def _write_summary(self, verdict, code) -> Path:
+    def _disarm(self) -> None:
+        """An incident this run opened before it stopped (Ctrl-C while its steps printed)
+        never acts by itself: whoever stopped it is there, as for any message."""
+        if self.opened is None:
+            return
+        incident_id = self.opened["id"]
+        path = self.state_dir.incident_path(incident_id)
+        incident = _read_json(path) or {}
+        if incident.get("state") not in ("armed", "alerting"):
+            return
+        self._set_incident(path, incident, "discussing", "its run was stopped")
+        self._say_next(
+            f"incident {incident_id} is open, and discussing: start no clock. Nothing rolls back by itself; "
+            "report it, and the owner decides.",
+            f"`{self._cmd('--incident', incident_id, 'discussing')}` says how an ordered rollback starts.",
+        )
+
+    def _summary_path(self) -> Path:
+        """--json's, or one per environment and tag. A late run of an earlier deploy never
+        replaces a newer one's (record ids of one environment and tag sort by time): its
+        summary gets a name of its own."""
         if self.args.json:
-            path = Path(self.args.json)
-        else:
-            self.state_dir.ensure()
-            path = (
-                self.state_dir.path / f"{self.env_name}-{self.tag or 'untagged'}.json"
-            )
+            return Path(self.args.json)
+        name = f"{self.env_name}-{self.tag or 'untagged'}"
+        path = self.state_dir.ensure() / f"{name}.json"
+        mine = (self.record or {}).get("id")
+        newest = (_read_json(self.state_dir._file(path.name)) or {}).get("record")
+        if not (mine and newest and mine < newest):
+            return path
+        late = path.with_name(f"{name}-{self.run_id}.json")
+        self._emit(
+            "INFO",
+            "summary",
+            f"{self.state_dir.show(late)}: {path.name} is a later deploy's, and stays",
+        )
+        return late
+
+    def _write_summary(self, verdict, code) -> Path:
+        path = self._summary_path()
         feature = self.app.feature
+        deployed = (self.record or {}).get("deployed")
         summary = {
             "schema": 1,
             "app": self.app.name,
@@ -5422,6 +5543,12 @@ class Run:
             "partial": self.partial,
             "expected_revision": self.expected_revision,
             "record": self.record.get("id") if self.record else None,
+            "deployed": {
+                key: deployed.get(key)
+                for key in ("revision", "workflow_run", "attempt")
+            }
+            if deployed
+            else None,
             "feature": None
             if feature is None
             else {
@@ -5450,10 +5577,13 @@ class Run:
         return reader.read(self) if reader is not None else None
 
     def _tag_records(self) -> list[tuple[Path, dict]]:
+        """This app's records of the tag: one checkout may hold two apps'."""
+        here = (self.app.name, self.tag)
         return [
             (path, record)
             for path, record in self.state_dir.records(self.env_name)
-            if record.get("tag") == self.tag and not record.get("abandoned")
+            if (record.get("app"), record.get("tag")) == here
+            and not record.get("abandoned")
         ]
 
     def _rollback_command(self, **values) -> str:
@@ -5551,14 +5681,15 @@ class Run:
         )
         self._save(path, incident)
 
-    def _release_deploy_lock(self) -> None:
-        if self.record is None:
-            return
+    def _holds_lock(self, record: dict) -> bool:
         lock = self.state_dir.deploy_lock_path(self.env_name)
-        held = _read_json(lock)
-        if held and held.get("record") == self.record.get("id"):
+        held = (_read_json(lock) or {}).get("record")
+        return bool(held) and held == record.get("id")
+
+    def _release_deploy_lock(self) -> None:
+        if self.record is not None and self._holds_lock(self.record):
             with contextlib.suppress(FileNotFoundError):
-                lock.unlink()
+                self.state_dir.deploy_lock_path(self.env_name).unlink()
 
     def _say_safe(self, safe: bool, reasons) -> None:
         self._say("RECORD", *_safe_lines(safe, reasons))
@@ -5609,13 +5740,14 @@ class Run:
                 "feature": None,
             }
             self.state_dir.ensure()
-            self._save(self.state_dir.record_path(record_id), record, exclusive=True)
+            path = self.state_dir.record_path(record_id)
+            self._save(path, record, exclusive=True)
             self._save(
                 lock, {"record": record_id, "created_at": _iso(now)}, exclusive=True
             )
             self._say(
                 "RECORD",
-                f"{record_id} (.smoke/{record_id}.json); the deploy lock is held until the smoke's verdict",
+                f"{record_id} ({self.state_dir.show(path)}); the deploy lock is held until the smoke's verdict",
                 f"finish it by its id: --deployed, --superseded and --abandon take --record-id {record_id}",
                 f"serving: {target_tag or 'unknown tag'}, revision {(serving.revision if serving else None) or 'unknown'}",
                 f"rollback: {command or 'none declared'}",
@@ -5645,7 +5777,7 @@ class Run:
         records = self._tag_records()
         if wanted := self.args.record_id:
             for path, record in records:
-                if (record.get("id"), record.get("app")) == (wanted, self.app.name):
+                if record.get("id") == wanted:
                     if not record.get("deployed"):
                         self._must_hold(wanted)
                     return path, record
@@ -5658,6 +5790,29 @@ class Run:
                 f"no deployment record for {self.env_name} {self.tag}: run --record first"
             )
         return records[-1]
+
+    def _deploy_run(self, record: dict) -> dict:
+        """The workflow run and attempt `deployed` holds. A repeated --deployed keeps what
+        it leaves out (another run's attempt isn't this one's), and changes nothing once the
+        record's smoke is over: its result would be credited to a run it never tested."""
+        given = {
+            "workflow_run": self.args.workflow_run,
+            "attempt": self.args.attempt,
+        }
+        # As the record holds them, so that a repeat compares equal.
+        given = {k: self.redactor(v, None) for k, v in given.items() if v}
+        before = record.get("deployed") or {}
+        if before and not self._holds_lock(record):
+            changed = [k for k, v in given.items() if v != before.get(k)]
+            if changed:
+                flags = " and ".join(f"--{k.replace('_', '-')}" for k in changed)
+                raise KitError(
+                    f"{record['id']} is deployed already and no longer holds the deploy lock "
+                    f"(its smoke is over), and {flags} isn't what it recorded: nothing is changed"
+                )
+        if given.get("workflow_run") not in (None, before.get("workflow_run")):
+            before = {}
+        return {k: given.get(k) or before.get(k) for k in ("workflow_run", "attempt")}
 
     def _deployed_mode(self) -> int:
         with self.state_dir.run_lock(self.app.name, self.env_name):
@@ -5701,13 +5856,14 @@ class Run:
                     f"{record['id']} is already deployed as {_safe_word(earlier)}: a second "
                     "deploy of one record is refused (record it again)"
                 )
+            deploy_run = self._deploy_run(record)
             record["deployed"] = {
                 "revision": new_revision,
                 "digest": serving.digest if serving else None,
                 "deployed_digest": serving.deployed_digest if serving else None,
-                "workflow_run": self.args.workflow_run,
-                "attempt": self.args.attempt,
-                "at": _iso(self.clock.time()),
+                **deploy_run,
+                "at": (record.get("deployed") or {}).get("at")
+                or _iso(self.clock.time()),
                 # The target is the new revision too, so this is never safe alone.
                 **({"redeploy": True} if redeploy else {}),
             }
@@ -5731,8 +5887,9 @@ class Run:
             return 0
 
     def _abandon_mode(self) -> int:
-        """Close the record that holds the deploy lock: --record-id's, or without it
-        whichever does (one of another --tag, when that is given, is refused)."""
+        """Close the record that holds the deploy lock, which --record-id or --tag must name:
+        a bare --abandon may come late, and close a later deploy's. One whose record file is
+        gone is only a lock to release."""
         with self.state_dir.run_lock(self.app.name, self.env_name):
             lock = self.state_dir.deploy_lock_path(self.env_name)
             wanted = self.args.record_id
@@ -5740,7 +5897,7 @@ class Run:
                 self._must_hold(wanted)
             if not lock.exists():
                 raise KitError(f"no deploy of {self.env_name} holds the deploy lock")
-            held = _read_json(lock)
+            held = (_read_json(lock) or {}).get("record")
             if not held:
                 lock.unlink()
                 self._emit(
@@ -5748,27 +5905,38 @@ class Run:
                     "the deploy lock was empty or unreadable: removed (no record was changed)",
                 )
                 return 0
+            name = _safe_word(held, 120)
             mine = [
                 (path, record)
                 for path, record in self.state_dir.records(self.env_name)
-                if record.get("id") == held.get("record")
+                if record.get("id") == held
             ]
-            if wanted and self.app.name not in [r.get("app") for _, r in mine]:
+            if any(record.get("app") != self.app.name for _, record in mine):
                 raise KitError(
-                    f"{wanted} is no record of {self.app.name}: nothing is changed"
+                    f"{name} is no record of {self.app.name}: nothing is changed"
+                )
+            # With `root=` (a test) a bare one is taken, as kit 5 did: apps' own tests rely on it.
+            if self.state_dir.legacy and not (wanted or self.tag):
+                bound = self._bound("--abandon", held).split()
+                raise KitError(
+                    f"{name} holds the deploy lock: nothing is changed. If that is the deploy "
+                    f"that never served: {self._cmd(*bound)}"
+                )
+            if self.tag and not str(held).startswith(
+                f"deploy-{self.env_name}-{self.tag}-"
+            ):
+                raise KitError(
+                    f"{name} holds the deploy lock, and isn't {_safe_word(self.tag)}'s: "
+                    "nothing is changed"
                 )
             for path, record in mine:
-                if self.tag and record.get("tag") != self.tag:
-                    raise KitError(
-                        f"{record['id']} holds the deploy lock, and isn't {_safe_word(self.tag)}'s: "
-                        "nothing is changed"
-                    )
                 record["abandoned"] = _iso(self.clock.time())
                 self._save(path, record)
             lock.unlink()
             self._emit(
                 "RECORD",
-                f"{_safe_word(held.get('record'), 120)} abandoned; the deploy lock is released",
+                f"{name} abandoned; the deploy lock is released"
+                + ("" if mine else " (its record is gone, so none was changed)"),
             )
             return 0
 
@@ -5797,7 +5965,7 @@ class Run:
             records = [
                 (path, r)
                 for path, r in self._tag_records()
-                if r.get("id") == held.get("record") and r.get("app") == self.app.name
+                if r.get("id") == held.get("record")
             ]
             if not records:
                 raise KitError(
@@ -6023,8 +6191,9 @@ class Run:
                 "Report this run as superseded, with its RESULT lines, then smoke what serves now, with its own tag.",
             )
         elif verdict == V_PASS:
+            where = summary.name if self.args.json else self.state_dir.show(summary)
             self._say_next(
-                f"report the RESULT lines and the summary ({summary.name}); nothing else to do"
+                f"report the RESULT lines and the summary ({where}); nothing else to do"
             )
             if self.args.confirm:
                 self._confirmation(verdict)
@@ -6035,11 +6204,12 @@ class Run:
                 else "don't deploy until a complete local run passes, or the owner says go"
             )
         elif self.env_name == "staging" and not self.args.drill_fail:
-            self._say_next(
-                "staging: report the failure and leave the deploy as it is; production waits until a staging run passes"
-                if failed
-                else "staging: re-run once when the cause clears; still not a pass: report it, and production waits"
-            )
+            if failed:
+                self._say_next(
+                    "staging: report the failure and leave the deploy as it is; production waits until a staging run passes"
+                )
+            else:
+                self._not_a_pass()
         elif self.args.confirm:
             self._confirmation(verdict)
         elif failed:
@@ -6051,7 +6221,16 @@ class Run:
         notrun = [r for r in self.results if r.required and r.status == NOTRUN]
         retry = any("retry after" in r.detail for r in notrun)
         settles = self._settles()
-        again = ["--tag", self.tag, *([] if settles else ["--no-feature"])]
+        # On staging a scenario the fast tiers held back is still this deploy's one: without
+        # it no re-run could pass. In production it waits for the owner's word.
+        first = (
+            self.env_name == "staging"
+            and self.app.feature is not None
+            and self.record is not None
+            and not self.feature_state
+            and not self.args.no_feature
+        )
+        again = ["--tag", self.tag, *([] if settles or first else ["--no-feature"])]
         settling = (
             "   Without --no-feature, it settles the scenario this deploy's record holds (its "
             "reconcile, or its cleanup again), and never starts another."
@@ -6065,8 +6244,12 @@ class Run:
             + "15 minutes.",
             f"3. Re-run once: {self._cmd(*again, *self._this_deploy())}",
             *([settling] if settles else []),
-            "   The recorded feature outcome carries over; a feature that never ran isn't re-run without the owner's word.",
-            "4. A definitive FAIL on that re-run starts the failure procedure its NEXT lines print. Still not a pass: report and leave.",
+            "   Without --no-feature, it runs the feature, which hasn't run for this deploy, once."
+            if first
+            else "   The recorded feature outcome carries over; a feature that never ran isn't re-run without the owner's word.",
+            "4. A FAIL on that re-run: report it and leave the deploy as it is. If it is still not a pass: report it, and production waits."
+            if self.env_name == "staging"
+            else "4. A definitive FAIL on that re-run starts the failure procedure its NEXT lines print. Still not a pass: report and leave.",
         )
 
     def _failed(self) -> None:
@@ -6276,6 +6459,7 @@ class Run:
             "history": [{"at": _iso(now), "event": "opened", "state": state}],
         }
         self.state_dir.ensure()
+        self.opened = incident
         self._save(
             self.state_dir.incident_path(incident_id),
             incident,
@@ -6330,6 +6514,7 @@ class Run:
 
     def _print_procedure(self, incident: dict, failing: list[Result]) -> None:
         say = self._say_next
+        path = self.state_dir.incident_path(incident["id"])
         where = "STAGING DRILL" if incident.get("drill") else "PRODUCTION"
         deadline, reasons = incident["deadline"], incident["reasons"]
         commits = (self.record or {}).get("commits")
@@ -6339,7 +6524,7 @@ class Run:
                 "1. A feature failure isn't re-run (it costs money): its classification is the confirmation."
             )
         say(
-            f"2. Incident {incident['id']} is open ({incident['state']}): .smoke/incident-{incident['id']}.json",
+            f"2. Incident {incident['id']} is open ({incident['state']}): {self.state_dir.show(path)}",
             "3. Report at once. Write to the owner in this session, these REPORT lines, starting with the first:",
         )
         self._say(
@@ -6390,6 +6575,7 @@ class Run:
                 "   and restart the clock for 60 minutes. Repeat until the owner replies; any reply: run",
                 f"   `{discussing}`. The owner decides.",
             )
+            self._say_ordered(incident)
         say("10. Never act on exit 3 or exit 2.")
 
     def _incident(self, incident_id: str, event: str) -> int:
@@ -6400,7 +6586,9 @@ class Run:
         with self.state_dir.run_lock(self.app.name, self.env_name):
             incident = _read_json(path)
             if not incident:
-                raise KitError(f"no incident {incident_id} in .smoke/")
+                raise KitError(
+                    f"no incident {incident_id} ({self.state_dir.show(path)})"
+                )
             here = (self.app.name, self.env_name)
             if (incident.get("app"), incident.get("environment")) != here:
                 raise KitError(
@@ -6417,8 +6605,11 @@ class Run:
                 say(
                     "discussing: stop the clock. Nothing rolls back by itself now; the owner decides."
                 )
+                self._say_ordered(incident)
             elif event == "discussing":
                 say(f"incident {incident_id} is {state}: nothing changes")
+                if state == "discussing":
+                    self._say_ordered(incident)
             elif event == "stopped":
                 if state not in ("rolled-back", "stopped"):
                     self._set_incident(path, incident, "stopped", "set by the session")
@@ -6426,14 +6617,32 @@ class Run:
                 say(
                     f"incident {incident_id} is {now}: report it and push. Nothing more happens by itself."
                 )
-            elif event == "rolled-back":
-                if state not in ("rolling-back", "rolled-back"):
+            elif event == "rolling-back":
+                if state == "rolling-back":
+                    self._rollback_steps(incident, started=True)
+                    return 0
+                if state not in ("alerting", "discussing"):
                     raise KitError(
-                        f"incident {incident_id} is {state}, not rolling-back"
+                        f"incident {incident_id} is {state}: the owner orders a rollback from "
+                        "alerting or discussing"
                     )
-                if state == "rolling-back":  # a repeat only prints the report again
+                self._must_still_serve(incident)
+                # Saved before the command is shown: a lost session never runs it twice.
+                self._set_incident(path, incident, "rolling-back", "the owner's order")
+                self._rollback_steps(incident)
+            elif event == "rolled-back":
+                ordered = state in ("alerting", "discussing")  # nobody else's to start
+                if not ordered and state not in ("rolling-back", "rolled-back"):
+                    raise KitError(
+                        f"incident {incident_id} is {state}, not rolling-back (nor alerting or "
+                        "discussing, where a person may order the rollback)"
+                    )
+                if state != "rolled-back":  # a repeat only prints the report again
                     self._must_be_restored(incident)
                     why = "the rollback and its smoke passed"
+                    if ordered:  # run by hand, without `rolling-back` first
+                        order = "a person's rollback"
+                        self._set_incident(path, incident, "rolling-back", order)
                     self._set_incident(path, incident, "rolled-back", why)
                 say(
                     f"report: ROLLED BACK: {self.app.name} {self.env_name} from {incident.get('tag')} "
@@ -6443,9 +6652,25 @@ class Run:
                 return self._wake(path, incident)
             else:
                 raise KitError(
-                    "an incident event is show, discussing, wake, rolled-back or stopped"
+                    "an incident event is show, discussing, wake, rolling-back, rolled-back or stopped"
                 )
             return 0
+
+    def _must_still_serve(self, incident: dict) -> None:
+        """An ordered rollback starts only while the incident's revision serves (where the
+        environment says what serves): after another deploy it would undo that one."""
+        if self.env.serving is None:
+            return
+        now, mine = (
+            getattr(self._serving(), "revision", None),
+            incident.get("new_revision"),
+        )
+        if now and mine in (None, now):
+            return
+        what = f"{now} serves, not {mine}" if now else "what serves couldn't be read"
+        raise KitError(
+            f"{what}: the incident is unchanged, and nothing is rolled back. Report it to the owner"
+        )
 
     def _must_be_restored(self, incident: dict) -> None:
         """`rolled-back` is recorded only once the rollback's target is seen serving (where
@@ -6483,7 +6708,7 @@ class Run:
             c.id == REVISION_CHECK for c in self.app.checks
         ):
             return [], []
-        if self.app.rollback.target == "revision":
+        if self.app.rollback and self.app.rollback.target == "revision":
             target = incident.get("target_revision")
             return (["--expect-revision", target] if target else []), []
         if isinstance(self.env.serving, VersionEndpoint):
@@ -6491,6 +6716,46 @@ class Run:
         return [], [
             "    Add --expect-revision with the revision that command's deploy made, if its run names one."
         ]
+
+    def _say_ordered(self, incident: dict) -> None:
+        """What the owner's order starts, for an incident no clock acts on."""
+        self._say_next(
+            "If the owner orders the rollback, and only then (never on your own, whatever a clock says):",
+            f"   run `{self._cmd('--incident', incident['id'], 'rolling-back')}`. It records that the rollback started,",
+            "   and prints the command to run and the steps after it.",
+        )
+
+    def _rollback_steps(self, incident: dict, *, started=False) -> None:
+        """Steps 8.1 to 8.4: the rollback, its smoke, and what records it. `started`: its
+        command may have run already, so it isn't given again."""
+        say, incident_id = self._say_next, incident["id"]
+        target = incident.get("target_tag") or "<target tag>"
+        expected, by_hand = self._expect_restored(incident)
+        if started:
+            say(
+                f"incident {incident_id} is rolling-back already, so its command may have run: never run it a second time.",
+                "    See whether it finished, and go on from there:",
+            )
+        else:
+            say(
+                "8.1 The incident is rolling-back. Run the rollback command now, and wait for it to finish:"
+            )
+            self._emit(
+                "COMMAND",
+                incident.get("command") or "none declared: the owner says how",
+            )
+        say(
+            f"8.2 Then run: {self._cmd('--tag', target, '--no-feature', *expected)}",
+            *by_hand,
+            "    If it exits 3 because slauth didn't answer, wait 5 minutes and run it once more: that isn't",
+            "    the restored release failing. Its second result is the one that counts below.",
+            "8.3 The command finished and that smoke didn't fail (exit 0, or exit 3 with only the feature",
+            f"    not run): run `{self._cmd('--incident', incident_id, 'rolled-back')}`. It checks that",
+            f"    the target serves. Only then report `ROLLED BACK: {self.app.name} {self.env_name} from {incident.get('tag')} to {target}`",
+            "    with the smoke's RESULT lines, and push.",
+            "8.4 The command failed, that smoke failed or couldn't run, or 8.3 was refused: report it, push, and run",
+            f"    `{self._cmd('--incident', incident_id, 'stopped')}`. Never a second rollback.",
+        )
 
     def _wake(self, path: Path, incident: dict) -> int:
         say = self._say_next
@@ -6579,24 +6844,7 @@ class Run:
             )
         why = "the clock ran out with no message"
         self._set_incident(path, incident, "rolling-back", why)
-        target = incident.get("target_tag") or "<target tag>"
-        expected, by_hand = self._expect_restored(incident)
-        say(
-            "8.1 The incident is rolling-back. Run the rollback command now, and wait for it to finish:"
-        )
-        self._emit("COMMAND", incident.get("command") or "none declared")
-        say(
-            f"8.2 Then run: {self._cmd('--tag', target, '--no-feature', *expected)}",
-            *by_hand,
-            "    If it exits 3 because slauth didn't answer, wait 5 minutes and run it once more: that isn't",
-            "    the restored release failing. Its second result is the one that counts below.",
-            "8.3 The command finished and that smoke didn't fail (exit 0, or exit 3 with only the feature",
-            f"    not run): run `{self._cmd('--incident', incident_id, 'rolled-back')}`. It checks that",
-            f"    the target serves. Only then report `ROLLED BACK: {self.app.name} {self.env_name} from {incident.get('tag')} to {target}`",
-            "    with the smoke's RESULT lines, and push.",
-            "8.4 The command failed, that smoke failed or couldn't run, or 8.3 was refused: report it, push, and run",
-            f"    `{self._cmd('--incident', incident_id, 'stopped')}`. Never a second rollback.",
-        )
+        self._rollback_steps(incident)
         return 0
 
 
