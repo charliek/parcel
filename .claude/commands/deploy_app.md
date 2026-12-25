@@ -211,9 +211,13 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    - A rollback the owner orders, on an incident that is `alerting` or
      `discussing`: run
      `scripts/smoke.py production --incident <incident id> rolling-back` before
-     it, and follow the steps it prints. If it was already run by hand,
-     `rolled-back` alone records it. On a `stopped` incident the kit records no
-     rollback: report what the owner had done and the smoke of it.
+     it, and follow the steps it prints. If it was already run by hand, smoke
+     the restored release first
+     (`scripts/smoke.py production --tag <target tag> --expect-revision <target revision> --no-feature`),
+     and run `rolled-back` only if that smoke didn't fail (`rolled-back` checks
+     what serves, not that a smoke ran); if it failed or couldn't run, run
+     `stopped` and report. On a `stopped` incident the kit records no rollback:
+     report what the owner had done and the smoke of it.
 
 The convention: https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-convention.md
 
