@@ -616,6 +616,18 @@ class Ran:
         return self.checks.get(check_id, (None, ""))[1]
 
 
+class DeployCommandTest(unittest.TestCase):
+    def test_every_step_after_record_names_the_record(self):
+        command = Path(__file__).resolve().parents[1] / ".claude/commands/deploy_app.md"
+        found = re.findall(r"`(scripts/smoke\.py production [^`]*)`", command.read_text())
+        bound = ("--deployed", "--superseded", "--abandon", "--expect-revision")
+        steps = [c for c in found if any(flag in c for flag in bound)]
+        for flag in bound:
+            self.assertTrue(any(flag in c for c in steps), flag)
+        for step in steps:
+            self.assertIn("--record-id <id>", step)
+
+
 class SmokeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -741,6 +753,45 @@ class SmokeTest(unittest.TestCase):
             self.assertEqual(
                 ran.status(check_id), status, f"{check_id}: {ran.checks.get(check_id)}"
             )
+
+    def record(self) -> str:
+        """`--record`, and the id as `/deploy_app` reads it: off the first RECORD line."""
+        ran = self.production("--record")
+        self.assertEqual(ran.code, 0, ran.out + ran.err)
+        first = next(x for x in ran.out.splitlines() if x.startswith("RECORD"))
+        return first.split()[1]
+
+    def held_record(self) -> str | None:
+        lock = self.root / ".smoke/deploy-production.lock"
+        return json.loads(lock.read_text())["record"] if lock.exists() else None
+
+    def test_the_record_id_reaches_deployed_and_the_smoke(self):
+        record_id = self.record()
+        new = "parcel-00002-new"
+        self.runner.cloud_run(
+            service="parcel", revision=new, digest=DIGEST, tags={DIGEST: [TAG]}
+        )
+        bound = ("--record-id", record_id, "--expect-revision", new)
+        ran = self.production("--deployed", *bound)
+        self.assertEqual(ran.code, 0, ran.out + ran.err)
+        ran = self.production(*bound)
+        self.assertEqual(ran.code, 0, ran.out + ran.err)
+        self.assertIsNone(self.held_record())
+
+    def test_a_late_command_leaves_a_later_deploys_record(self):
+        first = self.record()
+        ran = self.production("--abandon", "--record-id", first)
+        self.assertEqual(ran.code, 0, ran.out + ran.err)
+        self.clock.advance(60)
+        second = self.record()
+        self.assertNotEqual(first, second)
+        ran = self.production("--abandon", "--record-id", first)
+        self.assertEqual(ran.code, 2, ran.out + ran.err)
+        self.assertEqual(self.held_record(), second)
+        # The control: without the id, the same late command closes the second.
+        ran = self.production("--abandon")
+        self.assertEqual(ran.code, 0, ran.out + ran.err)
+        self.assertIsNone(self.held_record())
 
     # 1. A full production-profile pass.
 

@@ -3,10 +3,10 @@
 # which fails when either file changes without this pin. An app copies both files from slauth at one
 # commit and writes that commit's full sha as `commit`; in slauth itself it is "origin"
 # (accepted only by slauth's own `pin-check --origin`).
-kit = "4"
+kit = "5"
 source = "stridelabs-ai/slauth"
-commit = "4c56e4180da70df67f451db3f4112cf543c68b6b"
+commit = "640e11ba7c00ea554fcf4d540630f635d58dabd4"
 
 [sha256]
-"slsmoke.py" = "d8792f5c9900878543a3b1e4269bd90c95868bebc93d083957b6db776bff210f"
-"slsmoke_fakes.py" = "2a06c561787646dede8447f14dfca4a69c2fafc5dce409ff1c3282e69f375199"
+"slsmoke.py" = "e94e981750dbe740dc2687db8ed88c0ed38f0a72900f961409f741ec46645450"
+"slsmoke_fakes.py" = "e2ce450f87fba9275e5386628d54a260fdd0132086bbf1d49c91e37f5291f61b"

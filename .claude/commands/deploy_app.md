@@ -46,6 +46,11 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
 4. **Deployment record.** Run `scripts/smoke.py production --record --tag <TAG>`.
    On the **first production run of this smoke**, run
    `scripts/smoke.py production --record --report-only --tag <TAG>`.
+   - **Keep the record id**: the first word after `RECORD` on the first
+     `RECORD` line it prints (`deploy-production-<TAG>-<UTC time>`). It is
+     `<id>` in every step below, typed out in full (a shell variable doesn't
+     survive between commands), so a late command never closes a later
+     deploy's record.
    - Show its printed lines to the user in the confirmation, before
      dispatching: the serving tag and revision, the rollback command with the
      target filled in, safe alone yes/no with the reasons, `git log` of what a
@@ -57,7 +62,7 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      alert, don't act. Say so rather than hiding it. Nor is a failure that is
      the database's plan limit a reason to roll back ("Database limit" below).
    - A record whose deploy never serves is released with
-     `scripts/smoke.py production --abandon`.
+     `scripts/smoke.py production --abandon --record-id <id>`.
 
 5. **Dispatch, then watch that exact run.** Before dispatching, list the
    `deploy.yml` dispatch run ids:
@@ -66,15 +71,15 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    - Poll the same list until a new id appears. Exactly one new id is the
      run. Zero after a minute, or more than one: stop and ask the owner
      (another dispatch raced). Never "the newest run".
-   - `gh run watch <id> --exit-status`
+   - `gh run watch <run id> --exit-status`
    - After it ends, get the attempt for `--attempt`:
-     `gh api repos/charliek/parcel/actions/runs/<id> --jq .run_attempt`
+     `gh api repos/charliek/parcel/actions/runs/<run id> --jq .run_attempt`
      (gh 2.45 here lacks the `attempt` field in `gh run list`).
 
 6. **However it ends, name the revision the run made, then read the actual
    traffic.** `gcloud run services replace` prints no revision name, so read
    it back:
-   - the run's window: `gh run view <id> --json createdAt,updatedAt`
+   - the run's window: `gh run view <run id> --json createdAt,updatedAt`
    - the tag's digest: `gcloud artifacts docker images describe us-central1-docker.pkg.dev/projects-413401/stridelabs/parcel:<TAG> --format='value(image_summary.digest)'`
    - the revisions: `gcloud run revisions list --service parcel --region us-central1 --project projects-413401 --limit 10 --format='table(metadata.name,metadata.creationTimestamp,spec.containers[0].image)'`
    - the other runs: the `gh run list` of step 5 again, with `updatedAt` added
@@ -106,11 +111,11 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    - **No revision matches** (the run made none that can be told): never run
      `--deployed`, since what serves may be a later deploy's. If the record's
      serving revision (the one `--record` printed) still serves 100%, run
-     `scripts/smoke.py production --abandon` and report that the deploy put
+     `scripts/smoke.py production --abandon --record-id <id>` and report that the deploy put
      nothing new in service. Otherwise stop: report the traffic lines and the
      owner decides. Stop either way.
    - `<REVISION>` serves 100%: run
-     `scripts/smoke.py production --deployed --tag <TAG> --expect-revision <REVISION> --workflow-run <id> --attempt <n>`,
+     `scripts/smoke.py production --deployed --record-id <id> --tag <TAG> --expect-revision <REVISION> --workflow-run <run id> --attempt <n>`,
      then step 7. A workflow failure after traffic moved is reported
      separately, and the smoke still runs.
    - `<REVISION>` served, but what serves now is the record's serving revision
@@ -118,22 +123,23 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      `--superseded` nor `--abandon` (the kit refuses the first here); report it
      and the owner decides. Stop.
    - `<REVISION>` served, but a newer revision serves now, or `--deployed` is refused for that reason: another deploy replaced
-     it. Run `scripts/smoke.py production --superseded --tag <TAG> --expect-revision <REVISION>`,
+     it. Run `scripts/smoke.py production --superseded --record-id <id> --tag <TAG> --expect-revision <REVISION>`,
      which closes the record, never smoked, and releases the deploy lock.
      Report it, and tell the user what serves. Stop.
    - `<REVISION>` never served, and confirmed 0% for it (it isn't serving at
      all): report the failed deploy
-     (`gh run view <id> --log-failed | tail -200` and the hints under Error
+     (`gh run view <run id> --log-failed | tail -200` and the hints under Error
      Handling). There is nothing to smoke or roll back. Run
-     `scripts/smoke.py production --abandon`. Stop.
+     `scripts/smoke.py production --abandon --record-id <id>`. Stop.
    - Split traffic, or traffic you can't read: do NOT abandon. Users are on
      `<REVISION>` in part (the kit's build.digest would FAIL a split
      anyway). Stop and report it to the owner with the traffic lines; the
      owner decides.
 
-7. **Smoke the deploy**: `scripts/smoke.py production --tag <TAG> --expect-revision <REVISION>`
+7. **Smoke the deploy**: `scripts/smoke.py production --tag <TAG> --record-id <id> --expect-revision <REVISION>`
    (an agent runs it in the background). It replaces hand-run health curls.
-   Exit codes:
+   A re-run is the command its `NEXT` lines print; where they print none,
+   this one again, `--record-id` included. Exit codes:
    - 0: report.
    - 2: fix the cause and re-run; the deploy is "not verified" until a run
      finishes.
@@ -194,6 +200,9 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    - New Cloud Run revision name
    - The smoke's `RESULT` lines and its JSON path (`.smoke/...` in the main
      checkout)
+   - After a rollback, run `scripts/smoke.py production --incident <incident id> rolled-back`
+     first, and report `ROLLED BACK` only once it succeeds (the `NEXT` lines'
+     step 8.3)
 
 The convention: https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-convention.md
 

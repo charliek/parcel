@@ -36,6 +36,10 @@ deploy needs version 1 of the secret `prod-parcel-slauth-client-key` (it exists)
   image index to what Cloud Run serves, and treats a deploy history it can't
   attribute as unsafe to roll back alone. Server images are now pushed without
   provenance, and deploy runs are titled with their environment and tag.
+- The post-deploy smoke is on kit version 5. `/deploy_app` passes the record id
+  that `--record` prints (`--record-id`) to `--deployed`, `--superseded`,
+  `--abandon` and the smoke, so a late command never closes a later deploy's
+  record.
 - `/deploy_app` names the revision its run made, so a second deploy taking over
   ends the smoke without an incident, and it doesn't roll back a failure caused
   by the database's plan limit. The image build ignores `smoke-users.toml` at any

@@ -290,6 +290,10 @@ GC collects them. A run also deletes the smoke user's own stale `smoke-*`
 pages (at most five, older than 15 minutes). It writes `.smoke/` in the main
 checkout (the summary JSON, deployment records) and nothing else.
 
+Until a release with `LOG_FORMAT=cloud` is deployed, parcel's own log lines
+carry no `severity`, and `logs.errors` prints a `WARN` saying so: it sees only
+platform and request errors. It doesn't fail the smoke.
+
 **Production user** `smoke-parcel`, made by the owner only, by the
 convention's "Making and keeping a user":
 
@@ -332,10 +336,12 @@ the header of `scripts/smoke.py`.
 **Another deploy taking over.** `/deploy_app` names the revision its run made
 and passes it as `--expect-revision <revision>` to `--deployed` and the smoke:
 a second deploy during the smoke then ends the run as `SUPERSEDED` (exit 3),
-with no incident. Beside `scripts/smoke.py production --abandon`, which releases
-the record of a deploy that never served, `scripts/smoke.py production
---superseded --tag <tag> --expect-revision <revision>` closes the record of one
-that served and was replaced before `--deployed`.
+with no incident. It also passes `--record-id <id>`, the id `--record` printed,
+so a late command never closes a later deploy's record. Beside
+`scripts/smoke.py production --abandon --record-id <id>`, which releases the
+record of a deploy that never served, `scripts/smoke.py production
+--superseded --record-id <id> --tag <tag> --expect-revision <revision>` closes
+the record of one that served and was replaced before `--deployed`.
 
 ## Rollback
 

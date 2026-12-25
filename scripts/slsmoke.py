@@ -38,9 +38,11 @@ THE COMMAND (one shape in every app, 3.5; `scripts/smoke.py --help` describes ea
   Beyond 3.5, for the failure procedure (3.8) and its bookkeeping: [--confirm <run id>]
   [--session <token>] [--incident <id> show|discussing|wake|rolled-back|stopped]
   [--workflow-run <id>] [--attempt <n>] (with --deployed) [--feature-reconciled --scenario <name>]
-  [--abandon] [--superseded]. `--expect-revision <name>` (staging and production) names the
-  revision this deploy made, for --deployed, --superseded and the smoke: nothing is
-  credited to a deploy that another one replaced. `--tag` is required for staging and
+  [--abandon] [--superseded]. `--record-id <id>` binds --deployed, --abandon, --superseded or
+  a smoke to the one record --record printed: a late command never touches a later deploy's.
+  `--expect-revision <name>` (staging and production) names the revision this deploy made,
+  for --deployed, --superseded and the smoke: nothing is credited to a deploy that another
+  one replaced, nor when the service changed during the run. `--tag` is required for staging and
   production, except with --setup, --incident and --abandon. --only or --skip is a partial
   run, never a pass.
 
@@ -70,8 +72,8 @@ FILES in `.smoke/` of the main checkout (git-ignored; none holds a secret): the 
 deploy lock `deploy-<env>.lock` (from --record until the smoke's verdict); the deployment
 records `deploy-<env>-<tag>-<UTC time>.json` (never overwritten: each --record is a new
 file; the feature's state `reserved` -> `submitting` (written just before the billable
-call) -> `submitted` -> `done` and its journal of ids live in it; every value written there
-goes through the redactor); a fast failure's `failure-<run id>.json` (what --confirm compares); the incidents
+call) -> `submitted` -> `done`, its journal of ids, the smoke user it ran as and a cleanup
+still due live in it; every value written there goes through the redactor); a fast failure's `failure-<run id>.json` (what --confirm compares); the incidents
 `incident-<id>.json`; the TOTP state `totp-<env>-<hash>`; the JSON summaries.
 
 CREDENTIALS come through one interface, `CredentialSource` (`load(env) -> dict`,
@@ -98,7 +100,7 @@ its report never wakes: the kit can't tell, so the printed procedure says so (a 
 
 Every external command (git, gcloud, gh) goes through one runner, `run_command`, which an
 App's `run_cli(..., runner=...)` replaces in tests; the clock and sleep are injectable the
-same way (`Clock`).
+same way (`Clock`). A process that imported `slsmoke_fakes` must pass `root` and `runner`.
 """
 
 from __future__ import annotations
@@ -134,7 +136,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-KIT_VERSION = "4"
+KIT_VERSION = "5"
 
 PASS, FAIL, WARN, NOTRUN, SKIP = "PASS", "FAIL", "WARN", "NOTRUN", "SKIP"
 ABSENT = "ABSENT"  # a reconcile hook's word: no job exists under the scenario's name
@@ -201,6 +203,9 @@ REDIRECT_HOPS = 12
 # Every state file is synced to disk. `slsmoke_fakes` turns it off for the test process that
 # imports it (a smoke never does): a suite writes thousands of throwaway files.
 SYNC = True
+# `slsmoke_fakes` sets it: `run_cli` then wants a root and a runner, or a test that forgot one
+# would work on the real checkout, its credentials and the machine's own gcloud.
+TESTING = False
 
 
 # --- errors ---------------------------------------------------------------------------
@@ -523,7 +528,9 @@ class CmdResult:
 
 def run_command(argv, *, cwd=None, timeout: float = 120.0, stdin: str | None = None):
     """The one way the kit runs git, gcloud and gh. A missing program is exit 127, a
-    timeout 124; their output is parsed, never printed."""
+    timeout 124; their output is parsed, never printed. They run without CLOUDSDK_CONFIG, so
+    gcloud is the machine's default configuration whatever the caller exported: a deploy
+    command that reads what serves beside the smoke uses `env -u CLOUDSDK_CONFIG gcloud`."""
     env = {k: v for k, v in os.environ.items() if k != "CLOUDSDK_CONFIG"}
     try:
         done = subprocess.run(
@@ -1677,14 +1684,16 @@ class Slauth:
     ) -> TokenSet:
         """The token shape: a first-party public client. A screened redirect (a custom
         scheme or a loopback IP) takes the own-app consent screen, accepted as the SPA does;
-        a web redirect is silent, and its exchange carries the redirect's Origin, whose CORS
-        answer is checked. `audience` is what `aud` must hold."""
+        slauth never skips that screen (AD-170), so a code without it is slauth's fault, and
+        isn't exchanged. A web redirect is silent, and its exchange carries the redirect's
+        Origin, whose CORS answer is checked. `audience` is what `aud` must hold."""
         self.sign_in()
-        screened = is_screened(redirect)
+        screened, shown = is_screened(redirect), []
         if cors_origin is None and not screened:
             cors_origin = origin_of(redirect)
 
         def consent(data):
+            shown.append(True)
             self.check_own_app_consent(data, client, redirect)
             self.note(f"own-app consent screen for {client} accepted")
 
@@ -1696,6 +1705,10 @@ class Slauth:
             audience=audience_param,
             consent=consent if screened else None,
         )
+        if screened and not shown:
+            raise self._fault(
+                f"{client} reached the callback without the consent screen"
+            )
         body, answer = self._exchange(
             client, redirect, code, verifier, origin=cors_origin
         )
@@ -1761,25 +1774,26 @@ class Slauth:
 
     def refresh_grant(self, client: str, refresh: Secret, *, origin=None):
         """One raw refresh_token grant: (status, JSON body)."""
-        status, body, _ = self.token_request(
-            {
-                "grant_type": "refresh_token",
-                "refresh_token": refresh.value,
-                "client_id": client,
-            },
-            origin=origin,
-        )
-        return status, body
+        return self._refresh_grant(client, refresh, origin)[:2]
+
+    def _refresh_grant(self, client: str, refresh: Secret, origin):
+        form = {
+            "grant_type": "refresh_token",
+            "refresh_token": refresh.value,
+            "client_id": client,
+        }
+        return self.token_request(form, origin=origin)
 
     def refresh(self, tokens: TokenSet | None = None) -> TokenSet:
-        """One refresh: rotated, the same subject and scope. The TokenSet is updated."""
+        """One refresh: rotated, the same subject and scope, and with the flow's Origin the
+        answer carries its CORS header too. The TokenSet is updated."""
         tokens = tokens or next(
             (t for t in reversed(self.flows) if t.refresh and t.checked), None
         )
         if tokens is None or tokens.refresh is None:
             raise KitError("a refresh needs a flow with a refresh token")
-        status, body = self.refresh_grant(
-            tokens.client, tokens.refresh, origin=tokens.cors_origin
+        status, body, answer = self._refresh_grant(
+            tokens.client, tokens.refresh, tokens.cors_origin
         )
         if status != 200:
             if status == 429:
@@ -1795,6 +1809,7 @@ class Slauth:
             # The successor is tracked first: cleanup revokes it, whatever the checks find.
             tokens.refresh = fresh.refresh
         tokens.checked = False  # until the successor passes its checks, below
+        self._check_cors(answer, tokens.cors_origin)
         self._check_shape(body)
         if fresh.refresh is None or fresh.refresh.value == old.value:
             raise self._fault("the refresh didn't rotate the refresh token")
@@ -2588,12 +2603,17 @@ class Serving:
     deployed_at: float | None = None
     why: str | None = None  # why the tag is unknown
     deployed_digest: str | None = None  # only while the template is the revision's
+    generation: int | None = (
+        None  # the service's; every change to it, traffic too, adds one
+    )
 
     def as_record(self) -> dict:
         """What a deployment record holds. `deployed_digest` only when it tells more than
         `digest`: a kit 1 reader refuses a field it doesn't know, which is right for an
-        image index (it would call its rollback safe) and needless for any other image."""
+        image index (it would call its rollback safe) and needless for any other image.
+        Never `generation`, which only compares two reads of one run."""
         value = dataclasses.asdict(self)
+        del value["generation"]
         if self.deployed_digest in (None, self.digest):
             del value["deployed_digest"]
         return value
@@ -2657,7 +2677,10 @@ class CloudRun:
         if len(full) != 1:
             return Serving()
         name = full[0]["revisionName"]
-        serving = Serving(revision=name)
+        serving = Serving(
+            revision=name,
+            generation=(service.get("metadata") or {}).get("generation"),
+        )
         revision = self.revision(ops, name)
         if isinstance(revision, dict):
             status = revision.get("status") or {}
@@ -2895,10 +2918,12 @@ class GitHubRuns:
 class Rollback:
     """How an app rolls back, and when that is safe without a person (3.8).
 
-    `command` is one line with {target}, {env}, {new_revision}, {new_tag}, {target_tag},
-    {target_revision} filled in from the record; `target` names which value {target} is
-    ("tag" or "revision"). `migrations` and `blockers` are paths whose change between the
-    serving and the new release makes it unsafe. They compare those two releases only: an app
+    `command` is one line with {target}, {env}, {service}, {new_revision}, {new_tag},
+    {target_tag}, {target_revision} filled in from the record; `target` names which value
+    {target} is ("tag" or "revision"). {env} is the environment's name (`production`),
+    {service} its Cloud Run service (`demo-prod`), for an environment served by a CloudRun.
+    `migrations` and `blockers` are paths whose change between the serving and the new
+    release makes it unsafe. They compare those two releases only: an app
     whose rollback applies files from `main` (a service manifest, the workflow) must compare
     the target with `main` in `conditions` before `rehearsed` is set. `floors` are tags a rollback mustn't
     cross; `rehearsed` maps an environment to the date it was rehearsed (None: never).
@@ -2923,6 +2948,7 @@ class Rollback:
         target_revision=None,
         new_tag=None,
         new_revision=None,
+        service=None,
     ) -> str:
         values = {
             "env": env,
@@ -2930,6 +2956,7 @@ class Rollback:
             "target_revision": target_revision or "<target revision>",
             "new_tag": new_tag or "<new tag>",
             "new_revision": new_revision or "<new revision>",
+            **({"service": service} if service else {}),
         }
         values["target"] = (
             values["target_revision"]
@@ -3119,8 +3146,12 @@ class Feature:
     no job has that name, else None). The kit records a scenario over only when it
     answered `submitted` with the app's run id and then saw the job end or had its
     cleanup confirmed, or when `reconcile` ends it (after running `cleanup` with the
-    recorded scenario's `fx`). A forced scenario with no deployment record keeps its
-    state in a record of its own."""
+    recorded scenario's `fx`). A cleanup that failed after its scenario ended is run again
+    by the next run of that deploy without --no-feature, bound to the recorded `fx`, for an
+    app that declares `reconcile` (its cleanup works from the record; another's may not);
+    the recorded outcome never becomes a PASS. A scenario of another smoke user is neither
+    reconciled nor cleaned up. A forced scenario with no deployment record keeps its state in
+    a record of its own, where no later run cleans up again."""
 
     budget: float
     cost: str
@@ -3314,6 +3345,11 @@ class App:
         ) as stop:  # argparse's own exits (usage, --help) keep their code
             return stop.code if isinstance(stop.code, int) else EXIT_CANT_START
         try:
+            if TESTING and (not root or runner is None):
+                raise KitError(
+                    "a test passes root= and runner= (this process imported slsmoke_fakes), "
+                    "so that nothing touches the real checkout"
+                )
             session = Run(
                 self,
                 args,
@@ -3333,9 +3369,11 @@ class App:
 
 
 def _error_line(error: BaseException, redactor) -> str:
-    """exit 2's line: a KitError's own text, redacted; any other error shows none."""
+    """exit 2's lines: a KitError's own text, redacted, each of its lines by itself (a line
+    is cut at 300 characters); any other error shows none."""
     if isinstance(error, KitError):
-        return redactor(f"ERROR   {error}")
+        lines = str(error).splitlines() or [""]
+        return "\n".join(redactor(f"ERROR   {line}") for line in lines)
     frames = traceback.extract_tb(error.__traceback__)
     where = (
         f" at {Path(frames[-1].filename).name}:{frames[-1].lineno} in {frames[-1].name}"
@@ -3369,6 +3407,7 @@ _OPTIONS = {  # "--flag [METAVAR]": help
     "--confirm RUN_ID": "confirm a failed production run (its NEXT lines say how)",
     "--session": "the session token an incident is opened with",
     "--expect-revision NAME": "with --deployed, --superseded or a smoke run: the revision this deploy made",
+    "--record-id ID": "with --deployed, --abandon, --superseded or a smoke run: the deployment record it is for",
     "--scenario NAME": "with --feature-reconciled: the scenario a person reconciled, as its NEXT line names it",
 }
 
@@ -3620,6 +3659,7 @@ class Run:
         self._only: set = set()
         self._skip: set = set()
         self._skipped: list[Check] = []
+        self._too_old: list[tuple[Check, str]] = []
         self.fast_verdict: str | None = None
         self.record_path: Path | None = None
         self.record: dict | None = None
@@ -3631,7 +3671,10 @@ class Run:
         self._fx: FeatureContext | None = None
         self.expected_revision: str | None = None  # --expect-revision
         self.superseded_by: str | None = None  # the other revision seen serving since
-        self.revision_unread = False  # a later read of what serves failed
+        self.generation: int | None = None  # the service's, when the run started
+        self.service_changed = False
+        # A later read of what serves failed, or found the service changed: no PASS counts.
+        self.revision_unread = False
         self.unattributed = (
             False  # a feature outcome was saved without knowing what serves
         )
@@ -3977,9 +4020,12 @@ class Run:
         )
         return body
 
-    def check_error_logs(self, *, freshness: str = "2h") -> None:
-        """`logs.errors`: ERROR lines on the serving revision since the deploy. Counts and
-        log names only; WARN unless the app made the check required."""
+    def check_error_logs(self, *, freshness: str | None = None) -> None:
+        """`logs.errors`: ERROR lines on the serving revision since this deploy was recorded,
+        or in the last two hours when no record matches; `freshness` (`30m`) asks for that
+        window instead. Counts and log names only; WARN unless the app made the check
+        required. With no ERROR line, and no window asked for, a service whose own lines
+        carry no severity is a WARN: its errors can't be seen this way."""
         serving = self._cloud_run()
         revision = self.state.get("serving_revision")
         if not revision:
@@ -3989,33 +4035,56 @@ class Run:
             raise NotRun(
                 "the serving revision couldn't be read (operator side)", code="operator"
             )
-        query = (
+        since = _parse_time((self.record or {}).get("created_at"))
+        window, shown = [f"--freshness={freshness or '2h'}"], ""
+        lines = (
             'resource.type="cloud_run_revision" '
             f'AND resource.labels.service_name="{serving.service}" '
-            f'AND resource.labels.revision_name="{revision}" AND severity>=ERROR'
+            f'AND resource.labels.revision_name="{revision}"'
         )
-        result = self.command(
-            [
-                "gcloud",
-                "logging",
-                "read",
-                query,
-                "--limit",
-                "50",
-                f"--freshness={freshness}",
-                "--format=value(logName)",
-                "--project",
-                serving.project,
-            ],
-            what="gcloud logging read",
-        )
-        names = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if freshness is None:
+            shown = " in the last 2h"
+            if since is not None:
+                # gcloud takes --freshness only with a filter that names no timestamp.
+                window, shown = [], f" since {_iso(since)[:16]}Z"
+                lines += f' AND timestamp>="{_iso(since)}"'
+
+        def read(what: str, limit: int, fields: str, timeout: float) -> list[str]:
+            argv = ["gcloud", "logging", "read", f"{lines} AND {what}"]
+            argv += ["--limit", str(limit), *window, f"--format=value({fields})"]
+            argv += ["--project", serving.project]
+            result = self.command(argv, timeout=timeout, what="gcloud logging read")
+            return result.stdout.splitlines()
+
+        found = read("severity>=ERROR", 50, "logName", 120)
+        names = [line.strip() for line in found if line.strip()]
         if names:
             short = sorted({urllib.parse.unquote(n.rsplit("/", 1)[-1]) for n in names})
             raise Failed(
-                f"{len(names)} ERROR line(s) on {revision} ({', '.join(_safe_word(s) for s in short)})"
+                f"{len(names)} ERROR line(s) on {revision} ({', '.join(_safe_word(s) for s in short)}){shown}"
             )
-        self.pass_(f"no ERROR lines on {revision}")
+        self.pass_(f"no ERROR lines on {revision}{shown}")
+        if freshness is not None:
+            return
+        own = [
+            f"projects/{serving.project}/logs/run.googleapis.com%2F{stream}"
+            for stream in ("stdout", "stderr")
+        ]
+        named = " OR ".join(f'logName="{name}"' for name in own)
+        try:
+            # The log's name first, so a line without a severity still prints one.
+            found = read(f"({named})", 20, "logName,severity", 30)
+        except Outcome:
+            return  # it says nothing, and the first read stands
+        entries = [line.partition("\t") for line in found if line.strip()]
+        if entries and all(
+            name in own and severity.strip() in ("", "DEFAULT")
+            for name, _, severity in entries
+        ):
+            self.warn(
+                f"no ERROR lines on {revision}{shown}, but the service's own log lines carry no "
+                "severity: this sees only platform and request errors"
+            )
 
     # Output.
 
@@ -4042,12 +4111,14 @@ class Run:
         if (
             code
             in (
+                "limited",
                 "feature.upstream",
                 "feature.unclassified",
                 "feature.in-flight",
                 "cleanup.incomplete",
             )
             and detail
+            and not detail.startswith(f"{code}: ")
         ):
             detail = f"{code}: {detail}"
         result = Result(
@@ -4184,15 +4255,20 @@ class Run:
         tag = parse_tag(self.tag)
         older = self._before_adoption()
         chosen = []
+        self._too_old = []  # the build checks the tag drops, and the release each needs
         for check in self.app.checks:
             if check.profiles and self.env_name not in check.profiles:
                 continue
             if tag is not None and check.since and tag < parse_tag(check.since):
+                if check.tier == "build":
+                    self._too_old.append((check, check.since))
                 continue
             if older and not (
                 check.tier in MINIMUM_TIERS
                 or (check.tier == "build" and not check.since)
             ):
+                if check.tier == "build":
+                    self._too_old.append((check, self.app.adopted))
                 continue
             chosen.append(check)
         return chosen
@@ -4272,6 +4348,12 @@ class Run:
                 f"--setup writes back, and the {self.source.name} can't be written"
             )
         if setup and isinstance(self.source, SmokeUsersFile):
+            if not self.source.exists() and self.environ.get("SMOKE_EMAIL"):
+                raise KitError(
+                    f"--setup needs {self.source.path.name}: it writes back what it makes, and "
+                    "SMOKE_EMAIL and SMOKE_PASSWORD give it nowhere to keep it. Create it private "
+                    f"first: install -m 600 /dev/null {self.source.path}"
+                )
             self.source.validate()
         try:
             credential = self.source.load(self.env_name)
@@ -4409,6 +4491,18 @@ class Run:
                     "--expect-revision goes with --deployed, --superseded or a smoke run"
                 )
             self._expect_revision(args.expect_revision)
+        if args.record_id is not None:
+            if chosen and not (args.deployed or args.abandon or args.superseded):
+                raise KitError(
+                    "--record-id goes with --deployed, --abandon, --superseded or a smoke run"
+                )
+            if not re.fullmatch(
+                rf"deploy-{self.env_name}-v[0-9]{{4}}(\.[0-9]+){{2,3}}-[0-9]{{8}}T[0-9]{{6}}Z",
+                args.record_id,
+            ):
+                raise KitError(
+                    f"--record-id is the id --record printed: deploy-{self.env_name}-<tag>-<UTC time>"
+                )
         if deployed_env and not (args.setup or args.incident or args.abandon):
             if not args.tag:
                 raise KitError(f"--tag is required for {self.env_name}")
@@ -4492,10 +4586,23 @@ class Run:
             self._cleanup_part()
             return self._finish()
 
+    def _say_too_old(self, checks: list[Check]) -> None:
+        """The wanted build checks an old --tag drops are named, never silently gone. In
+        `local`, where nothing else ties the running build to --tag, a run left with none
+        (`checks`: what runs) is no pass."""
+        untied = self.env_name == "local" and not any(c.tier == "build" for c in checks)
+        for check, first in self._too_old:
+            if self._wanted(check.id, check.tier):
+                why = f"not run: --tag {self.tag} is older than {first}"
+                if untied:
+                    why += f": nothing ties the running build to --tag {self.tag}"
+                self._result(check.id, NOTRUN if untied else SKIP, why, tier=check.tier)
+
     def _fast(self, checks: list[Check], signs_in: bool) -> None:
         self.http.deadline = self.started + self.app.fast_budget
         for check in self._skipped:
             self._result(check.id, SKIP, "--skip", tier=check.tier)
+        self._say_too_old(checks)
         for check in checks:
             if check.tier in NO_CREDENTIAL_TIERS:
                 self._run_check(check)
@@ -4571,7 +4678,7 @@ class Run:
                 self._expect_revision(name)
         if not self.expected_revision:
             return
-        now = self._serving_revision()
+        now, self.generation = self._serving_now()
         if now is None:
             raise KitError(
                 "what serves couldn't be read (gcloud signed out? split traffic?): nothing was tested"
@@ -4579,33 +4686,54 @@ class Run:
         if now != self.expected_revision:
             raise self._another_serves(now, "nothing was tested")
 
-    def _serving_revision(self) -> str | None:
-        """The revision serving now, or None when it can't be read, for whatever reason:
-        an error here must not lose the run's verdict or its feature state."""
+    def _serving_now(self) -> tuple[str | None, int | None]:
+        """The revision serving now (None when it can't be read, for whatever reason: an
+        error here must not lose the run's verdict or its feature state), and the service's
+        generation, when its reader knows one."""
         try:
             with self.http.aside(1):  # an app's /version, whatever the checks have used
-                return getattr(self._serving(), "revision", None) or None
+                now = self._serving()
+                return (
+                    getattr(now, "revision", None) or None,
+                    getattr(now, "generation", None),
+                )
         except Exception:  # noqa: BLE001 - unreadable, which credits no pass
-            return None
+            return None, None
 
     def _still_serves(self) -> bool:
         """Whether the expected revision still serves (True without --expect-revision).
         Another one serving supersedes the run, for good: no further read, and no check's
         PASS or FAIL counts. A read that fails is tried once more; failing again, it credits
-        no PASS, and leaves a FAIL as it is."""
+        no PASS, and leaves a FAIL as it is. So does the expected revision serving a service
+        that changed since the run started (its generation): traffic may have left between
+        two reads and come back."""
         if not self.expected_revision:
             return True
         if self.superseded_by:
             return False
-        now = self._serving_revision()
+        now, generation = self._serving_now()
         end = self.http.deadline  # a scenario's leaves its cleanup time after it
         if now is None and (end is None or self.clock.now() + BUSY_DELAY < end):
             # One slip mustn't cost a paid pass.
             self.clock.sleep(BUSY_DELAY)
-            now = self._serving_revision()
-        if now == self.expected_revision:
+            now, generation = self._serving_now()
+        changed = None not in (generation, self.generation) and (
+            generation != self.generation
+        )
+        if now == self.expected_revision and not changed:
             return True
-        if now:
+        if now == self.expected_revision:
+            if not self.service_changed:
+                self.service_changed = self.revision_unread = True
+                self.results = [r for r in self.results if r.id != REVISION_CHECK]
+                self._result(
+                    REVISION_CHECK,
+                    NOTRUN,
+                    f"the service changed during this run, so traffic may have left {now} and "
+                    "come back: no pass is credited",
+                    code="changed",
+                )
+        elif now:
             self.superseded_by = now
             # In place of an earlier read's `operator`: one result per id.
             self.results = [r for r in self.results if r.id != REVISION_CHECK]
@@ -4644,27 +4772,75 @@ class Run:
         self.fast_verdict = _verdict([r for r in self.results if r.part == "fast"])
 
     def _another_serves(self, now: str, outcome: str) -> KitError:
-        """What serves isn't the expected revision, and how this deploy's record closes."""
-        held = _read_json(self.state_dir.deploy_lock_path(self.env_name)) or {}
-        mine = [r for _, r in self._tag_records() if r.get("id") == held.get("record")]
-        record = mine[0] if mine else {}
-        if now == (record.get("serving") or {}).get("revision"):
-            what = "the recorded target serves (it was rolled back, or never served)"
-        else:
-            what = "another deploy took over"
-        close = ""
-        if record and (record.get("deployed") or "recorded target" in what):
-            close = ". --abandon releases this deploy's lock"
-        elif record:
-            close = ". Close its record with --superseded, the same --tag and --expect-revision"
-        return KitError(
-            f"{what}: {now} serves, not {self.expected_revision}; {outcome}{close}"
+        """What serves isn't the expected revision, and how this deploy's record closes,
+        when the one that holds the lock is known to be this deploy's."""
+        record, mine = self._held_record()
+        target = (record.get("serving") or {}).get("revision")
+        abandon = self._bound("--abandon", record.get("id"))
+        releases = (
+            f"--abandon releases this deploy's lock: {self._cmd(*abandon.split())}"
         )
+        what, close = "another deploy took over", ""
+        if record and now == target and record.get("deployed"):
+            what = (
+                "the recorded target serves (this deploy served, and was rolled back)"
+            )
+            close = f"The owner decides what happens next. {releases}"
+        elif record and now == target:
+            what = "the recorded target serves (it was rolled back, or never served)"
+            close = (
+                f"If {self.expected_revision} never served, {abandon} releases its lock; if it "
+                "served and traffic was moved back, the owner decides"
+            )
+        elif record.get("deployed"):
+            close = releases
+        elif record:
+            close = (
+                f"Close its record with {self._bound('--superseded', record['id'])}, "
+                "the same --tag and --expect-revision"
+            )
+        if not mine:  # maybe another deploy's: nothing is said of closing it
+            close = ""
+        # The way out is a line of its own: a line is cut at 300 characters.
+        return KitError(
+            f"{what}: {now} serves, not {self.expected_revision}; {outcome}"
+            + (f"\n{close}" if close else "")
+        )
+
+    def _held_record(self) -> tuple[dict, bool | None]:
+        """The record that holds the deploy lock, of this app and tag ({} for none), and
+        whether it is this deploy's: the one --record-id names; one deployed as the expected
+        revision; or one not deployed yet, unless that revision was created before it (an
+        earlier deploy's; None when that can't be read)."""
+        held = _read_json(self.state_dir.deploy_lock_path(self.env_name)) or {}
+        found = [
+            r
+            for _, r in self._tag_records()
+            if (r.get("id"), r.get("app")) == (held.get("record"), self.app.name)
+        ]
+        if not found:
+            return {}, False
+        record, name = found[0], self.expected_revision
+        if self.args.record_id:
+            mine = record["id"] == self.args.record_id
+        elif record.get("deployed"):
+            mine = record["deployed"].get("revision") == name
+        elif isinstance(self.env.serving, CloudRun):
+            before = self._made_before(self.env.serving.revision(self, name), record)
+            mine = None if before is None else not before
+        else:
+            mine = True
+        return ({} if mine is False else record), mine
 
     def _expected(self) -> list[str]:
         """The flag, for every smoke command printed for this deploy."""
         name = self.expected_revision
         return ["--expect-revision", name] if name else []
+
+    def _this_deploy(self) -> list[str]:
+        """The flags that tie a re-run to this deploy, whatever is deployed before it runs."""
+        record_id = (self.record or {}).get("id")
+        return [*self._expected(), *(["--record-id", record_id] if record_id else [])]
 
     # The feature.
 
@@ -4682,6 +4858,7 @@ class Run:
             return
         state = self.feature_state or {}
         recorded = self._recorded_outcome()
+        settles = "; a run without --no-feature settles it" if self._settles() else ""
 
         def stop(verdict, status, detail):
             self.feature_verdict = verdict
@@ -4702,7 +4879,9 @@ class Run:
                 stop(recorded or NOTRUN, SKIP, why)
 
         if self.args.no_feature:
-            inherit(f"--no-feature; recorded outcome: {recorded or 'none (NOTRUN)'}")
+            inherit(
+                f"--no-feature; recorded outcome: {recorded or 'none (NOTRUN)'}{settles}"
+            )
         elif self.env_name == "local" and not self.args.feature:
             stop(None, SKIP, "off locally (--feature runs it)")
         elif self.fast_verdict != V_PASS:
@@ -4718,6 +4897,15 @@ class Run:
             stop(NOTRUN, NOTRUN, why)
         elif _in_flight(state):
             self._reconcile(feature, state)
+        elif self._cleanup_due(state) and not self._clean_again(feature, state):
+            if self.args.feature:  # its state would replace the one still to clean up
+                why = "no new scenario: the last one's cleanup isn't confirmed (feature.cleanup)"
+                if recorded == FAIL:  # it still stands, and this run can't change it
+                    inherit(f"{why}; recorded outcome: FAIL")
+                else:
+                    stop(NOTRUN, NOTRUN, why)
+            else:
+                inherit(f"already ran for this deploy; recorded outcome: {recorded}")
         elif recorded and not self.args.feature:
             inherit(f"already ran for this deploy; recorded outcome: {recorded}")
         elif other := next(self._in_flight_elsewhere(), None):
@@ -4732,6 +4920,67 @@ class Run:
             )
         else:
             self._run_feature(feature)
+
+    def _anothers(self, state: dict) -> bool:
+        """The recorded scenario is another smoke user's, or may be (this run has no
+        identity): nothing of it is asked about or deleted as this one, who might see no
+        such object and call it gone. A record of kits 1 to 4 names nobody."""
+        subject = state.get("subject")
+        return bool(subject) and subject != getattr(self.slauth, "identity", None)
+
+    def _cleanup_due(self, state: dict) -> bool:
+        """A scenario that ended, whose cleanup wasn't confirmed. It is run again only for an
+        app with a `reconcile`: only such an app's cleanup works from a recorded `fx`."""
+        feature = self.app.feature
+        return (
+            state.get("state") == "done"
+            and state.get("cleanup") == "incomplete"
+            and feature is not None
+            and feature.reconcile is not None
+        )
+
+    def _settles(self) -> bool:
+        """A run of this deploy without --no-feature would settle what its record holds: a
+        scenario in flight (`reconcile`) or a cleanup due. It starts no other scenario:
+        `_feature_part` reconciles the one and, once `done`, inherits its outcome."""
+        state, feature = self.feature_state or {}, self.app.feature
+        return (
+            self.record is not None
+            and feature is not None
+            and feature.reconcile is not None
+            and (_in_flight(state) or self._cleanup_due(state))
+            and not self._anothers(state)
+        )
+
+    def _recorded_fx(self, feature: Feature, state: dict) -> FeatureContext:
+        """A recorded scenario's `fx`: its name, app run id and journal, never this run's."""
+        fx = FeatureContext(self, feature)
+        fx.name, fx.app_run_id = state.get("name"), state.get("app_run_id")
+        fx.ids = list(state.get("journal") or [])
+        return fx
+
+    def _clean_again(self, feature: Feature, state: dict) -> bool:
+        """The cleanup of a scenario that ended, tried again: whether it is confirmed now.
+        The recorded outcome stays as it is (what the scenario left was there meanwhile, so
+        it never becomes a PASS)."""
+        if self._anothers(state):
+            self._result(
+                "feature.cleanup",
+                NOTRUN,
+                f"{_safe_word(state.get('name'))} belongs to another smoke user: a person cleans "
+                f"up as that user, then {self._reconciled(state)}",
+                part="feature",
+                code="cleanup.incomplete",
+            )
+            return False
+        cleaned = self._feature_cleanup(feature, self._recorded_fx(feature, state))
+        if cleaned.status not in (PASS, WARN):
+            return False
+        self._feature_state(cleanup="done")
+        return True
+
+    def _reconciled(self, state: dict) -> str:
+        return _reconciled_command(self.tag, state, (self.record or {}).get("id"))
 
     def _incident_unopened(self) -> bool:
         """A production deploy (not report-only) with no incident: a feature FAIL it
@@ -4808,17 +5057,17 @@ class Run:
         counts only with a recorded name. An answer that ends the scenario runs its
         cleanup, bound to that `fx`, before `done` is recorded: a FAIL is this run's FAIL,
         and a cleanup that isn't confirmed makes a PASS NOTRUN (cleanup.incomplete), as
-        does --expect-revision's revision no longer serving. A FAIL already known
-        (`known_outcome`) stands, whatever the job did since, and once it is recorded
+        does --expect-revision's revision no longer serving; it is then run again by the
+        next run (`_clean_again`). Another smoke user's scenario is a person's. A FAIL
+        already known (`known_outcome`) stands, whatever the job did since, and once it is recorded
         `done` it is the deploy's final outcome."""
         fid = feature.id
         outcome, late, fx = None, False, None
         known = state.get("known_outcome") == FAIL  # an earlier run found it FAIL
         superseded = state.get("superseded")  # another deploy took over while it ran
-        if feature.reconcile is not None:
-            fx = FeatureContext(self, feature)
-            fx.name, fx.app_run_id = state.get("name"), state.get("app_run_id")
-            fx.ids = list(state.get("journal") or [])
+        anothers = self._anothers(state)
+        if feature.reconcile is not None and not anothers:
+            fx = self._recorded_fx(feature, state)
             self.http.deadline = fx.wait_until
             # As a scenario: its own cleanup's reserve, and the final cleanup's.
             self.http.start_phase(
@@ -4861,7 +5110,11 @@ class Run:
                 )
             else:
                 self._feature_state(
-                    state="done", outcome=outcome, reconciled=True, **mark
+                    state="done",
+                    outcome=outcome,
+                    reconciled=True,
+                    cleanup=self._unconfirmed(feature, cleaned),
+                    **mark,
                 )
             self.feature_verdict = outcome
             return
@@ -4871,9 +5124,10 @@ class Run:
             FAIL if known else NOTRUN,
             ("an earlier run already found this scenario FAIL; " if known else "")
             + ("the reconcile ended after its budget: " if late else "")
+            + ("it belongs to another smoke user; " if anothers else "")
             + f"a scenario for this deploy is still `{state.get('state')}` ({_safe_word(state.get('name'))}, "
             f"app run {_safe_word(state.get('app_run_id'))}); a person reconciles it, then "
-            + _reconciled_command(self.tag, state, (self.record or {}).get("id")),
+            + self._reconciled(state),
             part="feature",
             code="cleanup.incomplete" if late and not known else None,
         )
@@ -4916,6 +5170,8 @@ class Run:
             known_outcome=None,  # an earlier scenario's, never this one's
             superseded=None,
             note=None,
+            cleanup=None,
+            subject=self.slauth.identity,
         )
 
         def scenario():
@@ -4954,7 +5210,8 @@ class Run:
         the app answered `submitted` with its run id and then a terminal result or a
         confirmed cleanup says the run is over; a FAIL is then kept beside the state
         (`known_outcome`), so a later run still reports it. Otherwise `done`, and after an
-        uncaught error (`error`) its outcome is NOTRUN, never inherited as a pass."""
+        uncaught error (`error`) its outcome is NOTRUN, never inherited as a pass. `done`
+        guards nothing, so a cleanup that wasn't confirmed is kept beside it (`cleanup`)."""
         self._fx = None
         cleaned = self._feature_cleanup(feature, fx)
         statuses = [
@@ -4991,9 +5248,16 @@ class Run:
                 outcome=outcome,
                 measured_cost=fx.measured_cost,
                 error=type(error).__name__ if error is not None else None,
+                cleanup=self._unconfirmed(feature, cleaned),
                 **mark,
             )
         self._feature_result_line(started)
+
+    @staticmethod
+    def _unconfirmed(feature: Feature, cleaned: Result) -> str | None:
+        """What `done` keeps of its cleanup: "incomplete" is run again by a later run."""
+        failed = feature.cleanup is not None and cleaned.status not in (PASS, WARN)
+        return "incomplete" if failed else None
 
     def _feature_cleanup(self, feature: Feature, fx: FeatureContext) -> Result:
         """`feature.cleanup`, bound to `fx` (a scenario's, or a reconciled one's recorded
@@ -5192,6 +5456,18 @@ class Run:
             if record.get("tag") == self.tag and not record.get("abandoned")
         ]
 
+    def _rollback_command(self, **values) -> str:
+        """The rollback, filled in. `service` goes only to a command that names it: an app's
+        own `render` may take the older values alone."""
+        rollback = self.app.rollback
+        if "{service}" in rollback.command:
+            if not isinstance(self.env.serving, CloudRun):
+                raise KitError(
+                    "Rollback.command names {service}, and this environment declares no CloudRun"
+                )
+            values["service"] = self.env.serving.service
+        return rollback.render(self.env_name, **values)
+
     def _recorded_target(self, record: dict) -> Serving | None:
         """The rollback target the record read before the deploy, and whether its
         revision is still ready."""
@@ -5203,8 +5479,30 @@ class Run:
         return target
 
     def _match_record(self) -> None:
-        """The deployment record this run belongs to: by tag and the serving revision."""
+        """The deployment record this run belongs to: by tag and the serving revision, the
+        newest. Only the one --record-id names (else nothing is tested), or the failed run's
+        for --confirm: a later deploy may have put the same revision in service, and its lock
+        and its feature aren't this run's."""
+        self._find_record()
+        wanted = self.args.record_id
+        if wanted and (self.record or {}).get("id") != wanted:
+            raise KitError(
+                f"{wanted} isn't an open record of what serves (closed, another tag's, or never "
+                "--deployed?): nothing was tested"
+            )
+
+    def _find_record(self) -> None:
         records = self._tag_records() if self.env_name != "local" and self.tag else []
+        only = self.args.record_id
+        if self.args.confirm:
+            failed = (self._failure() or {}).get("record")
+            if None not in (only, failed) and only != failed:
+                raise KitError(
+                    f"--confirm {self.args.confirm}: the failed run was {failed}'s, not {only}'s: nothing was tested"
+                )
+            only = only or failed
+        if only:
+            records = [(path, r) for path, r in records if r.get("id") == only]
         if not records:
             return
         revision = None
@@ -5224,6 +5522,27 @@ class Run:
 
     def _save(self, path: Path, value: dict, *, exclusive: bool = False) -> None:
         _write_json(path, value, self.redactor, exclusive=exclusive)
+
+    def _bound(self, flag: str, record_id) -> str:
+        """`flag` bound to its record, where the kit knows it: a later deploy may hold the
+        lock by the time a person runs it."""
+        return f"{flag} --record-id {_safe_word(record_id, 120)}" if record_id else flag
+
+    def _must_hold(self, record_id: str) -> None:
+        """The deploy lock names `record_id`, or nothing is changed."""
+        lock = self.state_dir.deploy_lock_path(self.env_name)
+        other = (_read_json(lock) or {}).get("record")
+        if other == record_id:
+            return
+        if other:
+            who = f"{_safe_word(other, 120)} does"
+        elif lock.exists():
+            who = "it is empty or unreadable; --abandon without --record-id removes it"
+        else:
+            who = "it is held by nothing: closed already"
+        raise KitError(
+            f"{record_id} doesn't hold the deploy lock ({who}): nothing is changed"
+        )
 
     def _set_incident(self, path: Path, incident: dict, state: str, why: str) -> None:
         incident["state"] = state
@@ -5250,10 +5569,10 @@ class Run:
         with self.state_dir.run_lock(self.app.name, self.env_name):
             lock = self.state_dir.deploy_lock_path(self.env_name)
             if lock.exists():
-                held = _read_json(lock) or {}
+                held = (_read_json(lock) or {}).get("record")
                 raise KitError(
-                    f"a deploy of {self.env_name} is recorded and not yet smoked ({_safe_word(held.get('record'), 120)}): "
-                    "finish it with the smoke, or --abandon it"
+                    f"a deploy of {self.env_name} is recorded and not yet smoked ({_safe_word(held, 120)}): "
+                    f"finish it with the smoke, or, if it never served, {self._bound('--abandon', held)}"
                 )
             serving = self._serving()
             target_tag = serving.tag if serving else None
@@ -5263,8 +5582,7 @@ class Run:
             )
             if running := self._running_reasons():
                 safe, reasons = False, [*reasons, *running]
-            command = rollback and rollback.render(
-                self.env_name,
+            command = rollback and self._rollback_command(
                 target_tag=target_tag,
                 target_revision=serving.revision if serving else None,
                 new_tag=self.tag,
@@ -5298,6 +5616,7 @@ class Run:
             self._say(
                 "RECORD",
                 f"{record_id} (.smoke/{record_id}.json); the deploy lock is held until the smoke's verdict",
+                f"finish it by its id: --deployed, --superseded and --abandon take --record-id {record_id}",
                 f"serving: {target_tag or 'unknown tag'}, revision {(serving.revision if serving else None) or 'unknown'}",
                 f"rollback: {command or 'none declared'}",
             )
@@ -5321,7 +5640,19 @@ class Run:
             return 0
 
     def _latest_record(self):
+        """The record --deployed is for: the one --record-id names, or without it the
+        tag's latest."""
         records = self._tag_records()
+        if wanted := self.args.record_id:
+            for path, record in records:
+                if (record.get("id"), record.get("app")) == (wanted, self.app.name):
+                    if not record.get("deployed"):
+                        self._must_hold(wanted)
+                    return path, record
+            raise KitError(
+                f"{wanted} isn't an open record of {self.app.name} {self.env_name} {self.tag} "
+                "(another tag's, or abandoned?): nothing is recorded as deployed"
+            )
         if not records:
             raise KitError(
                 f"no deployment record for {self.env_name} {self.tag}: run --record first"
@@ -5338,10 +5669,17 @@ class Run:
                 )
             new_revision = serving.revision if serving else None
             before = (record.get("serving") or {}).get("revision")
-            if serving is not None and before and new_revision == before:
-                raise KitError(
-                    "the recorded target still serves: the deploy didn't move traffic; nothing to smoke"
-                )
+            redeploy = serving is not None and before and new_revision == before
+            if redeploy and not (
+                self.args.record_id and self.expected_revision == before
+            ):
+                line = "the recorded target still serves: the deploy didn't move traffic; nothing to smoke"
+                if serving.tag == self.tag and self.expected_revision in (None, before):
+                    line += (
+                        f"\nIf this deploy redeployed {before} itself and has ended, say so: "
+                        f"{self._bound('--deployed', record['id'])} --expect-revision {before}"
+                    )
+                raise KitError(line)
             if self.expected_revision and new_revision != self.expected_revision:
                 raise self._another_serves(
                     new_revision, "nothing is recorded as deployed"
@@ -5370,13 +5708,14 @@ class Run:
                 "workflow_run": self.args.workflow_run,
                 "attempt": self.args.attempt,
                 "at": _iso(self.clock.time()),
+                # The target is the new revision too, so this is never safe alone.
+                **({"redeploy": True} if redeploy else {}),
             }
             self.record = record
             safe, reasons = self._safe_now(None)
             if self.app.rollback:
                 target = record.get("serving") or {}
-                record["rollback"]["command"] = self.app.rollback.render(
-                    self.env_name,
+                record["rollback"]["command"] = self._rollback_command(
                     target_tag=target.get("tag"),
                     target_revision=target.get("revision"),
                     new_tag=self.tag,
@@ -5392,8 +5731,13 @@ class Run:
             return 0
 
     def _abandon_mode(self) -> int:
+        """Close the record that holds the deploy lock: --record-id's, or without it
+        whichever does (one of another --tag, when that is given, is refused)."""
         with self.state_dir.run_lock(self.app.name, self.env_name):
             lock = self.state_dir.deploy_lock_path(self.env_name)
+            wanted = self.args.record_id
+            if wanted:
+                self._must_hold(wanted)
             if not lock.exists():
                 raise KitError(f"no deploy of {self.env_name} holds the deploy lock")
             held = _read_json(lock)
@@ -5404,10 +5748,23 @@ class Run:
                     "the deploy lock was empty or unreadable: removed (no record was changed)",
                 )
                 return 0
-            for path, record in self.state_dir.records(self.env_name):
-                if record.get("id") == held.get("record"):
-                    record["abandoned"] = _iso(self.clock.time())
-                    self._save(path, record)
+            mine = [
+                (path, record)
+                for path, record in self.state_dir.records(self.env_name)
+                if record.get("id") == held.get("record")
+            ]
+            if wanted and self.app.name not in [r.get("app") for _, r in mine]:
+                raise KitError(
+                    f"{wanted} is no record of {self.app.name}: nothing is changed"
+                )
+            for path, record in mine:
+                if self.tag and record.get("tag") != self.tag:
+                    raise KitError(
+                        f"{record['id']} holds the deploy lock, and isn't {_safe_word(self.tag)}'s: "
+                        "nothing is changed"
+                    )
+                record["abandoned"] = _iso(self.clock.time())
+                self._save(path, record)
             lock.unlink()
             self._emit(
                 "RECORD",
@@ -5422,6 +5779,8 @@ class Run:
         mine = self.expected_revision
         with self.state_dir.run_lock(self.app.name, self.env_name):
             lock = self.state_dir.deploy_lock_path(self.env_name)
+            if self.args.record_id:
+                self._must_hold(self.args.record_id)
             held = _read_json(lock) or {}
             for _, r in self.state_dir.records(self.env_name):
                 if (
@@ -5457,11 +5816,19 @@ class Run:
                 )
             target = (record.get("serving") or {}).get("revision")
             if now == mine:
-                raise KitError(f"{mine} still serves: run --deployed, then the smoke")
+                raise KitError(
+                    f"{mine} still serves: run {self._bound('--deployed', record['id'])} "
+                    "(the same --tag and --expect-revision), then the smoke"
+                )
             if now == target:
                 raise KitError(
-                    f"the recorded target {now} serves: this deploy never served (--abandon), or was rolled back "
-                    "(the owner decides)"
+                    f"the recorded target {now} serves: this deploy never served "
+                    f"({self._bound('--abandon', record['id'])}), or was rolled back (the owner decides)"
+                )
+            if mine == target:
+                raise KitError(
+                    f"{mine} is the recorded target, not the revision this deploy made (a redeploy "
+                    f"of it that was replaced: {self._bound('--abandon', record['id'])})"
                 )
             if any(  # a repeated command must not close a later deploy of the same tag
                 mine
@@ -5474,10 +5841,6 @@ class Run:
             ):
                 raise KitError(
                     f"{mine} is another record's revision, not {record['id']}'s: nothing is closed"
-                )
-            if mine == target:
-                raise KitError(
-                    f"{mine} is the recorded target, not the revision this deploy made"
                 )
             reader = self.env.serving
             unread = f"the revision {mine} couldn't be read (gcloud signed out? another name?)"
@@ -5515,19 +5878,29 @@ class Run:
             return 0
 
     @staticmethod
-    def _made_since(revision, name: str, record: dict, unread: str) -> None:
+    def _made_before(revision, record: dict) -> bool | None:
+        """Whether the revision was created before the record was written; None when either
+        time can't be told."""
+        made = None
+        if isinstance(revision, dict):
+            made = _parse_time(
+                (revision.get("metadata") or {}).get("creationTimestamp")
+            )
+        recorded = _parse_time(record.get("created_at"))
+        return None if made is None or recorded is None else made < recorded
+
+    def _made_since(self, revision, name: str, record: dict, unread: str) -> None:
         """A revision made before the record was written is an earlier deploy's, maybe of
         the same tag, and closes nothing. No slack for a clock that differs: a deploy takes
         longer than that, and a wrong refusal costs only a look."""
         if not isinstance(revision, dict):
             raise KitError(unread)
-        made = _parse_time((revision.get("metadata") or {}).get("creationTimestamp"))
-        recorded = _parse_time(record.get("created_at"))
-        if made is None or recorded is None:
+        before = self._made_before(revision, record)
+        if before is None:
             raise KitError(
                 f"when {name} was created couldn't be told from {record['id']}'s time: nothing is closed"
             )
-        if made < recorded:
+        if before:
             raise KitError(
                 f"{name} was created before {record['id']} was recorded: it is an earlier deploy's, "
                 "so nothing is closed. --expect-revision names the revision this deploy made"
@@ -5536,8 +5909,9 @@ class Run:
     def _reconciled_mode(self) -> int:
         """The scenario a person reconciled (`--scenario`: its name, or its record's id),
         of this tag and still in flight, is recorded done: NOTRUN, or FAIL when an earlier
-        run had found it FAIL, which stands. Bound to that one scenario: a later one of the
-        same tag is never cleared by an earlier inspection."""
+        run had found it FAIL, which stands. One that ended with its cleanup still due is
+        recorded cleaned up, its outcome unchanged. Bound to that one scenario: a later one
+        of the same tag is never cleared by an earlier inspection."""
         wanted = self.args.scenario
         if not wanted:
             raise KitError(
@@ -5548,7 +5922,10 @@ class Run:
                 (path, record)
                 for path, record in self._feature_records()
                 if record.get("tag") == self.tag
-                and _in_flight(record.get("feature"))
+                and (
+                    _in_flight(record.get("feature"))
+                    or self._cleanup_due(record.get("feature") or {})
+                )
                 and wanted == (record["feature"].get("name") or record.get("id"))
             ]
             if not found:
@@ -5557,6 +5934,15 @@ class Run:
                     "nothing to reconcile (it changed, or was reconciled already)"
                 )
             for path, record in found:
+                if not _in_flight(record["feature"]):
+                    record["feature"]["cleanup"] = "done"
+                    self._save(path, record)
+                    self._emit(
+                        "RECORD",
+                        f"{record['id']}: the feature's cleanup is recorded done (by a person); its "
+                        "outcome is unchanged",
+                    )
+                    continue
                 known = record["feature"].pop("known_outcome", None) == FAIL
                 record["feature"].update(
                     state="done",
@@ -5664,6 +6050,12 @@ class Run:
     def _not_a_pass(self) -> None:
         notrun = [r for r in self.results if r.required and r.status == NOTRUN]
         retry = any("retry after" in r.detail for r in notrun)
+        settles = self._settles()
+        again = ["--tag", self.tag, *([] if settles else ["--no-feature"])]
+        settling = (
+            "   Without --no-feature, it settles the scenario this deploy's record holds (its "
+            "reconcile, or its cleanup again), and never starts another."
+        )
         self._say_next(
             "NOT A PASS: nothing failed, but a required check didn't run. Never roll back on it.",
             "1. Report the NOTRUN ids and their causes:",
@@ -5671,7 +6063,8 @@ class Run:
             "2. Wait for the cause to clear: "
             + ("the Retry-After above, or " if retry else "")
             + "15 minutes.",
-            f"3. Re-run once: {self._cmd('--tag', self.tag, '--no-feature', *self._expected())}",
+            f"3. Re-run once: {self._cmd(*again, *self._this_deploy())}",
+            *([settling] if settles else []),
             "   The recorded feature outcome carries over; a feature that never ran isn't re-run without the owner's word.",
             "4. A definitive FAIL on that re-run starts the failure procedure its NEXT lines print. Still not a pass: report and leave.",
         )
@@ -5826,7 +6219,7 @@ class Run:
         if self._recorded_outcome() == FAIL and self._no_incident():
             self._say_next(
                 "The feature FAIL recorded for this deploy still stands, with no incident: run",
-                f"{self._cmd('--tag', self.tag, '--no-feature', *self._expected())}, and do what its NEXT lines say.",
+                f"{self._cmd('--tag', self.tag, '--no-feature', *self._this_deploy())}, and do what its NEXT lines say.",
             )
 
     def _open_incident(self, failing: list[Result], part: str) -> None:
@@ -5911,6 +6304,16 @@ class Run:
             safe, reasons = False, [*reasons, missing]
         if running := self._running_reasons():
             safe, reasons = False, [*reasons, *running]
+        if new_revision and any(
+            r.get("app") == self.app.name
+            # One abandoned since counts: its deploy may have run all the same.
+            and new_revision
+            in [(r.get(at) or {}).get("revision") for at in ("serving", "deployed")]
+            and str(r.get("created_at")) > str(record.get("created_at"))
+            for _, r in self.state_dir.records(self.env_name)
+        ):
+            again = f"a later deploy was recorded while {new_revision} served"
+            safe, reasons = False, [*reasons, again]
         return safe, reasons
 
     def _running_reasons(self) -> list[str]:
@@ -6019,16 +6422,19 @@ class Run:
             elif event == "stopped":
                 if state not in ("rolled-back", "stopped"):
                     self._set_incident(path, incident, "stopped", "set by the session")
+                now = "rolled-back already" if state == "rolled-back" else "stopped"
                 say(
-                    f"incident {incident_id} is stopped: report it and push. Nothing more happens by itself."
+                    f"incident {incident_id} is {now}: report it and push. Nothing more happens by itself."
                 )
             elif event == "rolled-back":
-                if state != "rolling-back":
+                if state not in ("rolling-back", "rolled-back"):
                     raise KitError(
                         f"incident {incident_id} is {state}, not rolling-back"
                     )
-                why = "the rollback and its smoke passed"
-                self._set_incident(path, incident, "rolled-back", why)
+                if state == "rolling-back":  # a repeat only prints the report again
+                    self._must_be_restored(incident)
+                    why = "the rollback and its smoke passed"
+                    self._set_incident(path, incident, "rolled-back", why)
                 say(
                     f"report: ROLLED BACK: {self.app.name} {self.env_name} from {incident.get('tag')} "
                     f"to {incident.get('target_tag') or incident.get('target_revision')}, with the smoke's RESULT lines; push."
@@ -6040,6 +6446,51 @@ class Run:
                     "an incident event is show, discussing, wake, rolled-back or stopped"
                 )
             return 0
+
+    def _must_be_restored(self, incident: dict) -> None:
+        """`rolled-back` is recorded only once the rollback's target is seen serving (where
+        the environment says what serves). Uncertain is a refusal: nothing is changed."""
+        if self.env.serving is None:
+            return
+        serving = self._serving()
+        revision = getattr(serving, "revision", None)
+        tag = getattr(serving, "tag", None)
+        if self.app.rollback and self.app.rollback.target == "revision":
+            target = incident.get("target_revision")
+            restored = bool(target) and revision == target
+        else:
+            target = incident.get("target_tag")
+            restored = (bool(target) and tag == target) and revision != incident.get(
+                "new_revision"
+            )
+        if restored:
+            return
+        what = (
+            f"{revision} ({tag or 'unknown tag'}) serves"
+            if revision
+            else "what serves couldn't be read"
+        )
+        stopped = self._cmd("--incident", incident["id"], "stopped")
+        raise KitError(
+            f"{what}, and the rollback's target is {_safe_word(target, 120)}: the incident is unchanged\n"
+            f"If the target isn't restored, run `{stopped}` and report it; never a second rollback"
+        )
+
+    def _expect_restored(self, incident: dict) -> tuple[list[str], list[str]]:
+        """(--expect-revision for the smoke of the restored release, a line when only the
+        rollback's own run can name its revision). None where the flag would be refused."""
+        if self.env.serving is None or any(
+            c.id == REVISION_CHECK for c in self.app.checks
+        ):
+            return [], []
+        if self.app.rollback.target == "revision":
+            target = incident.get("target_revision")
+            return (["--expect-revision", target] if target else []), []
+        if isinstance(self.env.serving, VersionEndpoint):
+            return [], []
+        return [], [
+            "    Add --expect-revision with the revision that command's deploy made, if its run names one."
+        ]
 
     def _wake(self, path: Path, incident: dict) -> int:
         say = self._say_next
@@ -6129,18 +6580,21 @@ class Run:
         why = "the clock ran out with no message"
         self._set_incident(path, incident, "rolling-back", why)
         target = incident.get("target_tag") or "<target tag>"
+        expected, by_hand = self._expect_restored(incident)
         say(
             "8.1 The incident is rolling-back. Run the rollback command now, and wait for it to finish:"
         )
         self._emit("COMMAND", incident.get("command") or "none declared")
         say(
-            f"8.2 Then run: {self._cmd('--tag', target, '--no-feature')}",
+            f"8.2 Then run: {self._cmd('--tag', target, '--no-feature', *expected)}",
+            *by_hand,
             "    If it exits 3 because slauth didn't answer, wait 5 minutes and run it once more: that isn't",
             "    the restored release failing. Its second result is the one that counts below.",
             "8.3 The command finished and that smoke didn't fail (exit 0, or exit 3 with only the feature",
-            f"    not run): report `ROLLED BACK: {self.app.name} {self.env_name} from {incident.get('tag')} to {target}` with",
-            f"    the smoke's RESULT lines, push, and run `{self._cmd('--incident', incident_id, 'rolled-back')}`.",
-            "8.4 The command failed, or that smoke failed or couldn't run: report it, push, and run",
+            f"    not run): run `{self._cmd('--incident', incident_id, 'rolled-back')}`. It checks that",
+            f"    the target serves. Only then report `ROLLED BACK: {self.app.name} {self.env_name} from {incident.get('tag')} to {target}`",
+            "    with the smoke's RESULT lines, and push.",
+            "8.4 The command failed, that smoke failed or couldn't run, or 8.3 was refused: report it, push, and run",
             f"    `{self._cmd('--incident', incident_id, 'stopped')}`. Never a second rollback.",
         )
         return 0

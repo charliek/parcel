@@ -57,6 +57,7 @@ with contextlib.suppress(ImportError):  # the fakes work without the kit beside 
     import slsmoke
 
     slsmoke.SYNC = False
+    slsmoke.TESTING = True
 
 __all__ = [
     "FakeApp",
@@ -397,7 +398,8 @@ class FakeSlauth(FakeServer):
       code on the redirect); `rotate` (refresh rotates, default True); `expires_in`;
       `loopback_is_web` (an http(s) redirect on 127.0.0.1 or ::1 is an ordinary web app's,
       silent and with CORS, not a desktop app's screened one: default False, as slauth
-      does; a connector is screened either way).
+      does; a connector is screened either way. `authorize_token` on such a redirect still
+      wants the consent screen: sign in there with `follow_app_login`).
     """
 
     def __init__(
@@ -1312,6 +1314,7 @@ class FakeRunner:
         latest_ready=None,
         configured="True",
         template=None,
+        generation=None,
     ):
         """gcloud answers for one Cloud Run service with `revision` at 100%, its image
         `digest`, readiness, and the artifact tags per digest (`tags`: digest -> [tag]).
@@ -1321,19 +1324,24 @@ class FakeRunner:
         default), `latest_ready` the latest ready one (the same), `observed` whether the
         service's last change is observed, `configured` its ConfigurationsReady condition
         ("False" for a template that failed, maybe before it made a revision; None for no
-        such condition), and `template` the revision name the template gives, if any."""
+        such condition), `template` the revision name the template gives, if any, and
+        `generation` the service's (7 with `images`, else none): every change to a service
+        adds one."""
         tags = dict(tags or {})
         described = {
             "status": {"traffic": [{"revisionName": revision, "percent": 100}]}
         }
+        if images is not None and generation is None:
+            generation = 7
+        if generation is not None:
+            described["metadata"] = {"generation": generation}
         if images is not None:
             containers = [{"image": image} for image in images]
-            described["metadata"] = {"generation": 7}
             described["spec"] = {"template": {"spec": {"containers": containers}}}
             if template is not None:
                 described["spec"]["template"]["metadata"] = {"name": template}
             described["status"].update(
-                observedGeneration=7 if observed else 6,
+                observedGeneration=generation if observed else generation - 1,
                 latestCreatedRevisionName=latest or revision,
                 latestReadyRevisionName=latest_ready or revision,
                 conditions=[{"type": "Ready", "status": "True"}]
