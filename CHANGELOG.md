@@ -5,7 +5,7 @@
 Parcel can sign its sign-in at slauth, the first step to slauth requiring it
 (slauth's plan 033). No migration. One new optional environment variable,
 `AUTH_<ID>_CLIENT_KEY`; without it nothing changes. Production sets it: the
-deploy needs the secret `prod-parcel-slauth-client-key` (it exists).
+deploy needs version 1 of the secret `prod-parcel-slauth-client-key` (it exists).
 
 ### Added
 - Sign-in: with `AUTH_<ID>_CLIENT_KEY` set (a PKCS#8 PEM, Ed25519 or P-256),
@@ -27,6 +27,9 @@ deploy needs the secret `prod-parcel-slauth-client-key` (it exists).
 
 ### Maintenance
 - stridelabs-rust v0.14.0.
+- The slauth client key is deployed as a numbered secret version
+  (`SLAUTH_CLIENT_KEY_VERSION` in `deploy/env.*`), so a new version reaches the
+  service only by a reviewed change and a deploy.
 - Deploys accept only a release tag (`vYYYY.MM.DD` or `vYYYY.MM.DD.N`);
   `deploy.sh` refuses anything else before it calls Google Cloud.
 - The post-deploy smoke is on kit version 4: it matches a release tag that is an
