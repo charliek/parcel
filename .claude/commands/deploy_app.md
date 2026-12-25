@@ -212,9 +212,9 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      `discussing`: run
      `scripts/smoke.py production --incident <incident id> rolling-back` before
      it, and follow the steps it prints. If it was already run by hand, smoke
-     the restored release first
-     (`scripts/smoke.py production --tag <target tag> --expect-revision <target revision> --no-feature`),
-     and run `rolled-back` only if that smoke didn't fail (`rolled-back` checks
+     the restored release first, as
+     the kit's step 8.2 does (the target's tag, its revision as the expected one,
+     `--no-feature`), and run `rolled-back` only if that smoke didn't fail (`rolled-back` checks
      what serves, not that a smoke ran); if it failed or couldn't run, run
      `stopped` and report. On a `stopped` incident the kit records no rollback:
      report what the owner had done and the smoke of it.
