@@ -287,8 +287,20 @@ The write tier publishes a private one-file page titled `smoke-<run id>`,
 fetches it from the content origin, adds a version, then deletes it and
 confirms it is gone. Left behind: at most two content-addressed blobs, until
 GC collects them. A run also deletes the smoke user's own stale `smoke-*`
-pages (at most five, older than 15 minutes). It writes `.smoke/` in the main
-checkout (the summary JSON, deployment records) and nothing else.
+pages (at most five, older than 15 minutes). On this machine it writes only its
+state directory and, in `--setup`, `smoke-users.toml`.
+
+**State** (deployment records, locks, incidents, summary JSON) is in
+`~/.local/state/slsmoke/parcel/`, outside every checkout, so a worktree session
+can use `--record`. A session sandboxed to its worktree needs write access to
+that directory. `smoke-users.toml` stays in the main checkout.
+
+Kits 1 to 5 kept the state in `.smoke/` of the main checkout. Kit 6 still reads
+it, and finishes a deploy or an incident recorded there, but makes no new file in
+it. parcel has no staging, so there is no staging pass to repeat: the local smoke
+runs before every deploy. A kit 5 checkout doesn't see kit 6's files, locks
+included: until every session of parcel has kit 6, don't run two of its deploys
+or smokes at once, and don't go back to kit 5.
 
 Until a release with `LOG_FORMAT=cloud` is deployed, parcel's own log lines
 carry no `severity`, and `logs.errors` prints a `WARN` saying so: it sees only

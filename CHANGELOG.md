@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changes
+- The post-deploy smoke is on kit version 6. Its deployment records, locks,
+  incidents and summaries are in `~/.local/state/slsmoke/parcel/`, outside every
+  checkout, so a worktree session can record a deploy. `/deploy_app` records a
+  rollback the owner orders with `--incident <id> rolling-back`.
+
 ## v2026.12.25
 
 Parcel can sign its sign-in at slauth, the first step to slauth requiring it
