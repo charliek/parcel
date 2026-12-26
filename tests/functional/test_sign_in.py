@@ -453,7 +453,8 @@ def test_a_login_is_for_one_profile_and_one_server(cli: Cli, server: Server, two
     # The same profile at another server, which has a provider of its own.
     elsewhere = Cli(server=server, home=cli.home)
     refused = elsewhere.run("whoami", check=False)
-    assert refused.returncode == 3 and "run `parcel login`" in refused.stderr
+    assert refused.returncode == 3
+    assert f"run `parcel login --server {server.app_url}`" in refused.stderr
     third = unique_email("Cyd Elsewhere")
     # This one doesn't take its provider's word for an address, so a person
     # comes by the web first.

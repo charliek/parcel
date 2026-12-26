@@ -204,14 +204,20 @@ fn open_private(path: &Path) -> std::io::Result<fs::File> {
 }
 
 /// Parse and normalize a server URL: http(s) only, no query or fragment, no
-/// trailing slash. A path prefix (`https://host/parcel`) is kept.
+/// trailing slash. A path prefix (`https://host/parcel`) is kept. One with a
+/// name or password is refused, unquoted: the address is shown in many places.
 pub fn parse_server(input: &str) -> Result<Url> {
     let trimmed = input.trim();
     let mut url = Url::parse(trimmed).map_err(|e| {
         error::usage(format!(
-            "invalid server URL {trimmed:?}: {e} (expected e.g. {DEFAULT_SERVER})"
+            "invalid server URL: {e} (expected e.g. {DEFAULT_SERVER})"
         ))
     })?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(error::usage(
+            "invalid server URL: it must not contain a user name or password",
+        ));
+    }
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err(error::usage(format!(
             "invalid server URL {trimmed:?}: must be an http:// or https:// URL"
@@ -353,8 +359,31 @@ impl Settings {
             && self.own_server().is_some_and(|own| own == self.server)
     }
 
-    /// What to run to sign in with this profile.
+    /// What to run to sign in with this profile at the server in effect, which
+    /// is named when it isn't the one a plain `parcel login` would take.
     pub fn login_command(&self) -> String {
+        if self.own_server().as_ref() == Some(&self.server) {
+            self.login_command_anywhere()
+        } else {
+            self.login_command_here()
+        }
+    }
+
+    /// [`Settings::login_command`], always with the server: `PARCEL_SERVER`
+    /// may be set, and a plain `parcel login` goes by it.
+    pub fn login_command_here(&self) -> String {
+        let server = self.server_display();
+        // People paste this into a shell, and a path may hold `&`.
+        let plain = |c: char| c.is_ascii_alphanumeric() || ":/.-_~%".contains(c);
+        let server = if server.chars().all(plain) {
+            server
+        } else {
+            format!("'{}'", server.replace('\'', r"'\''"))
+        };
+        format!("{} --server {server}", self.login_command_anywhere())
+    }
+
+    fn login_command_anywhere(&self) -> String {
         if self.profile == DEFAULT_PROFILE {
             "parcel login".into()
         } else {
@@ -544,6 +573,20 @@ mod tests {
         assert!(parse_server("ftp://x").is_err());
         assert!(parse_server("parcel.stridelabs.ai").is_err());
         assert!(parse_server("https://x/?a=b").is_err());
+        for secret in [
+            "https://ann:hunter2@x",
+            "https://hunter2@x",
+            "https://:hunter2@x",
+            "ftp://ann:hunter2@x",
+        ] {
+            let err = parse_server(secret).unwrap_err().to_string();
+            assert!(
+                err.contains("password") && !err.contains("hunter2"),
+                "{err}"
+            );
+        }
+        let err = parse_server("https://ann:hunter2@x:bad").unwrap_err();
+        assert!(!format!("{err:#}").contains("hunter2"), "{err:#}");
     }
 
     #[test]
@@ -582,6 +625,30 @@ mod tests {
         let err = other.not_logged_in().to_string();
         assert!(
             err.contains("is logged in to http://localhost:8106"),
+            "{err}"
+        );
+        // Following the advice has to sign in where the command failed.
+        assert!(
+            err.ends_with("run `parcel login --server https://evil.example`"),
+            "{err}"
+        );
+        let odd = resolve(Some("https://evil.example/a&b'c"), "default", None).unwrap();
+        assert_eq!(
+            odd.login_command(),
+            r"parcel login --server 'https://evil.example/a&b'\''c'"
+        );
+        // zsh takes brackets for a pattern.
+        let v6 = resolve(Some("http://[::1]:8106"), "default", None).unwrap();
+        assert_eq!(
+            v6.login_command(),
+            "parcel login --server 'http://[::1]:8106'"
+        );
+        let err = resolve(Some("https://evil.example"), "fresh", None)
+            .unwrap()
+            .not_logged_in()
+            .to_string();
+        assert!(
+            err.ends_with("run `parcel login --profile fresh --server https://evil.example`"),
             "{err}"
         );
 
@@ -623,5 +690,44 @@ mod tests {
             now.profiles["staging"].server.as_deref(),
             Some("https://changed.example")
         );
+    }
+
+    /// The token is judged by the server it is saved with now, not by the one
+    /// this command read when it started.
+    #[test]
+    fn set_server_drops_a_token_that_came_from_another_server_meanwhile() {
+        let (_dir, store) = store();
+        store.save(&sample()).unwrap();
+        let begun = Settings::resolve(None, "default", None, store.clone()).unwrap();
+        let mut other = Settings::resolve(None, "default", None, store.clone()).unwrap();
+        other
+            .update_profile(|p| p.server = Some("https://changed.example".into()))
+            .unwrap();
+        let url = begun.server_display();
+        crate::commands::local::config(begun, crate::cli::ConfigCommand::SetServer { url })
+            .unwrap();
+        let now = store.load().unwrap();
+        assert_eq!(
+            now.profiles["default"].server.as_deref(),
+            Some("http://localhost:8106")
+        );
+        assert_eq!(now.profiles["default"].token, None);
+    }
+
+    /// Going back to an older parcel needs it.
+    #[test]
+    fn set_server_keeps_a_token_of_the_same_server() {
+        let (_dir, store) = store();
+        let mut config = sample();
+        let saved = config.profiles.get_mut("default").unwrap();
+        saved.server = Some("http://localhost:8106/".into());
+        let token = saved.token.clone();
+        assert!(token.is_some());
+        store.save(&config).unwrap();
+        let settings = Settings::resolve(None, "default", None, store.clone()).unwrap();
+        let url = "http://localhost:8106".to_string();
+        crate::commands::local::config(settings, crate::cli::ConfigCommand::SetServer { url })
+            .unwrap();
+        assert_eq!(store.load().unwrap().profiles["default"].token, token);
     }
 }

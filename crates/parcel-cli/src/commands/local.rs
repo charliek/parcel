@@ -80,21 +80,26 @@ pub fn config(mut settings: Settings, command: ConfigCommand) -> Result<()> {
         ConfigCommand::SetServer { url } => {
             let server = config::parse_server(&url)?;
             let display = config::server_string(&server);
-            let previous = settings.profile_entry();
-            let previous = previous.server.unwrap_or(config::DEFAULT_SERVER.into());
             let mut note = String::new();
             settings.update_profile(|profile| {
                 // An older parcel's token only works on the server that issued it.
-                if previous != display && profile.token.take().is_some() {
-                    note = format!("Removed the API token an older parcel saved for {previous}.\n");
+                let previous = profile.server.take();
+                let previous =
+                    config::parse_server(previous.as_deref().unwrap_or(config::DEFAULT_SERVER));
+                let previous = previous.ok();
+                if previous.as_ref() != Some(&server) && profile.token.take().is_some() {
+                    let from =
+                        previous.map_or("another server".into(), |p| config::server_string(&p));
+                    note = format!("Removed the API token an older parcel saved for {from}.\n");
                 }
                 profile.server = Some(display.clone());
             })?;
+            settings.server = server;
             // Logins are kept per server: the one at the previous server stays.
-            if !settings.has_login_at(&display) {
+            if !settings.has_login() {
                 note.push_str(&format!(
                     "Run `{}` to sign in to {display}.\n",
-                    settings.login_command()
+                    settings.login_command_here()
                 ));
             }
             output::print(&format!(

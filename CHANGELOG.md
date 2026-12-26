@@ -45,6 +45,9 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   `docker compose rm -sf keycloak`.
 
 ### Changes
+- The command line refuses a server address with a user name or password in it, and
+  its "run `parcel login`" advice names the server where a plain one would sign in
+  somewhere else.
 - With command-line sign-in on, the server also refuses to start with an
   `AUTH_<ID>_RESOURCE` at another address than `PARCEL_APP_ORIGIN`, or with
   `AUTH_<ID>_CLI_SCOPES` without `parcel:read`: no one could sign in with either.

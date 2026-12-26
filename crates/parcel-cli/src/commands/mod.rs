@@ -4,7 +4,7 @@
 mod auth;
 mod comments;
 mod data;
-mod local;
+pub(crate) mod local;
 mod manage;
 mod publish;
 mod read;
