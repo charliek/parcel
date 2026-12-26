@@ -12,14 +12,16 @@ mod common;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use common::{mount_provider, test_config, CLIENT_ID};
+use common::{change_discovery, mount_provider, test_config, CLIENT_ID};
 use jsonwebtoken::jwk::Jwk;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-use parcel_server::auth::oidc::{OidcError, Provider, SignedIn};
+use parcel_server::auth::cookie::LoginTx;
+use parcel_server::auth::provider::Provider;
 use parcel_server::config::{Secret, LOCAL_CLIENT_KEY_THUMBPRINT};
 use serde_json::{json, Value};
 use stridelabs_auth::test_support::TestKey;
 use stridelabs_auth::AssertionSigner;
+use stridelabs_login::web::WebSignedIn;
 use url::form_urlencoded;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -30,11 +32,17 @@ const LOCAL_JWK: &str = r#"{"kty":"OKP","crv":"Ed25519","x":"0K4twcyflXiqtC97dTc
 const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const REDIRECT: &str = "https://parcel.test/auth/callback";
 const NONCE: &str = "n0nce";
+const SECRET: &str = "s3 cret";
+/// `parcel:s3+cret`: each half is form-encoded first (RFC 6749 §2.3.1).
+const SECRET_AS_BASIC: &str = "Basic cGFyY2VsOnMzK2NyZXQ=";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Registration {
     Public,
+    /// With a key.
     Confidential,
+    /// With [`SECRET`], as Okta and Keycloak register parcel.
+    Secret,
 }
 
 /// slauth's token endpoint, as far as client authentication goes.
@@ -59,6 +67,17 @@ impl TokenEndpoint {
         if self.registration == Registration::Public {
             // Whatever else is sent is ignored.
             return (fields.get("client_id") != Some(&CLIENT_ID)).then_some("no client_id");
+        }
+        if self.registration == Registration::Secret {
+            // In the header or in the form, never both (RFC 6749 §2.3).
+            let known = match request.headers.get("authorization") {
+                Some(basic) => basic == SECRET_AS_BASIC && !fields.contains_key("client_secret"),
+                None => {
+                    fields.get("client_id") == Some(&CLIENT_ID)
+                        && fields.get("client_secret") == Some(&SECRET)
+                }
+            };
+            return (!known).then_some("no such client and secret");
         }
         if request.headers.contains_key("authorization") {
             return Some("an Authorization header beside the assertion");
@@ -147,7 +166,10 @@ struct Slauth(MockServer);
 
 impl Slauth {
     async fn start(registration: Registration) -> Self {
-        let server = MockServer::start().await;
+        Self::start_at(MockServer::start().await, registration).await
+    }
+
+    async fn start_at(server: MockServer, registration: Registration) -> Self {
         let endpoint = TokenEndpoint {
             registration,
             issuer: server.uri(),
@@ -172,7 +194,7 @@ impl Slauth {
         config.client_key =
             pem.map(|pem| AssertionSigner::from_pkcs8_pem(CLIENT_ID, self.0.uri(), pem).unwrap());
         config.client_secret = secret.map(|s| Secret(s.into()));
-        Provider::new(config)
+        Provider::new(config, REDIRECT.into(), reqwest::Client::new())
     }
 
     /// The exchanges received, oldest first.
@@ -186,7 +208,12 @@ impl Slauth {
     async fn send(&self, fields: &[(&str, &str)], authorization: Option<&str>) -> Option<String> {
         let mut request = reqwest::Client::new()
             .post(format!("{}/token", self.0.uri()))
-            .form(fields);
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(
+                form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(fields)
+                    .finish(),
+            );
         if let Some(value) = authorization {
             request = request.header("authorization", value);
         }
@@ -195,17 +222,21 @@ impl Slauth {
     }
 }
 
-async fn redeem(provider: &Provider) -> Result<SignedIn, OidcError> {
-    let http = reqwest::Client::new();
-    provider
-        .redeem(&http, REDIRECT, "c0de", "verifier", NONCE)
-        .await
+/// Finish a sign-in whose nonce the fake knows; the error as parcel logs it.
+async fn redeem(provider: &Provider) -> Result<WebSignedIn, String> {
+    let begun: LoginTx = serde_json::from_value(json!({
+        "p": provider.config.id, "s": "st4te", "n": NONCE, "v": "verifier",
+        "r": "/", "x": 4_102_444_800_u64,
+    }))
+    .unwrap();
+    let finished = provider.web.finish(&begun, "code=c0de&state=st4te").await;
+    finished.map_err(|e| provider.explain(&e))
 }
 
 async fn refused(provider: &Provider) -> String {
     match redeem(provider).await {
         Ok(_) => panic!("the exchange was accepted"),
-        Err(e) => e.to_string(),
+        Err(e) => e,
     }
 }
 
@@ -277,7 +308,7 @@ async fn a_signing_parcel_signs_in_whichever_way_it_is_registered() {
         let slauth = Slauth::start(registration).await;
         let signed_in = redeem(&slauth.parcel(Some(LOCAL_KEY), None)).await;
         let signed_in = signed_in.unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(signed_in.identity.email, "ada@example.com");
+        assert_eq!(signed_in.identity.email.as_deref(), Some("ada@example.com"));
 
         let [exchange] = &slauth.exchanges().await[..] else {
             panic!("one exchange")
@@ -330,8 +361,7 @@ async fn without_a_key_the_exchange_is_as_it_was() {
     // A client secret still means Basic, with nothing signed.
     redeem(&slauth.parcel(None, Some("s3cret")))
         .await
-        .err()
-        .expect("the fake's public client needs client_id in the form");
+        .expect_err("the fake's public client needs client_id in the form");
     let exchange = slauth.exchanges().await.pop().unwrap();
     assert!(exchange.headers["authorization"]
         .to_str()
@@ -360,26 +390,70 @@ async fn a_refused_client_is_told_what_to_check() {
     assert!(!error.contains(&assertion), "{error}");
 }
 
+/// A client secret, for providers that register parcel as confidential
+/// without a key (Okta, Keycloak): in the header unless discovery lists the
+/// form alone, and in one place only.
+#[tokio::test]
+async fn a_client_secret_goes_where_the_provider_says() {
+    for (methods, in_the_form) in [
+        (json!(null), false),
+        (json!(["client_secret_basic", "client_secret_post"]), false),
+        (json!(["client_secret_post"]), true),
+    ] {
+        let server = MockServer::start().await;
+        let says = json!({ "token_endpoint_auth_methods_supported": methods });
+        change_discovery(&server, says).await;
+        let slauth = Slauth::start_at(server, Registration::Secret).await;
+        let signed_in = redeem(&slauth.parcel(None, Some(SECRET))).await;
+        let signed_in = signed_in.unwrap_or_else(|e| panic!("{methods}: {e}"));
+        assert_eq!(signed_in.identity.subject, "ada");
+        let sent = slauth.exchanges().await.pop().unwrap();
+        let header = sent
+            .headers
+            .get("authorization")
+            .map(|v| v.to_str().unwrap());
+        if in_the_form {
+            assert_eq!(header, None);
+            assert_eq!(field(&sent, "client_id").as_deref(), Some(CLIENT_ID));
+            assert_eq!(field(&sent, "client_secret").as_deref(), Some(SECRET));
+        } else {
+            assert_eq!(header, Some(SECRET_AS_BASIC));
+            assert_eq!(field(&sent, "client_secret"), None);
+        }
+    }
+    // The hint names the secret's setting, and not its value.
+    let slauth = Slauth::start(Registration::Confidential).await;
+    let error = refused(&slauth.parcel(None, Some("s3cret"))).await;
+    assert_eq!(error, "invalid_client: check AUTH_TEST_CLIENT_SECRET");
+}
+
 /// `invalid_client` is a 400 or a 401 (slauth moved it); any other error
 /// with the same status is not about the key.
 #[tokio::test]
 async fn refusals_are_read_by_error_not_status() {
-    for (status, error, about_the_key) in [
-        (400, "invalid_client", true),
-        (401, "invalid_client", true),
-        (400, "invalid_grant", false),
-        (401, "invalid_grant", false),
-        (400, "invalid_request", false),
-        (503, "temporarily_unavailable", false),
+    for (status, error, says) in [
+        (
+            400,
+            "invalid_client",
+            "invalid_client: check AUTH_TEST_CLIENT_KEY",
+        ),
+        (
+            401,
+            "invalid_client",
+            "invalid_client: check AUTH_TEST_CLIENT_KEY",
+        ),
+        (400, "invalid_grant", "invalid_grant (HTTP 400)"),
+        (401, "invalid_grant", "invalid_grant (HTTP 401)"),
+        (400, "invalid_request", "invalid_request (HTTP 400)"),
+        (503, "temporarily_unavailable", "HTTP 503"),
     ] {
         let answer = ResponseTemplate::new(status).set_body_json(json!({"error": error}));
         let slauth = Slauth::answering(MockServer::start().await, answer).await;
         let message = refused(&slauth.parcel(Some(LOCAL_KEY), None)).await;
-        assert!(message.contains(error), "{message}");
-        assert!(message.contains(&status.to_string()), "{message}");
+        assert!(message.contains(says), "{message}");
         assert_eq!(
             message.contains("AUTH_TEST_CLIENT_KEY"),
-            about_the_key,
+            error == "invalid_client",
             "{message}"
         );
     }

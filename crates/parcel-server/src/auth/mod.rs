@@ -2,8 +2,8 @@
 //!
 //! Three ways in, one result ([`AuthUser`]):
 //!
-//! * a web session cookie, issued at `/auth/callback` after an OIDC sign-in
-//!   (see [`oidc`] and [`cookie`]) — the web app;
+//! * a web session cookie, issued by a sign-in's callback (see [`provider`]
+//!   and [`cookie`]) — the web app;
 //! * a parcel API token (`pcl_…`) — the CLI and agents;
 //! * under `AUTH_MODE=dev`, no credential at all — a fixed local user.
 //!
@@ -13,7 +13,7 @@
 //! not a public view, so the client learns it was signed out.
 
 pub mod cookie;
-pub mod oidc;
+pub mod provider;
 
 use std::sync::LazyLock;
 
@@ -36,8 +36,8 @@ use crate::state::AppState;
 pub static TOKEN_FORMAT: LazyLock<PatFormat> =
     LazyLock::new(|| PatFormat::new("pcl_").expect("`pcl_` is a valid token prefix"));
 
-/// Parcel's name in the `User-Agent` of the requests stridelabs-auth makes
-/// to a provider (its key fetches), so the provider's log shows which app
+/// Parcel's name in the `User-Agent` of the key fetches stridelabs-auth makes
+/// at a provider (for sign-in and for `/mcp`), so the provider's log shows which app
 /// asked: slauth reads it to see who still uses a shape it is retiring.
 pub static APP_NAME: LazyLock<AppName> =
     LazyLock::new(|| AppName::new("parcel").expect("`parcel` is a valid app name"));
@@ -141,7 +141,8 @@ async fn authenticate(parts: &Parts, state: &AppState) -> Result<Option<AuthUser
 /// The signed-in browser, if its session cookie is present and usable.
 async fn session_user(parts: &Parts, state: &AppState) -> Result<Option<AuthUser>, AuthRejection> {
     let config = &state.config;
-    let Some(raw) = cookie::read(&parts.headers, cookie::names(config).session) else {
+    let cookie = cookie::session(config);
+    let Some(raw) = cookie.read(&parts.headers) else {
         return Ok(None);
     };
     // Only the app's own pages (and top-level navigations someone typed or
@@ -157,7 +158,7 @@ async fn session_user(parts: &Parts, state: &AppState) -> Result<Option<AuthUser
     }
     let ended = || AuthRejection {
         error: AppError::Unauthorized("your session has ended; sign in again".into()),
-        clear_cookie: Some(cookie::clear_session(config)),
+        clear_cookie: Some(cookie.clear()),
     };
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let session = cookie::open_session(config, raw, now).ok_or_else(ended)?;

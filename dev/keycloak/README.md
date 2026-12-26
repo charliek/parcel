@@ -29,6 +29,9 @@ AUTH_KEYCLOAK_LABEL="EU office (Keycloak)"
 AUTH_KEYCLOAK_ALLOWED_DOMAINS=eu.example.com
 ```
 
-(`http://` issuers are accepted only with `APP_ENV=development`.) Realm
+(`http://` issuers are accepted only with `APP_ENV=development`, and only on this
+machine: `localhost` or a loopback address.) The realm has both of Parcel's
+callback addresses: `/auth/callback`, for Keycloak listed first or alone, and
+`/auth/callback/keycloak`, for Keycloak after another provider, as above. Realm
 changes in the JSON apply only to a fresh container:
 `docker compose rm -sf keycloak` first.

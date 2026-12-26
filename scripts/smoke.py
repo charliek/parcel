@@ -234,7 +234,7 @@ def sign_in_web(run) -> None:
         # The environment's API resource as slauth registers it (apps.yaml): the declared
         # origin's, not --url's, since a bare local stack still names parcel's local API
         # (slauth registers https resources only). parcel would sign in without it
-        # (auth/oidc.rs), so it is checked here.
+        # (it is optional there), so it is checked here.
         "resource": run.env.url + "/api",
     }
     for field, value in expected.items():

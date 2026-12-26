@@ -604,7 +604,7 @@ class Server:
         provider: str = "test",
         return_to: str = "/",
     ) -> httpx.Response:
-        """``/auth/login`` → the provider → ``/auth/callback``, by hand.
+        """``/auth/login`` → the provider → its callback address, by hand.
         Returns the server's last answer: the callback's redirect, or the
         login's when it never reached the provider."""
         params = {"provider": provider, "return_to": return_to}
@@ -618,7 +618,10 @@ class Server:
         at_provider = httpx.get(authorize, timeout=30)  # its own origin: no parcel cookies
         assert at_provider.status_code == 302, at_provider.text
         callback = at_provider.headers["location"]
-        assert callback.startswith(f"{self.app_url}/auth/callback?"), callback
+        # The first provider's address; each further one has its own.
+        first = next(iter(self.idp.tenants))
+        path = "/auth/callback" if provider == first else f"/auth/callback/{provider}"
+        assert callback.startswith(f"{self.app_url}{path}?"), callback
         answer = browser.get(callback)
         assert answer.status_code == 303, answer.text
         return answer

@@ -1679,6 +1679,7 @@ dependencies = [
  "serde",
  "serde-transcode",
  "serde_json",
+ "stridelabs-login",
  "tempfile",
  "time",
  "tokio",
@@ -1721,15 +1722,16 @@ dependencies = [
  "stridelabs-config",
  "stridelabs-gcp",
  "stridelabs-http",
+ "stridelabs-login",
  "stridelabs-mcp",
  "stridelabs-observability",
  "stridelabs-postgres",
  "stridelabs-testing",
- "subtle",
  "tempfile",
  "thiserror",
  "time",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tower",
  "tower-http 0.7.1",
@@ -2780,8 +2782,8 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stridelabs-auth"
-version = "0.14.0"
-source = "git+https://github.com/charliek/stridelabs-rust.git?tag=v0.14.0#4dffc5c13c65148b1e48267313ca0b20a9e9dba4"
+version = "0.14.2"
+source = "git+https://github.com/charliek/stridelabs-rust.git?rev=a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01#a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2803,8 +2805,8 @@ dependencies = [
 
 [[package]]
 name = "stridelabs-config"
-version = "0.14.0"
-source = "git+https://github.com/charliek/stridelabs-rust.git?tag=v0.14.0#4dffc5c13c65148b1e48267313ca0b20a9e9dba4"
+version = "0.14.2"
+source = "git+https://github.com/charliek/stridelabs-rust.git?rev=a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01#a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01"
 dependencies = [
  "serde",
  "serde_json",
@@ -2815,8 +2817,8 @@ dependencies = [
 
 [[package]]
 name = "stridelabs-gcp"
-version = "0.14.0"
-source = "git+https://github.com/charliek/stridelabs-rust.git?tag=v0.14.0#4dffc5c13c65148b1e48267313ca0b20a9e9dba4"
+version = "0.14.2"
+source = "git+https://github.com/charliek/stridelabs-rust.git?rev=a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01#a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2835,8 +2837,8 @@ dependencies = [
 
 [[package]]
 name = "stridelabs-http"
-version = "0.14.0"
-source = "git+https://github.com/charliek/stridelabs-rust.git?tag=v0.14.0#4dffc5c13c65148b1e48267313ca0b20a9e9dba4"
+version = "0.14.2"
+source = "git+https://github.com/charliek/stridelabs-rust.git?rev=a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01#a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01"
 dependencies = [
  "anyhow",
  "axum",
@@ -2855,9 +2857,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "stridelabs-login"
+version = "0.14.2"
+source = "git+https://github.com/charliek/stridelabs-rust.git?rev=a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01#a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "http",
+ "rand",
+ "reqwest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "stridelabs-auth",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "stridelabs-mcp"
-version = "0.14.0"
-source = "git+https://github.com/charliek/stridelabs-rust.git?tag=v0.14.0#4dffc5c13c65148b1e48267313ca0b20a9e9dba4"
+version = "0.14.2"
+source = "git+https://github.com/charliek/stridelabs-rust.git?rev=a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01#a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01"
 dependencies = [
  "axum",
  "futures",
@@ -2878,8 +2902,8 @@ dependencies = [
 
 [[package]]
 name = "stridelabs-observability"
-version = "0.14.0"
-source = "git+https://github.com/charliek/stridelabs-rust.git?tag=v0.14.0#4dffc5c13c65148b1e48267313ca0b20a9e9dba4"
+version = "0.14.2"
+source = "git+https://github.com/charliek/stridelabs-rust.git?rev=a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01#a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01"
 dependencies = [
  "http",
  "rand",
@@ -2893,8 +2917,8 @@ dependencies = [
 
 [[package]]
 name = "stridelabs-postgres"
-version = "0.14.0"
-source = "git+https://github.com/charliek/stridelabs-rust.git?tag=v0.14.0#4dffc5c13c65148b1e48267313ca0b20a9e9dba4"
+version = "0.14.2"
+source = "git+https://github.com/charliek/stridelabs-rust.git?rev=a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01#a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01"
 dependencies = [
  "percent-encoding",
  "sqlx",
@@ -2905,8 +2929,8 @@ dependencies = [
 
 [[package]]
 name = "stridelabs-testing"
-version = "0.14.0"
-source = "git+https://github.com/charliek/stridelabs-rust.git?tag=v0.14.0#4dffc5c13c65148b1e48267313ca0b20a9e9dba4"
+version = "0.14.2"
+source = "git+https://github.com/charliek/stridelabs-rust.git?rev=a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01#a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01"
 dependencies = [
  "axum",
  "http",

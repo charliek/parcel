@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from conftest import MAX_DATA_BYTES, MAX_DATA_VALUE_BYTES, Server, content_token
+from conftest import GCS_EMULATOR, MAX_DATA_BYTES, MAX_DATA_VALUE_BYTES, Server, content_token
 
 PAGE = (
     "<!doctype html><html><head><title>Functional page</title>"
@@ -96,7 +96,7 @@ def test_publish_view_and_serve_multi_file_parcel(server: Server, api: httpx.Cli
         sha = next(f["sha256"] for f in result["version"]["files"] if f["path"] == "index.html")
         name = f"functional/blobs/sha256/{sha[:2]}/{sha}".replace("/", "%2F")
         stored = httpx.get(
-            f"http://localhost:4447/storage/v1/b/{server.bucket}/o/{name}?alt=media"
+            f"{GCS_EMULATOR}/storage/v1/b/{server.bucket}/o/{name}?alt=media"
         )
         assert stored.status_code == 200
         assert stored.text == PAGE

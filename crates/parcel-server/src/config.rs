@@ -13,8 +13,10 @@ use anyhow::{anyhow, Result};
 use parcel_types::Limits;
 use stridelabs_auth::AssertionSigner;
 use stridelabs_config::validate::Errors;
+use stridelabs_login::web::{ClientAuth, WebClient};
+use stridelabs_login::ConfigError;
 pub use stridelabs_observability::LogFormat;
-use url::Url;
+use url::{Host, Url};
 
 /// Deployment environment. Gates the dev-auth guard, Swagger UI, log format
 /// defaults and the content-signing-key requirement.
@@ -102,6 +104,44 @@ impl ProviderConfig {
     /// The variable that sets `suffix` for this provider (`AUTH_<ID>_…`).
     pub fn env_var(&self, suffix: &str) -> String {
         provider_var(&self.id, suffix)
+    }
+
+    /// Parcel's registration at this provider, for the shared sign-in client;
+    /// or the suffix of the setting that can't be right, and why.
+    pub fn web_client(
+        &self,
+        callback_url: String,
+    ) -> Result<WebClient, (&'static str, ConfigError)> {
+        let build = || {
+            let auth = match (&self.client_key, &self.client_secret) {
+                (Some(signer), _) => ClientAuth::Assertion(signer.clone()),
+                (None, Some(secret)) => {
+                    ClientAuth::Secret(stridelabs_login::Secret::new(&secret.0))
+                }
+                (None, None) => ClientAuth::Public,
+            };
+            let client = WebClient::new(&self.issuer, &self.client_id, callback_url, &self.scopes)?
+                .with_auth(auth)?
+                // Some providers put the email only in `userinfo`.
+                .with_userinfo()
+                .with_app_name(&crate::auth::APP_NAME);
+            match &self.resource {
+                Some(resource) => client.with_resource(resource),
+                None => Ok(client),
+            }
+        };
+        build().map_err(|e: ConfigError| {
+            let setting = match e {
+                ConfigError::ClientId => "CLIENT_ID",
+                ConfigError::Scope => "SCOPES",
+                ConfigError::Resource => "RESOURCE",
+                ConfigError::ClientKey { .. } => "CLIENT_KEY",
+                ConfigError::ClientSecret => "CLIENT_SECRET",
+                // The callback address is parcel's own and always a URL.
+                _ => "ISSUER",
+            };
+            (setting, e)
+        })
     }
 
     pub fn allows_domain(&self, domain: &str) -> bool {
@@ -364,7 +404,8 @@ impl Config {
                 "AUTH_MODE=dev is forbidden when APP_ENV=production; use AUTH_MODE=oidc",
             );
         }
-        let providers = parse_providers(&env, app_env, auth_mode, &mut errs);
+        let app_origin = parse_origin(&env, "PARCEL_APP_ORIGIN", &d.app_origin, &mut errs);
+        let providers = parse_providers(&env, app_env, auth_mode, &app_origin, &mut errs);
         let token_login_max_age_days: u64 = env.parse(
             "PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS",
             d.token_login_max_age.map_or(0, |a| a.as_secs() / 86400),
@@ -387,7 +428,6 @@ impl Config {
             (None, None) => d.bind_addr,
         };
 
-        let app_origin = parse_origin(&env, "PARCEL_APP_ORIGIN", &d.app_origin, &mut errs);
         let content_origin =
             parse_origin(&env, "PARCEL_CONTENT_ORIGIN", &d.content_origin, &mut errs);
         if app_origin.host_str() == content_origin.host_str()
@@ -569,9 +609,13 @@ impl Config {
         }
     }
 
-    /// Where providers send people back after sign-in.
-    pub fn auth_callback_url(&self) -> String {
-        format!("{}/auth/callback", self.app_origin_str())
+    /// Where `provider` sends people back after sign-in: `/auth/callback` for
+    /// the first in `AUTH_PROVIDERS`, `/auth/callback/<id>` for each further
+    /// one. Were the address shared, a provider that doesn't say it is the one
+    /// answering could have another's code sent to itself (RFC 9700 §4.4).
+    pub fn auth_callback_url(&self, provider: &str) -> String {
+        let first = self.providers.first().is_some_and(|p| p.id == provider);
+        callback_url(&self.app_origin, provider, first)
     }
 
     /// The MCP server's canonical resource URL: its address, and the
@@ -600,12 +644,6 @@ impl Config {
         mac.update(b"parcel-cookie-v1:");
         mac.update(purpose.as_bytes());
         mac.finalize().into_bytes().to_vec()
-    }
-
-    /// Cookies are `Secure` (and `__Host-`/`__Secure-` prefixed) unless the
-    /// app is served over plain http (local e2e).
-    pub fn secure_cookies(&self) -> bool {
-        self.app_origin.scheme() == "https"
     }
 }
 
@@ -681,12 +719,42 @@ fn provider_var(id: &str, suffix: &str) -> String {
     format!("AUTH_{}_{suffix}", id.to_ascii_uppercase())
 }
 
+fn callback_url(app_origin: &Url, provider: &str, first: bool) -> String {
+    let origin = origin_string(app_origin);
+    if first {
+        format!("{origin}/auth/callback")
+    } else {
+        format!("{origin}/auth/callback/{provider}")
+    }
+}
+
+/// Whether a provider may be at `issuer`: over https, or in development over
+/// plain http on this machine. The shared client refuses http to any other
+/// host too; said here, it is reported with every other bad setting.
+fn issuer_allowed(issuer: &str, app_env: AppEnv) -> bool {
+    let Ok(url) = Url::parse(issuer) else {
+        return false;
+    };
+    let this_machine = match url.host() {
+        Some(Host::Domain(name)) => name == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    match url.scheme() {
+        "https" => true,
+        "http" => app_env == AppEnv::Development && this_machine,
+        _ => false,
+    }
+}
+
 /// `AUTH_PROVIDERS` and each provider's `AUTH_<ID>_*`. Unset means one
 /// provider, `slauth`, configured from the older `SLAUTH_*` variables.
 fn parse_providers<F: Fn(&str) -> Option<String>>(
     env: &Lookup<F>,
     app_env: AppEnv,
     auth_mode: AuthMode,
+    app_origin: &Url,
     errs: &mut Errors,
 ) -> Vec<ProviderConfig> {
     let ids: Vec<String> = match env.get("AUTH_PROVIDERS") {
@@ -735,14 +803,15 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
             continue;
         };
         let issuer = issuer.trim().to_string();
-        match Url::parse(&issuer) {
-            Ok(url)
-                if url.scheme() == "https"
-                    || (url.scheme() == "http" && app_env == AppEnv::Development) => {}
-            _ => errs.push(
+        // Whether every check so far passed: the shared client's own come
+        // last, and only then, so nothing is reported twice.
+        let mut usable = issuer_allowed(&issuer, app_env);
+        if !usable {
+            errs.push(
                 var("ISSUER"),
-                "must be an https URL (http is allowed only in development)",
-            ),
+                "must be an https URL (http is allowed only in development, and only at \
+                 localhost or a loopback address)",
+            );
         }
         let mut allowed_domains = Vec::new();
         for domain in env
@@ -784,11 +853,14 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
                         && url.fragment().is_none()
                         && (url.scheme() == "https"
                             || (url.scheme() == "http" && app_env == AppEnv::Development)) => {}
-                _ => errs.push(
-                    var("RESOURCE"),
-                    "must be an https URL in canonical form, without a fragment \
-                     (http is allowed only in development)",
-                ),
+                _ => {
+                    usable = false;
+                    errs.push(
+                        var("RESOURCE"),
+                        "must be an https URL in canonical form, without a fragment \
+                         (http is allowed only in development)",
+                    );
+                }
             }
         }
         let client_id = client_id.trim().to_string();
@@ -822,7 +894,7 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
                 }
             }
         });
-        providers.push(ProviderConfig {
+        let provider = ProviderConfig {
             label: env.get(&var("LABEL")).unwrap_or_else(|| id.clone()),
             issuer,
             client_id,
@@ -836,7 +908,14 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
             provider_logout,
             resource,
             id,
-        });
+        };
+        if usable {
+            let callback = callback_url(app_origin, &provider.id, providers.is_empty());
+            if let Err((setting, e)) = provider.web_client(callback) {
+                errs.push(provider.env_var(setting), e.to_string());
+            }
+        }
+        providers.push(provider);
     }
     if auth_mode == AuthMode::Oidc && providers.is_empty() {
         errs.push(
@@ -1221,6 +1300,13 @@ NsudtpACJsGQkwrNEb6vZKa+aGtS0iDhU6Do9jv8fLjlmnpUBDUJa3kI\n\
             "secrets stay out of Debug"
         );
         assert_eq!(c.provider("keycloak").unwrap().label, "keycloak");
+        // The first keeps the plain address, whatever it is called.
+        let app = c.app_origin_str();
+        assert_eq!(c.auth_callback_url("okta"), format!("{app}/auth/callback"));
+        assert_eq!(
+            c.auth_callback_url("keycloak"),
+            format!("{app}/auth/callback/keycloak")
+        );
         assert!(
             c.domain_can_sign_in("anything.eu"),
             "keycloak takes any domain"
@@ -1260,6 +1346,55 @@ NsudtpACJsGQkwrNEb6vZKa+aGtS0iDhU6Do9jv8fLjlmnpUBDUJa3kI\n\
         .unwrap_err()
         .to_string();
         assert!(err.contains("must be an https URL"), "{err}");
+    }
+
+    /// Any other http host would be refused by the shared client later, apart
+    /// from the other errors.
+    #[test]
+    fn plain_http_issuers_are_on_this_machine_and_in_development() {
+        let issuer = |env: &str, issuer: &str| {
+            load(&[
+                ("APP_ENV", env),
+                ("PARCEL_CONTENT_SIGNING_KEY", &"k".repeat(40)),
+                ("AUTH_PROVIDERS", "kc"),
+                ("AUTH_KC_ISSUER", issuer),
+                ("AUTH_KC_CLIENT_ID", "parcel"),
+            ])
+        };
+        let here = ["http://localhost:1", "http://127.0.0.1:1", "http://[::1]:1"];
+        for ok in here {
+            let c = issuer("development", ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+            assert_eq!(c.providers[0].issuer, ok);
+        }
+        let elsewhere = ["http://x.localhost", "http://keycloak:8080"];
+        let refused = elsewhere
+            .map(|i| ("development", i))
+            .into_iter()
+            .chain(here.map(|i| ("production", i)));
+        for (env, bad) in refused {
+            let err = issuer(env, bad).unwrap_err().to_string();
+            let why = "AUTH_KC_ISSUER: must be an https URL (http is allowed only in \
+                       development, and only at localhost or a loopback address)";
+            assert!(err.contains(why), "{env}, {bad}: {err}");
+            assert_eq!(err.matches("AUTH_KC_ISSUER").count(), 1, "once: {err}");
+        }
+    }
+
+    /// What the shared client would refuse stops the start here, by name and
+    /// beside the other errors.
+    #[test]
+    fn settings_no_sign_in_could_use_are_refused_by_name() {
+        for (setting, value) in [
+            ("AUTH_SLAUTH_ISSUER", "https://auth.example/?realm=a"),
+            ("AUTH_SLAUTH_CLIENT_ID", "par cel"),
+            ("AUTH_SLAUTH_SCOPES", "email profile"),
+        ] {
+            let err = load(&[(setting, value), ("LOG_FORMAT", "xml")])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(&format!("{setting}: ")), "{setting}: {err}");
+            assert!(err.contains("LOG_FORMAT: "), "{err}");
+        }
     }
 
     #[test]

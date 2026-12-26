@@ -18,7 +18,9 @@
       "serviceAccountsEnabled": false,
       "redirectUris": [
         "https://parcel.local.stridelabs.ai/auth/callback",
-        "http://localhost:18110/auth/callback"
+        "https://parcel.local.stridelabs.ai/auth/callback/keycloak",
+        "http://localhost:18110/auth/callback",
+        "http://localhost:18110/auth/callback/keycloak"
       ],
       "webOrigins": [],
       "attributes": {

@@ -99,20 +99,30 @@ sharing").
 At the provider, register a **web application** (confidential client,
 authorization code flow; PKCE is used either way):
 
-- sign-in redirect URI: `https://<app domain>/auth/callback`
+- sign-in redirect URI: `https://<app domain>/auth/callback` at the **first**
+  provider in `AUTH_PROVIDERS`, `https://<app domain>/auth/callback/<id>` at each
+  further one (`<id>` as in `AUTH_PROVIDERS`). One address for all would let one
+  provider have another's code sent to itself. Changing which provider is first
+  changes these addresses: register the new ones before that deploy
 - post-logout redirect URI `https://<app domain>/` — only needed with
   `AUTH_<ID>_PROVIDER_LOGOUT=true`
 - scopes `openid email profile`; the ID token (or `userinfo`) must carry
   `email`, marked `email_verified`, unless you set `AUTH_<ID>_TRUST_EMAIL=true`
   for a provider whose emails are all admin-managed.
+- ID tokens signed with RS256 (every provider offers it, and it is the usual
+  default)
+- to authenticate Parcel, a client secret, or a key (`AUTH_<ID>_CLIENT_KEY`)
+  where the provider accepts an assertion whose audience is its **issuer**. Okta
+  wants its token address there, so Okta needs a client secret.
 
 | Provider | Issuer (`AUTH_<ID>_ISSUER`) | Notes |
 |---|---|---|
-| Okta | `https://<org>.okta.com` (org server; a custom server like `…/oauth2/default` works too) | App integration → OIDC → Web Application. Assign it to the people or groups who may sign in. |
+| Okta | `https://<org>.okta.com` (org server; a custom server like `…/oauth2/default` works too) | App integration → OIDC → Web Application, with a client secret. Assign it to the people or groups who may sign in. |
 | Keycloak | `https://<host>/realms/<realm>` | Client authentication on, standard flow, PKCE method S256. `dev/keycloak/` has a local example. |
 | slauth | `https://auth….stridelabs.ai` | The `parcel` client, public for now; no secret. Parcel can sign its code exchange ([The slauth client key](#the-slauth-client-key)), which slauth will come to require. `AUTH_SLAUTH_RESOURCE` (RFC 8707) names Parcel's API: `https://<app domain>/api`, exactly as slauth's `apps.yaml` has it for that environment (`cloud-run-service.yaml` derives it from `APP_DOMAIN`). A value slauth doesn't know is a raw JSON 400 `invalid_target` at sign-in, and an older slauth than v2026.12.15.2 refuses any. Leave `AUTH_<ID>_RESOURCE` unset for other providers. |
 
-Then, for example:
+Then, for example (Okta gets `/auth/callback`, Keycloak
+`/auth/callback/keycloak`):
 
 ```bash
 AUTH_PROVIDERS=okta,keycloak

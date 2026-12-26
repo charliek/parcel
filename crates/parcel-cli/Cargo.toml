@@ -50,6 +50,10 @@ reqwest = { version = "0.13", default-features = false, features = [
     "rustls",
 ] }
 webpki-root-certs = "1"
+# Signing in at the provider, and the login that every command shares. The
+# same commit as parcel-server's `stridelabs-*` lines (its Cargo.toml says why
+# a rev). `cli` brings no JWT library, no server crate and no TLS of its own.
+stridelabs-login = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01", features = ["cli"] }
 serde = { version = "1", features = ["derive"] }
 # raw_value: data values are printed with the server's key order, not re-sorted.
 serde_json = { version = "1", features = ["raw_value"] }

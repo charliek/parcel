@@ -2,11 +2,41 @@
 
 ## Unreleased
 
+**Upgrading a Parcel with more than one sign-in provider:** each provider after
+the first in `AUTH_PROVIDERS` now has a callback address of its own. Before
+upgrading, register `https://<app domain>/auth/callback/<id>` at each of them,
+beside the present address; the first keeps `/auth/callback`. Without it nobody
+can sign in there. The same holds later when you change which provider is first.
+With one provider nothing changes. Somebody who is in the middle of signing in at
+a further provider during the upgrade starts again; nobody is signed out.
+
 ### Changes
+- Sign-in: the OpenID Connect client is `stridelabs-login`, shared with the other
+  apps, in place of Parcel's own. Existing sessions keep working.
+- Sign-in: each provider after the first has its own callback address,
+  `/auth/callback/<id>`, and an address finishes only sign-ins begun at its own
+  provider. With one address for all, a provider that doesn't name itself in its
+  answers could have another's code sent to itself (RFC 9700, 4.4).
+- Sign-in is stricter about a provider: ID tokens are signed with RS256 only (nine
+  kinds were taken before), have `iat`, have no `nbf` more than 60 seconds ahead,
+  and name no other client in `azp`; a provider that announces `iss` in its
+  answers must send it; one that lists its PKCE methods must list S256.
+- A provider at a plain `http://` address must be at `localhost` or a loopback
+  address, in development too.
+- The server now refuses to start, naming the setting, with a client id that has a
+  space or a character outside ASCII in it (such a client id could work before),
+  with scopes without `openid`, or with an issuer that has a query, a fragment or
+  a user name.
+- Sign-in: a provider that goes away in the middle of one now gives "The sign-in
+  provider is unavailable", not "Sign-in didn't complete".
 - The post-deploy smoke is on kit version 6. Its deployment records, locks,
   incidents and summaries are in `~/.local/state/slsmoke/parcel/`, outside every
   checkout, so a worktree session can record a deploy. `/deploy_app` records a
   rollback the owner orders with `--incident <id> rolling-back`.
+
+### Maintenance
+- stridelabs-rust at the commit that has `stridelabs-login` (v0.14.2 and that
+  crate; no release has it yet).
 
 ## v2026.12.25
 

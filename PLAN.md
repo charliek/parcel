@@ -330,7 +330,7 @@ Types are in `crates/parcel-types/src/api.rs`.
 | Method | Path | Auth | Body → Response |
 |---|---|---|---|
 | GET | `/health/live`, `/health/ready` | — | plain, not in spec |
-| GET | `/auth/login`, `/auth/callback`; POST `/auth/logout` | — | browser sign-in redirects, not in spec (see v0.3) |
+| GET | `/auth/login`, `/auth/callback[/<id>]`; POST `/auth/logout` | — | browser sign-in redirects, not in spec (see v0.3) |
 | GET | `/openapi.json`; `/docs` (non-prod) | — | spec / Swagger UI |
 | GET | `/api/v1/info` | — | `ServerInfo` (with `features`: optional API features such as `tags`, `search`, `archive`, `slugs`) |
 | GET | `/api/v1/me` | required | `Me` (with `handle`) |
@@ -697,17 +697,21 @@ with everyone signed in. Keep server state minimal: low volume is assumed.
 code + PKCE + nonce; `private_key_jwt` when a client key is set,
 `client_secret_basic`/`_post` when a secret is, public client otherwise). It reads the provider's discovery document
 (`{issuer}/.well-known/openid-configuration`, whose `issuer` must match
-exactly), verifies the **ID token** (signature via the provider's JWKS,
-`iss`, `aud` ∋ client id, `azp` when several audiences, `exp`, `nonce`), and
-falls back to `userinfo` (same `sub`) when the ID token has no email. ID
+exactly), verifies the **ID token** (RS256 signature via the provider's JWKS,
+`iss`, `aud` ∋ client id, `azp` when present or several audiences, `exp`,
+`iat`, `nbf` when present, `nonce`), and falls back to `userinfo` (same `sub`) when the ID token
+has no email. ID
 tokens are the standardized part of OIDC, so no provider needs custom
 access-token setup (Okta's org server works; Keycloak needs no audience
-mapper). The browser never holds a provider token, and none are stored.
+mapper). The browser never holds a provider token, and none are stored. All of
+that is `stridelabs-login` (feature `web`), shared with the other apps; who may
+sign in, the cookies' contents and the messages are parcel's
+(`auth/provider.rs`, `auth/cookie.rs`, `http/auth.rs`).
 
 | Endpoint (app host, outside `/api/v1`) | What |
 |---|---|
-| `GET /auth/login?provider=&return_to=&login_hint=` | 303 to the provider, with RFC 8707 `resource` when the provider has one configured (`AUTH_<ID>_RESOURCE`; slauth's name for Parcel's API, never the older `audience`). Sets a signed, 10-minute `__Host-parcel_login` cookie (`parcel_login` on http dev origins; `SameSite=Lax`; `__Host-` so a sibling subdomain can't plant one) holding provider, state, nonce, PKCE verifier and `return_to` (a same-site path). `provider` may be omitted when only one is configured. |
-| `GET /auth/callback?code=&state=&iss=` | Checks the cookie and state, then `iss` (RFC 9207: when present it must be the issuer this sign-in went to, on a success or an error answer, before anything else is believed), redeems the code, applies the provider's policy, signs the user in, 303 to `return_to`. Failures 303 to `/signin?error=<code>` (`denied`, `expired`, `issuer` — answered by another issuer, `domain`, `unverified`, `failed`, `unavailable` — provider unreachable, `disabled`). |
+| `GET /auth/login?provider=&return_to=&login_hint=` | 303 to the provider, with RFC 8707 `resource` when the provider has one configured (`AUTH_<ID>_RESOURCE`; slauth's name for Parcel's API, never the older `audience`). Sets a signed, 10-minute `__Host-parcel_login` cookie (`parcel_login` on http dev origins; `SameSite=Lax`; `__Host-` so a sibling subdomain can't plant one) holding provider, issuer, state, nonce, PKCE verifier and `return_to` (a same-site path; `/` instead of one too long for a cookie). `provider` may be omitted when only one is configured. |
+| `GET /auth/callback?code=&state=&iss=` for the first provider in `AUTH_PROVIDERS`, `GET /auth/callback/<id>?…` for each further one | A provider's address finishes only sign-ins begun at that provider: with one address for all, a provider that doesn't send `iss` could have another's code sent to itself (RFC 9700 §4.4). Checks the cookie, that provider and the state, then `iss` (RFC 9207: when present, or when the provider announces that it sends it, it must be the issuer this sign-in went to, on a success or an error answer, before anything else is believed), redeems the code, applies the provider's policy, signs the user in, 303 to `return_to`. Failures 303 to `/signin?error=<code>` (`denied`, `expired`, `issuer` — answered by another issuer, `domain`, `unverified`, `failed`, `unavailable` — provider unreachable at any step, `disabled`). |
 | `POST /auth/logout[?everywhere=true]` | Clears the session; `everywhere` also ends every other session of the user. Returns `{"redirect"}`: the provider's `end_session_endpoint` (with the ID token hint, kept in an `HttpOnly` cookie scoped to `Path=/auth/logout`) or `/`. |
 
 **Sessions are a signed cookie, not a table.** `__Host-parcel_session`
@@ -734,14 +738,14 @@ its requests never carry the app's cookie.
 | Var | Meaning |
 |---|---|
 | `AUTH_MODE` | `oidc` (default; `slauth` is accepted as an alias) or `dev` |
-| `AUTH_PROVIDERS` | comma list of ids (`[a-z][a-z0-9]{0,31}`), e.g. `okta,keycloak`; each reads `AUTH_<ID>_*` below |
-| `AUTH_<ID>_ISSUER`, `AUTH_<ID>_CLIENT_ID` | required |
+| `AUTH_PROVIDERS` | comma list of ids (`[a-z][a-z0-9]{0,31}`), e.g. `okta,keycloak`; each reads `AUTH_<ID>_*` below. The first one's callback address is `/auth/callback`, each further one's `/auth/callback/<id>`, so changing which is first changes what is registered at the providers |
+| `AUTH_<ID>_ISSUER`, `AUTH_<ID>_CLIENT_ID` | required. The issuer is https; in development also plain http at `localhost` or a loopback address |
 | `AUTH_<ID>_CLIENT_SECRET` | optional (absent, with no `CLIENT_KEY` either = public client + PKCE) |
 | `AUTH_<ID>_CLIENT_KEY` | optional, instead of a secret: an unencrypted PKCS#8 PEM (Ed25519 or P-256). Parcel signs each code exchange with it (RFC 7523 client assertion: `iss` = `sub` = the client id, `aud` = the issuer, 60 s, a new `jti` every time) and still sends `client_id`, so a provider that registers Parcel as public ignores it. The boot log has its `kid` (RFC 7638 thumbprint). An unusable key, or the committed local one under `APP_ENV=production`, stops the boot |
 | `AUTH_<ID>_LABEL` | button text (default: the id) |
 | `AUTH_<ID>_ALLOWED_DOMAINS` | comma list of email domains this provider may sign in; empty = any |
 | `AUTH_<ID>_TRUST_EMAIL` | `true` accepts emails the provider doesn't mark `email_verified` (default `false`) |
-| `AUTH_<ID>_SCOPES` | default `openid email profile` |
+| `AUTH_<ID>_SCOPES` | default `openid email profile`; needs `openid` |
 | `PARCEL_SESSION_TTL_SECS` | default 604800 (7 days) |
 | `PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS` | a `pcl_` token stops working when its owner hasn't signed in on the web for this long (default 30; 0 = never) — offboarding at the provider then reaches CLI tokens too |
 | `PARCEL_ALLOW_PUBLIC` | `false` turns off public links: setting `public` is refused and existing public parcels behave (and report) as `internal` until it's turned back on |

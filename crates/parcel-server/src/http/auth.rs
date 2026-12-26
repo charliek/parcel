@@ -1,12 +1,13 @@
-//! Browser sign-in: `/auth/login`, `/auth/callback`, `/auth/logout`.
+//! Browser sign-in: `/auth/login`, `/auth/callback[/<id>]`, `/auth/logout`.
 //!
 //! These are redirects and cookies for the web app, not API calls, so they
 //! live outside `/api/v1` and its spec. The flow is OIDC authorization code
-//! with PKCE and a nonce; the only state between the two legs is a signed,
-//! ten-minute cookie (see [`cookie::LoginTx`]). Failures land on the SPA's
-//! `/signin?error=<code>` page.
+//! with PKCE and a nonce ([`Provider::web`]); the only state between the two
+//! legs is a signed, ten-minute cookie (see [`cookie::LoginTx`]). Who may
+//! sign in is decided here. Failures land on the SPA's `/signin?error=<code>`
+//! page.
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::header::{CACHE_CONTROL, LOCATION, ORIGIN};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -14,12 +15,13 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use parcel_types::{email_domain, normalize_email};
 use serde::Deserialize;
-use subtle::ConstantTimeEq;
+use stridelabs_login::web::{local_path, WebError};
+use stridelabs_login::Secret;
 use time::OffsetDateTime;
 use url::form_urlencoded;
 
-use crate::auth::cookie::{self, LoginTx, Session};
-use crate::auth::oidc::random_token;
+use crate::auth::cookie::{self, Landing, Session};
+use crate::auth::provider::Provider;
 use crate::config::AuthMode;
 use crate::db::users;
 use crate::error::AppError;
@@ -28,24 +30,14 @@ use crate::state::AppState;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/auth/login", get(login))
-        .route("/auth/callback", get(callback))
+        .route("/auth/callback", get(first_callback))
+        .route("/auth/callback/{provider}", get(further_callback))
         .route("/auth/logout", post(logout))
 }
 
 /// A path on this origin to return to; anything else becomes `/`.
 pub fn safe_return_to(raw: Option<&str>) -> String {
-    match raw {
-        Some(p)
-            if p.starts_with('/')
-                && !p.starts_with("//")
-                && !p.starts_with("/\\")
-                && p.len() <= 2048
-                && !p.chars().any(|c| c.is_control() || c == '\\') =>
-        {
-            p.to_string()
-        }
-        _ => "/".to_string(),
-    }
+    raw.map_or("/", local_path).to_string()
 }
 
 fn encode(s: &str) -> String {
@@ -79,7 +71,7 @@ fn sign_in_page(
     if let Some(p) = provider {
         location.push_str(&format!("&provider={}", encode(p)));
     }
-    redirect(&location, [cookie::clear_login(&state.config)])
+    redirect(&location, [cookie::login(&state.config).clear()])
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,6 +79,30 @@ struct LoginQuery {
     provider: Option<String>,
     return_to: Option<String>,
     login_hint: Option<String>,
+}
+
+/// The provider's address, and the cookie the browser comes back with.
+async fn begin(
+    state: &AppState,
+    provider: &Provider,
+    return_to: &str,
+    login_hint: Option<&str>,
+) -> Result<(Secret, HeaderValue), WebError> {
+    let landing = |return_to: &str| Landing {
+        provider: provider.config.id.clone(),
+        return_to: return_to.to_string(),
+    };
+    let (url, pending) = provider.web.begin(landing(return_to), login_hint).await?;
+    if let Ok(cookie) = cookie::set_login(&state.config, &pending) {
+        return Ok((url, cookie));
+    }
+    // A long path can outgrow a cookie once it is JSON in base64, one full
+    // of quotes above all, and browsers would drop it without a word. Landing
+    // at home beats a sign-in that can't finish.
+    let (url, pending) = provider.web.begin(landing("/"), login_hint).await?;
+    let cookie =
+        cookie::set_login(&state.config, &pending).map_err(|e| WebError::Data(e.to_string()))?;
+    Ok((url, cookie))
 }
 
 async fn login(State(state): State<AppState>, Query(q): Query<LoginQuery>) -> Response {
@@ -107,192 +123,168 @@ async fn login(State(state): State<AppState>, Query(q): Query<LoginQuery>) -> Re
         .as_deref()
         .and_then(|h| normalize_email(h).ok());
 
-    let tx = LoginTx {
-        provider: provider.config.id.clone(),
-        state: random_token(),
-        nonce: random_token(),
-        verifier: random_token(),
-        return_to: return_to.clone(),
-        expires_at: OffsetDateTime::now_utc().unix_timestamp() + cookie::LOGIN_TTL_SECS,
-    };
-    match provider
-        .authorize_url(
-            &state.oidc_http,
-            &state.config.auth_callback_url(),
-            &tx.state,
-            &tx.nonce,
-            &tx.verifier,
-            login_hint.as_deref(),
-        )
-        .await
-    {
-        Ok(url) => redirect(
-            &url,
-            [cookie::set_login(
-                &state.config,
-                &cookie::seal_login(&state.config, &tx),
-            )],
-        ),
+    match begin(&state, provider, &return_to, login_hint.as_deref()).await {
+        Ok((url, cookie)) => redirect(url.expose(), [cookie]),
         Err(e) => {
-            tracing::warn!(provider = %provider.config.id, error = %e, "sign-in provider unavailable");
-            sign_in_page(
-                &state,
-                Some("unavailable"),
-                Some(&provider.config.id),
-                &return_to,
-            )
+            tracing::warn!(provider = %provider.config.id, error = %e, "sign-in could not begin");
+            // Whatever is wrong with the discovery document, the provider
+            // can't be used for now.
+            let code = match e {
+                WebError::Discovery(_) => "unavailable",
+                _ => "failed",
+            };
+            sign_in_page(&state, Some(code), Some(&provider.config.id), &return_to)
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct CallbackQuery {
-    code: Option<String>,
-    state: Option<String>,
-    error: Option<String>,
-    /// RFC 9207: the issuer that answered, when the provider says.
-    iss: Option<String>,
+/// What `/signin` shows for a sign-in that failed on the way back. Only the
+/// words depend on it: nobody is signed in either way.
+fn error_code(err: &WebError) -> &'static str {
+    match err {
+        WebError::NotThisSignIn | WebError::Expired => "expired",
+        WebError::OtherIssuer => "issuer",
+        WebError::Denied => "denied",
+        // The provider is away, or something else answered for it.
+        e if e.is_transient() => "unavailable",
+        _ => "failed",
+    }
 }
 
-async fn callback(
+/// `/auth/callback`: the first configured provider's.
+async fn first_callback(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<CallbackQuery>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    callback(&state, state.providers.first(), &headers, query).await
+}
+
+/// `/auth/callback/<id>`: a further provider's (`Config::auth_callback_url`).
+/// The first one's id is as unknown here as one that isn't configured: a
+/// provider has one address.
+async fn further_callback(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let provider = state.providers.iter().skip(1).find(|p| p.config.id == id);
+    callback(&state, provider, &headers, query).await
+}
+
+/// `provider` is the one whose address the browser came back to.
+async fn callback(
+    state: &AppState,
+    provider: Option<&Provider>,
+    headers: &HeaderMap,
+    query: Option<String>,
 ) -> Response {
     let config = &state.config;
-    let now = OffsetDateTime::now_utc().unix_timestamp();
-    let Some(tx) = cookie::read(&headers, cookie::names(config).login)
-        .and_then(|raw| cookie::open_login(config, raw, now))
+    let Some(tx) = cookie::login(config)
+        .read(headers)
+        .and_then(|raw| cookie::open_login(config, raw))
     else {
-        return sign_in_page(&state, Some("expired"), None, "/");
+        return sign_in_page(state, Some("expired"), None, "/");
     };
-    // The state ties this callback to the sign-in this browser started, so
-    // nobody can complete their own sign-in in someone else's browser.
-    let state_matches = q
-        .state
-        .as_deref()
-        .is_some_and(|s| bool::from(s.as_bytes().ct_eq(tx.state.as_bytes())));
-    if !state_matches {
-        return sign_in_page(&state, Some("expired"), Some(&tx.provider), &tx.return_to);
-    }
-    let Some(provider) = state.provider(&tx.provider) else {
-        return sign_in_page(&state, Some("failed"), Some(&tx.provider), &tx.return_to);
+    let landing = tx.data();
+    let refused = |code: &str| {
+        sign_in_page(
+            state,
+            Some(code),
+            Some(&landing.provider),
+            &landing.return_to,
+        )
     };
-    // RFC 9207: an answer that names its issuer must name the one this
-    // sign-in went to, or another provider is answering in its place (the
-    // mix-up attack). Checked before anything else in the answer is
-    // believed, error answers included. An answer without `iss` passes:
-    // not every provider sends it.
-    if q.iss
-        .as_deref()
-        .is_some_and(|iss| iss != provider.config.issuer)
-    {
-        tracing::warn!(provider = %tx.provider, "sign-in refused: callback from another issuer");
-        return sign_in_page(&state, Some("issuer"), Some(&tx.provider), &tx.return_to);
-    }
-    if let Some(error) = q.error.as_deref() {
-        // OAuth error codes are `[a-z_]`; anything else is not worth logging raw.
-        let logged: String = error
-            .chars()
-            .take(64)
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        tracing::info!(provider = %tx.provider, error = %logged, "provider refused sign-in");
-        let code = if error == "access_denied" {
-            "denied"
-        } else {
-            "failed"
-        };
-        return sign_in_page(&state, Some(code), Some(&tx.provider), &tx.return_to);
-    }
-    let Some(code) = q.code.as_deref() else {
-        return sign_in_page(&state, Some("failed"), Some(&tx.provider), &tx.return_to);
+    // Only a sign-in begun at this address's own provider, or another one's
+    // code could be sent here (the mix-up attack). `finish` checks the issuer
+    // too, but a cookie made before parcel used it names none.
+    let Some(provider) = provider.filter(|p| p.config.id == landing.provider) else {
+        tracing::warn!(
+            provider = %landing.provider,
+            "sign-in refused: it came back to another provider's address"
+        );
+        return refused("expired");
     };
 
     let signed_in = match provider
-        .redeem(
-            &state.oidc_http,
-            &config.auth_callback_url(),
-            code,
-            &tx.verifier,
-            &tx.nonce,
-        )
+        .web
+        .finish(&tx, query.as_deref().unwrap_or_default())
         .await
     {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!(provider = %tx.provider, error = %e, "sign-in failed");
-            return sign_in_page(&state, Some("failed"), Some(&tx.provider), &tx.return_to);
+            let (id, error) = (&provider.config.id, provider.explain(&e));
+            match e {
+                // The person's doing, or anybody's who makes up a callback.
+                WebError::Denied | WebError::NotThisSignIn | WebError::Expired => {
+                    tracing::info!(provider = %id, %error, "sign-in not finished");
+                }
+                _ => tracing::warn!(provider = %id, %error, "sign-in failed"),
+            }
+            return refused(error_code(&e));
         }
     };
     let identity = &signed_in.identity;
-    let Ok(email) = normalize_email(&identity.email) else {
-        tracing::info!(provider = %tx.provider, "sign-in refused: no usable email");
-        return sign_in_page(
-            &state,
-            Some("unverified"),
-            Some(&tx.provider),
-            &tx.return_to,
-        );
+    let Ok(email) = normalize_email(identity.email.as_deref().unwrap_or_default()) else {
+        tracing::info!(provider = %landing.provider, "sign-in refused: no usable email");
+        return refused("unverified");
     };
     // Shares and domain rules go by email, so it must be one the provider
     // vouches for.
     if !identity.email_verified && !provider.config.trust_email {
-        tracing::info!(provider = %tx.provider, "sign-in refused: email not verified");
-        return sign_in_page(
-            &state,
-            Some("unverified"),
-            Some(&tx.provider),
-            &tx.return_to,
-        );
+        tracing::info!(provider = %landing.provider, "sign-in refused: email not verified");
+        return refused("unverified");
     }
     if !provider.config.allows_domain(email_domain(&email)) {
-        tracing::info!(provider = %tx.provider, domain = %email_domain(&email), "sign-in refused: domain not allowed");
-        return sign_in_page(&state, Some("domain"), Some(&tx.provider), &tx.return_to);
+        tracing::info!(provider = %landing.provider, domain = %email_domain(&email), "sign-in refused: domain not allowed");
+        return refused("domain");
     }
 
     let user = match users::sign_in(
         &state.db,
-        &tx.provider,
+        &landing.provider,
         &identity.subject,
         &email,
-        &identity.name,
+        identity.name.as_deref().unwrap_or_default(),
     )
     .await
     {
         Ok(u) => u,
         Err(e) => {
             tracing::error!(error = %e, "recording sign-in failed");
-            return sign_in_page(&state, Some("failed"), Some(&tx.provider), &tx.return_to);
+            return refused("failed");
         }
     };
     if user.disabled_at.is_some() {
-        return sign_in_page(&state, Some("disabled"), Some(&tx.provider), &tx.return_to);
+        return refused("disabled");
     }
+    let now = OffsetDateTime::now_utc().unix_timestamp();
     let ttl = i64::try_from(config.session_ttl.as_secs()).unwrap_or(i64::MAX);
     let session = Session {
         user_id: user.id,
         epoch: user.session_epoch,
         issued_at: now,
         expires_at: now.saturating_add(ttl),
-        provider: tx.provider.clone(),
+        provider: landing.provider.clone(),
     };
-    tracing::info!(user = %user.id, provider = %tx.provider, "signed in");
-    let mut cookies = vec![
-        cookie::set_session(config, &cookie::seal_session(config, &session)),
-        cookie::clear_login(config),
-    ];
+    tracing::info!(user = %user.id, provider = %landing.provider, "signed in");
     // Replace or clear the logout hint, so an earlier sign-in's ID token is
     // never handed to this provider.
-    cookies.push(
-        provider
-            .config
-            .provider_logout
-            .then(|| cookie::set_hint(config, &signed_in.id_token))
-            .flatten()
-            .unwrap_or_else(|| cookie::clear_hint(config)),
-    );
-    redirect(&tx.return_to, cookies)
+    let hint = provider
+        .config
+        .provider_logout
+        .then(|| cookie::set_hint(config, signed_in.id_token.expose()))
+        .flatten()
+        .unwrap_or_else(|| cookie::hint(config).clear());
+    redirect(
+        &landing.return_to,
+        [
+            cookie::set_session(config, &session),
+            cookie::login(config).clear(),
+            hint,
+        ],
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -317,9 +309,10 @@ async fn logout(
     if origin != Some(config.app_origin_str().as_str()) {
         return Err(AppError::Forbidden("cross-origin request refused".into()));
     }
-    let names = cookie::names(config);
+    let (session_cookie, hint_cookie) = (cookie::session(config), cookie::hint(config));
     let now = OffsetDateTime::now_utc().unix_timestamp();
-    let session = cookie::read(&headers, names.session)
+    let session = session_cookie
+        .read(&headers)
         .and_then(|raw| cookie::open_session(config, raw, now));
     // Only a session that still works may end the others: an old cookie
     // from before an earlier "everywhere" can't keep signing its user out.
@@ -333,12 +326,14 @@ async fn logout(
         .and_then(|s| state.provider(&s.provider))
         .filter(|p| p.config.provider_logout)
     {
-        let hint = cookie::read(&headers, names.hint);
-        if let Some(url) = provider
-            .end_session_url(&state.oidc_http, hint, &home)
-            .await
-        {
-            redirect = url;
+        let hint = hint_cookie.read(&headers);
+        match provider.web.end_session_url(hint, &home).await {
+            Ok(Some(url)) => redirect = url.expose().to_string(),
+            Ok(None) => {}
+            // Signed out of Parcel all the same.
+            Err(e) => {
+                tracing::warn!(provider = %provider.config.id, error = %e, "no provider logout");
+            }
         }
     }
     let mut response = Json(LogoutResponse { redirect }).into_response();
@@ -347,7 +342,7 @@ async fn logout(
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     cookie::append(
         response.headers_mut(),
-        [cookie::clear_session(config), cookie::clear_hint(config)],
+        [session_cookie.clear(), hint_cookie.clear()],
     );
     Ok(response)
 }
