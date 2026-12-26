@@ -11,7 +11,7 @@ mod read;
 mod sharing;
 mod tags;
 
-use std::io::Read;
+use std::io::{BufRead, IsTerminal, Read, Write};
 
 use anyhow::{Context, Result};
 use parcel_types::ids::{ParcelRef, RefTarget};
@@ -20,6 +20,7 @@ use parcel_types::{ListScope, ParcelDetail, ParcelSummary};
 use crate::cli::{Cli, Command};
 use crate::client::{Api, Fetched};
 use crate::config::{self, ConfigStore, Settings};
+use crate::credential::Credential;
 use crate::error;
 
 pub fn run(cli: Cli) -> Result<()> {
@@ -51,7 +52,7 @@ fn load_settings(server: Option<&str>, profile: &str) -> Result<Settings> {
 
 fn dispatch(settings: Settings, command: Command) -> Result<()> {
     match command {
-        Command::Login(args) => auth::login(settings, args),
+        Command::Login(args) => auth::login(settings, &args),
         Command::Logout => auth::logout(settings),
         Command::Whoami(args) => auth::whoami(&settings, args.json),
         Command::Publish(args) => publish::publish(&settings, args),
@@ -80,16 +81,20 @@ fn dispatch(settings: Settings, command: Command) -> Result<()> {
     }
 }
 
-/// A client that sends the token when there is one (reads of public parcels
-/// work signed out).
+/// A client that is signed in when there is something to be signed in with
+/// (reads of public parcels work signed out).
 fn api(settings: &Settings) -> Result<Api> {
-    Api::new(&settings.server, settings.token.as_deref())
+    Api::new(&settings.server, Credential::of(settings)?)
 }
 
-/// A client for calls that need a signed-in user; exit 3 without a token.
+/// A client for calls that need a signed-in user; exit 3 before any request
+/// when there is none.
 fn authed_api(settings: &Settings) -> Result<Api> {
-    let token = settings.require_token()?;
-    Api::new(&settings.server, Some(token))
+    let credential = Credential::of(settings)?;
+    if credential.is_none() {
+        return Err(settings.not_logged_in());
+    }
+    Api::new(&settings.server, credential)
 }
 
 /// A REF argument, checked before any request (so a typo is a usage error
@@ -225,6 +230,22 @@ fn read_stdin(what: &str) -> Result<String> {
     Ok(text)
 }
 
+/// Ask on the terminal and read a line; `None` at the end of the input.
+fn ask(question: &str) -> Result<Option<String>> {
+    eprint!("{question}");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    let read = std::io::stdin().lock().read_line(&mut answer);
+    let read = read.context("reading an answer")?;
+    Ok((read > 0).then(|| answer.trim().to_string()))
+}
+
+/// Ask a question whose answer is no unless it is yes.
+fn confirm(question: &str) -> Result<bool> {
+    let answer = ask(&format!("{question} [y/N] "))?.unwrap_or_default();
+    Ok(matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
 /// Try to open a URL in the default browser without waiting for it.
 fn open_in_browser(url: &str) {
     if let Err(e) = open::that_detached(url) {
@@ -235,7 +256,6 @@ fn open_in_browser(url: &str) {
 /// Whether to launch a browser for interactive flows: not over SSH and only
 /// when a person is plausibly watching stdout.
 fn can_launch_browser() -> bool {
-    use std::io::IsTerminal;
     std::env::var_os("SSH_CONNECTION").is_none() && std::io::stdout().is_terminal()
 }
 

@@ -38,7 +38,7 @@ directories = "6"
 gethostname = "1"
 open = "5"
 # Blocking client. reqwest runs a private tokio runtime on a background thread
-# for this; nothing else in the CLI is async. Both root sources: 0.13's
+# for this; only the sign-in is async (`sign_in.rs`). Both root sources: 0.13's
 # `rustls` verifies with the platform verifier (the OS trust store, so a local
 # mkcert CA for parcel.local.stridelabs.ai and corporate roots are trusted),
 # and `client.rs` merges in Mozilla's roots (`webpki-root-certs`) as a
@@ -61,6 +61,8 @@ serde_json = { version = "1", features = ["raw_value"] }
 # serde_json::Value would do unless `preserve_order` were enabled workspace-wide.
 serde-transcode = "1"
 time = "0.3"
+# The small runtime `stridelabs-login`'s calls run on.
+tokio = { version = "1", default-features = false, features = ["net", "rt", "time"] }
 toml = "1"
 walkdir = "3"
 tempfile = "3"
@@ -69,5 +71,8 @@ tempfile = "3"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+base64 = "0.22"
+# A terminal for the tests that need one.
+rustix = { version = "1", features = ["fs", "process", "pty"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 wiremock = "0.6"

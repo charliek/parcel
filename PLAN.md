@@ -768,7 +768,7 @@ only reads. `/mcp` refuses it by its client, also when its audiences include
 | `AUTH_<ID>_ALLOWED_DOMAINS` | comma list of email domains this provider may sign in; empty = any |
 | `AUTH_<ID>_TRUST_EMAIL` | `true` accepts emails the provider doesn't mark `email_verified` (default `false`) |
 | `AUTH_<ID>_SCOPES` | default `openid email profile`; needs `openid` |
-| `AUTH_<ID>_CLI_CLIENT_ID`, `AUTH_<ID>_CLI_AUDIENCE` | both or neither: command-line sign-in at this provider, with a public client of its own (never the web app's) and the `aud` its access tokens carry (never `<app>/mcp`). One provider per issuer; not with `AUTH_MODE=dev`. `AUTH_<ID>_RESOURCE` is what the command line sends too |
+| `AUTH_<ID>_CLI_CLIENT_ID`, `AUTH_<ID>_CLI_AUDIENCE` | both or neither: command-line sign-in at this provider, with a public client of its own (never the web app's) and the `aud` its access tokens carry (never `<app>/mcp`). One provider per issuer; not with `AUTH_MODE=dev`. The command line always sends `resource`: `AUTH_<ID>_RESOURCE`, or `<app origin>/api` when that is unset. Its origin must be the address the person signs in to. A provider that holds to it (slauth does) then issues no token for one server to another; with one that ignores it (Keycloak), people have to trust the server they sign in to. One that refuses the parameter can't serve the command line |
 | `AUTH_<ID>_CLI_SCOPES` | what the command line asks for (default `openid offline_access email profile parcel:read parcel:write`; needs `openid`) |
 | `AUTH_<ID>_CLI_REVOKES_ONE` | whether revoking a sign-in at this provider ends that one alone (default `true` for `slauth`, else `false`) |
 | `PARCEL_SESSION_TTL_SECS` | default 604800 (7 days) |

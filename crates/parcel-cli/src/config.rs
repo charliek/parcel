@@ -1,16 +1,20 @@
-//! `config.toml`: per-profile server URL and API token.
+//! `config.toml`: per-profile server URL.
 //!
 //! ```toml
 //! [profiles.default]
 //! server = "https://parcel.stridelabs.ai"
-//! token = "pcl_…"
 //! ```
 //!
-//! The file holds secrets, so it is written atomically (temp file + rename)
-//! with mode 0600 inside a 0700 directory, and — like ssh with a private key —
-//! a file that other users can read is refused while it holds a token.
+//! Sign-ins are beside it, one file per profile and server, in `credentials/`
+//! (`sign_in.rs`). Parcel 0.2 and older kept an API token here (`token = …`),
+//! which is never used and stays only until the profile signs in anew: until
+//! then, going back to the older parcel still works. So the file may hold a
+//! secret: it is written atomically (temp file + rename) with mode 0600 inside
+//! a 0700 directory, and — like ssh with a private key — a file that other
+//! users can read is refused while it holds a token.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,6 +22,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
+use stridelabs_login::cli::LoginFile;
+use stridelabs_login::Secret;
 
 use crate::error;
 
@@ -25,6 +31,7 @@ use crate::error;
 pub const DEFAULT_SERVER: &str = "https://parcel.stridelabs.ai";
 pub const DEFAULT_PROFILE: &str = "default";
 const FILE_NAME: &str = "config.toml";
+const CREDENTIALS_DIR: &str = "credentials";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigFile {
@@ -32,12 +39,22 @@ pub struct ConfigFile {
     pub profiles: BTreeMap<String, Profile>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// An older parcel's API token. Never sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+}
+
+impl fmt::Debug for Profile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Profile")
+            .field("server", &self.server)
+            .field("token", &self.token.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
 }
 
 impl ConfigFile {
@@ -82,6 +99,10 @@ impl ConfigStore {
         &self.path
     }
 
+    fn dir(&self) -> &Path {
+        self.path.parent().expect("made by joining a directory")
+    }
+
     /// Load the file; a missing file is an empty config.
     pub fn load(&self) -> Result<ConfigFile> {
         let text = match fs::read_to_string(&self.path) {
@@ -101,10 +122,7 @@ impl ConfigStore {
 
     /// Write the whole file atomically with mode 0600.
     pub fn save(&self, config: &ConfigFile) -> Result<()> {
-        let dir = self
-            .path
-            .parent()
-            .context("config path has no parent directory")?;
+        let dir = self.dir();
         create_private_dir(dir)?;
         let text = toml::to_string_pretty(config).context("serializing config")?;
         let tmp = dir.join(format!(".{FILE_NAME}.{}.tmp", std::process::id()));
@@ -214,10 +232,6 @@ pub fn server_string(url: &Url) -> String {
     url.as_str().trim_end_matches('/').to_string()
 }
 
-fn same_server(a: &Url, b: &str) -> bool {
-    parse_server(b).is_ok_and(|b| server_string(a) == server_string(&b))
-}
-
 pub fn validate_profile_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 64
@@ -241,34 +255,22 @@ pub enum ServerSource {
     Default,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TokenSource {
-    Env,
-    Profile,
-    None,
-}
-
-/// The effective server and credentials for one invocation.
+/// The effective server and profile for one invocation. What a request is
+/// signed in with is `Credential::of`'s to decide.
 #[derive(Debug)]
 pub struct Settings {
     pub profile: String,
     pub server: Url,
     pub server_source: ServerSource,
-    pub token: Option<String>,
-    pub token_source: TokenSource,
-    /// The profile's server when it holds a token for a different server than
-    /// the one in use (that token is never sent elsewhere).
-    pub token_server_mismatch: Option<String>,
+    /// `PARCEL_TOKEN`: used as it is, before any sign-in.
+    pub env_token: Option<Secret>,
     pub store: ConfigStore,
     pub config: ConfigFile,
 }
 
 impl Settings {
-    /// Resolve settings. Precedence: `--server`/`PARCEL_SERVER` > profile >
-    /// default for the server; `PARCEL_TOKEN` > profile for the token. A
-    /// stored token is bound to the server it was issued by and is only used
-    /// when that is the server in effect, so `--server https://elsewhere`
-    /// never leaks it.
+    /// Resolve settings. Precedence for the server: `--server`/`PARCEL_SERVER`
+    /// > profile > default.
     pub fn resolve(
         flag_server: Option<&str>,
         profile: &str,
@@ -277,15 +279,11 @@ impl Settings {
     ) -> Result<Self> {
         validate_profile_name(profile)?;
         let config = store.load()?;
-        let stored = config.profiles.get(profile).cloned().unwrap_or_default();
-        let stored_server = stored
-            .server
-            .clone()
-            .unwrap_or_else(|| DEFAULT_SERVER.to_string());
+        let stored = config.profiles.get(profile);
 
         let (server, server_source) = match flag_server.filter(|s| !s.trim().is_empty()) {
             Some(s) => (parse_server(s)?, ServerSource::Flag),
-            None => match &stored.server {
+            None => match stored.and_then(|p| p.server.as_deref()) {
                 Some(s) => (
                     parse_server(s).with_context(|| {
                         format!("profile {profile:?} in {}", store.path().display())
@@ -296,26 +294,14 @@ impl Settings {
             },
         };
 
-        let mut token_server_mismatch = None;
-        let (token, token_source) = match env_token.filter(|t| !t.trim().is_empty()) {
-            Some(t) => (Some(t.trim().to_string()), TokenSource::Env),
-            None => match stored.token {
-                Some(t) if same_server(&server, &stored_server) => (Some(t), TokenSource::Profile),
-                Some(_) => {
-                    token_server_mismatch = Some(stored_server);
-                    (None, TokenSource::None)
-                }
-                None => (None, TokenSource::None),
-            },
-        };
-
         Ok(Settings {
             profile: profile.to_string(),
             server,
             server_source,
-            token,
-            token_source,
-            token_server_mismatch,
+            env_token: env_token
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .map(Secret::new),
             store,
             config,
         })
@@ -325,23 +311,69 @@ impl Settings {
         server_string(&self.server)
     }
 
-    /// The token, or an exit-3 error explaining how to log in.
-    pub fn require_token(&self) -> Result<&str> {
-        if let Some(token) = &self.token {
-            return Ok(token);
+    /// Where this profile's sign-in at the server in effect is kept. The
+    /// server is part of the name, so a sign-in is never sent to another one.
+    pub fn login_file(&self) -> LoginFile {
+        self.login_file_at(&self.server_display())
+    }
+
+    /// Neither a profile's name nor a server's address has a space in it.
+    fn login_file_at(&self, server: &str) -> LoginFile {
+        LoginFile::new(
+            self.store.dir().join(CREDENTIALS_DIR),
+            format!("{} {server}", self.profile),
+        )
+    }
+
+    /// Whether this profile has a sign-in at the server in effect, usable or not.
+    pub fn has_login(&self) -> bool {
+        self.has_login_at(&self.server_display())
+    }
+
+    pub fn has_login_at(&self, server: &str) -> bool {
+        self.login_file_at(server).path().exists()
+    }
+
+    /// The profile's own server, whatever a flag chose.
+    fn own_server(&self) -> Option<Url> {
+        let own = self.profile_entry().server;
+        parse_server(own.as_deref().unwrap_or(DEFAULT_SERVER)).ok()
+    }
+
+    /// The profile's own server, when a flag chose another one and the profile
+    /// is logged in there.
+    pub fn logged_in_elsewhere(&self) -> Option<String> {
+        let own = server_string(&self.own_server()?);
+        (own != self.server_display() && self.has_login_at(&own)).then_some(own)
+    }
+
+    /// Whether an older parcel left an API token for the server in effect.
+    pub fn has_old_token(&self) -> bool {
+        self.profile_entry().token.is_some()
+            && self.own_server().is_some_and(|own| own == self.server)
+    }
+
+    /// What to run to sign in with this profile.
+    pub fn login_command(&self) -> String {
+        if self.profile == DEFAULT_PROFILE {
+            "parcel login".into()
+        } else {
+            format!("parcel login --profile {}", self.profile)
         }
+    }
+
+    /// An exit-3 error that says how to log in.
+    pub fn not_logged_in(&self) -> anyhow::Error {
         let mut message = format!("not logged in to {}", self.server_display());
-        if let Some(other) = &self.token_server_mismatch {
+        if self.has_old_token() {
+            message.push_str(" (the API token saved by an older parcel is no longer used)");
+        } else if let Some(other) = self.logged_in_elsewhere() {
             message.push_str(&format!(
                 " (profile {:?} is logged in to {other})",
                 self.profile
             ));
         }
-        message.push_str("; run `parcel login`");
-        if self.profile != DEFAULT_PROFILE {
-            message.push_str(&format!(" --profile {}", self.profile));
-        }
-        Err(error::auth(message))
+        error::auth(format!("{message}; run `{}`", self.login_command()))
     }
 
     pub fn profile_entry(&self) -> Profile {
@@ -352,12 +384,16 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    /// Replace this profile's entry and save the file.
-    pub fn save_profile(&mut self, profile: Profile) -> Result<()> {
-        if profile == Profile::default() {
+    /// Change this profile's entry in the file as it is now: a login waits for
+    /// a person, and another command may have changed the file meanwhile.
+    pub fn update_profile(&mut self, change: impl FnOnce(&mut Profile)) -> Result<()> {
+        self.config = self.store.load()?;
+        let mut entry = self.profile_entry();
+        change(&mut entry);
+        if entry == Profile::default() {
             self.config.profiles.remove(&self.profile);
         } else {
-            self.config.profiles.insert(self.profile.clone(), profile);
+            self.config.profiles.insert(self.profile.clone(), entry);
         }
         self.store.save(&self.config)
     }
@@ -511,59 +547,81 @@ mod tests {
     }
 
     #[test]
-    fn resolves_server_and_token_precedence() {
+    fn resolves_the_server_and_what_it_is_signed_in_with() {
         let (_dir, store) = store();
         store.save(&sample()).unwrap();
+        let resolve = |server: Option<&str>, profile: &str, token: Option<&str>| {
+            Settings::resolve(server, profile, token.map(String::from), store.clone())
+        };
 
-        // Profile server and token.
-        let s = Settings::resolve(None, "default", None, store.clone()).unwrap();
+        let s = resolve(None, "default", None).unwrap();
         assert_eq!(s.server_display(), "http://localhost:8106");
         assert_eq!(s.server_source, ServerSource::Profile);
-        assert_eq!(s.token.as_deref(), Some("pcl_secret"));
-        assert_eq!(s.token_source, TokenSource::Profile);
-
-        // Same server via the flag (trailing slash ignored) keeps the token.
-        let s = Settings::resolve(
-            Some("http://localhost:8106/"),
-            "default",
-            None,
-            store.clone(),
-        )
-        .unwrap();
-        assert_eq!(s.token_source, TokenSource::Profile);
-
-        // A different server never receives the stored token.
-        let s = Settings::resolve(Some("https://evil.example"), "default", None, store.clone())
-            .unwrap();
-        assert_eq!(s.token, None);
-        assert_eq!(
-            s.token_server_mismatch.as_deref(),
-            Some("http://localhost:8106")
-        );
-        let err = s.require_token().unwrap_err();
+        assert!(s.has_old_token() && s.env_token.is_none());
+        let err = s.not_logged_in();
         assert_eq!(error::exit_code(&err), error::EXIT_AUTH);
-        assert!(err
-            .to_string()
-            .contains("logged in to http://localhost:8106"));
+        assert_eq!(
+            err.to_string(),
+            "not logged in to http://localhost:8106 (the API token saved by an older parcel is \
+             no longer used); run `parcel login`"
+        );
 
-        // PARCEL_TOKEN wins everywhere.
-        let s = Settings::resolve(
-            Some("https://evil.example"),
-            "default",
-            Some("pcl_env".into()),
-            store.clone(),
-        )
-        .unwrap();
-        assert_eq!(s.token.as_deref(), Some("pcl_env"));
-        assert_eq!(s.token_source, TokenSource::Env);
+        // The same server via the flag (trailing slash ignored) has the same file.
+        let same = resolve(Some("http://localhost:8106/"), "default", None).unwrap();
+        assert_eq!(same.login_file().path(), s.login_file().path());
+        // Another server, or another profile, has its own.
+        let other = resolve(Some("https://evil.example"), "default", None).unwrap();
+        let staging = resolve(Some("http://localhost:8106"), "staging", None).unwrap();
+        for one in [&other, &staging] {
+            assert_ne!(one.login_file().path(), s.login_file().path());
+            assert!(!one.has_old_token());
+        }
+        assert_eq!(other.logged_in_elsewhere(), None);
+        fs::create_dir_all(s.login_file().path().parent().unwrap()).unwrap();
+        fs::write(s.login_file().path(), "").unwrap();
+        let err = other.not_logged_in().to_string();
+        assert!(
+            err.contains("is logged in to http://localhost:8106"),
+            "{err}"
+        );
+
+        let s = resolve(None, "default", Some(" at-env \n")).unwrap();
+        assert_eq!(s.env_token.as_ref().unwrap().expose(), "at-env");
+        let shown = format!("{s:?}");
+        assert!(
+            !shown.contains("at-env") && !shown.contains("pcl_secret"),
+            "{shown}"
+        );
+        assert!(resolve(None, "default", Some("  "))
+            .unwrap()
+            .env_token
+            .is_none());
 
         // A profile without a server uses the default.
-        let s = Settings::resolve(None, "fresh", None, store.clone()).unwrap();
+        let s = resolve(None, "fresh", None).unwrap();
         assert_eq!(s.server_display(), DEFAULT_SERVER);
         assert_eq!(s.server_source, ServerSource::Default);
-        let err = s.require_token().unwrap_err().to_string();
-        assert!(err.contains("--profile fresh"), "{err}");
+        let err = s.not_logged_in().to_string();
+        assert!(err.ends_with("run `parcel login --profile fresh`"), "{err}");
 
-        assert!(Settings::resolve(None, "bad name", None, store).is_err());
+        assert!(resolve(None, "bad name", None).is_err());
+    }
+
+    #[test]
+    fn a_profile_changes_in_the_file_as_it_is_now() {
+        let (_dir, store) = store();
+        store.save(&sample()).unwrap();
+        let mut waiting = Settings::resolve(None, "default", None, store.clone()).unwrap();
+        let mut other = Settings::resolve(None, "staging", None, store.clone()).unwrap();
+        other
+            .update_profile(|p| p.server = Some("https://changed.example".into()))
+            .unwrap();
+        waiting.update_profile(|p| p.token = None).unwrap();
+        let now = store.load().unwrap();
+        assert_eq!(now.profiles["default"].token, None);
+        assert_eq!(
+            now.profiles["staging"].server.as_deref(),
+            Some("https://changed.example")
+        );
     }
 }

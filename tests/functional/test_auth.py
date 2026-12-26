@@ -31,7 +31,7 @@ def test_sign_in_through_the_provider(server: Server):
                     "issuer": server.idp.tenants["test"].issuer,
                     "client_id": "parcel-cli-functional",
                     "scopes": "openid offline_access email profile parcel:read parcel:write",
-                    "resource": "https://parcel.functional.test/api",
+                    "resource": f"{server.app_url}/api",
                     "revokes_one": False,
                 },
             },
@@ -65,7 +65,7 @@ def test_sign_in_through_the_provider(server: Server):
     assert q["code_challenge_method"] == "S256"
     assert q["login_hint"] == email
     # The API by its RFC 8707 name, never the older `audience`.
-    assert q["resource"] == tenant.resource
+    assert q["resource"] == f"{server.app_url}/api"
     assert "audience" not in q
     assert len(q["state"]) >= 32 and len(q["nonce"]) >= 32 and q["state"] != q["nonce"]
     login_cookie = login.headers["set-cookie"]
@@ -127,6 +127,7 @@ def test_the_mock_provider_takes_resource_and_audience_like_slauth(server: Serve
     """The fake behind every functional sign-in answers as slauth does, so a
     wrong value would fail here rather than only in production."""
     tenant = server.idp.tenants["test"]
+    ours = f"{server.app_url}/api"
     base = {
         "response_type": "code",
         "client_id": tenant.client_id,
@@ -143,15 +144,15 @@ def test_the_mock_provider_takes_resource_and_audience_like_slauth(server: Serve
         return httpx.get(f"{tenant.issuer}/authorize", params={**base, **extra})
 
     # resource, audience or neither: a code, the same audience, and iss.
-    for extra in ({"resource": tenant.resource}, {"audience": "parcel"}, {}):
+    for extra in ({"resource": ours}, {"audience": "parcel"}, {}):
         answer = authorize(**extra)
         assert answer.status_code == 302, (extra, answer.text)
         back = query_of(answer.headers["location"])
         assert back["iss"] == tenant.issuer and "code" in back, extra
         assert server.idp._codes[back["code"]]["aud"] == ["parcel"], extra
     # A resource it doesn't know, alone or beside ours: raw JSON, not a redirect.
-    for wrong in ("https://parcel.stridelabs.ai/api", tenant.resource + "/"):
-        for resources in ([wrong], [tenant.resource, wrong], [wrong, tenant.resource]):
+    for wrong in ("https://parcel.stridelabs.ai/api", ours + "/"):
+        for resources in ([wrong], [ours, wrong], [wrong, ours]):
             answer = httpx.get(
                 f"{tenant.issuer}/authorize",
                 params=[*base.items(), *(("resource", r) for r in resources)],

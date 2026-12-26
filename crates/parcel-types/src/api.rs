@@ -622,7 +622,8 @@ pub struct CliSignIn {
     pub client_id: String,
     /// Space-separated, as the `scope` parameter takes them.
     pub scopes: String,
-    /// RFC 8707 `resource` to ask for a token with; absent: send none.
+    /// RFC 8707 `resource` to ask for a token with, at this server's own
+    /// origin; absent: `<app origin>/api`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
     /// Whether revoking one sign-in at this provider ends only that one. When

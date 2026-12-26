@@ -107,7 +107,7 @@
             "type": "string"
           },
           "resource": {
-            "description": "RFC 8707 `resource` to ask for a token with; absent: send none.",
+            "description": "RFC 8707 `resource` to ask for a token with, at this server's own\norigin; absent: `<app origin>/api`.",
             "type": [
               "string",
               "null"

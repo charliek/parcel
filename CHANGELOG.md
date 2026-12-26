@@ -10,20 +10,48 @@ can sign in there. The same holds later when you change which provider is first.
 With one provider nothing changes. Somebody who is in the middle of signing in at
 a further provider during the upgrade starts again; nobody is signed out.
 
+**Upgrading the command line: run `parcel login` once on each machine.** Until
+then its commands stop with exit 3 and say so: the API token an older `parcel`
+saved is no longer used. The server has to offer the new sign-in first (below).
+
 ### Added
+- `parcel login` signs in at the server's sign-in provider: in the browser on
+  this machine, with a short code (`--device`, where the provider offers it), or by
+  pasting back the address a browser elsewhere ended on (`--no-browser`). It shows
+  the account and asks before using it (`--yes` doesn't ask), and `--provider`
+  chooses among several. The login is kept fresh by every command that uses it,
+  and any number of them can run at once.
 - The command line can sign in at the sign-in provider itself. Per provider,
   `AUTH_<ID>_CLI_CLIENT_ID` (a public client of its own there) and
   `AUTH_<ID>_CLI_AUDIENCE` turn it on, and the API then takes that client's access
   tokens beside `pcl_` tokens: `parcel:read` to read, `parcel:write` for the rest.
   `AUTH_<ID>_CLI_SCOPES` and `AUTH_<ID>_CLI_REVOKES_ONE` have defaults. Unset, as
-  they are after upgrading, nothing changes. Released command lines and `parcel
-  login` keep working either way.
+  they are after upgrading, nothing changes for command lines released before this
+  one, `parcel login` included; they keep working either way. The
+  provider must know the server's address, `<app origin>/api` or
+  `AUTH_<ID>_RESOURCE`, as an RFC 8707 `resource`, or ignore that parameter: the
+  command line always sends it.
 - `GET /api/v1/info` has `cli` on each provider with that set up, and the feature
   `cli-sign-in`.
 - The server logs `old token used`, with the token's id and the caller's user
   agent, each time a `pcl_` token is used, on the API and at `/mcp`.
 
 ### Changes
+- The command line keeps its logins in `credentials/` in its config directory, one
+  file per profile and server, and no longer uses the `token` in `config.toml`. A
+  successful `parcel login` removes that token from the file but doesn't revoke
+  it: do that on the web app's Tokens page.
+- `parcel login --token` and `--with-token` are gone. `PARCEL_TOKEN` stays: it is
+  sent as it is, before any login, and is never renewed.
+- `parcel login` without a terminal never opens a browser and stops with exit 3,
+  unless `--yes` comes with `--device` or `--no-browser`.
+- `parcel logout` ends the login at the sign-in provider. When that can't be
+  reached it says so and still forgets the login here.
+- `parcel config show` has a `login` line, with the account and where it signed
+  in, in the place of `token`.
+- The command line follows a redirect only within the server's own address. With a
+  server set to an `http://` address that redirects to `https://`, name the
+  `https://` one.
 - With several providers, a connector's allowed email domain goes by the address
   its own provider gave, no longer by whichever provider the person last signed in
   through.

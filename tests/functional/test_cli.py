@@ -1,10 +1,9 @@
-"""The `parcel` CLI against the real server: login, publish, read, manage."""
+"""The `parcel` CLI against the real server: publish, read, manage."""
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import time
 from pathlib import Path
@@ -18,56 +17,6 @@ PAGE = """<!doctype html>
 <link rel="stylesheet" href="assets/site.css"></head>
 <body><h1>Numbers</h1><script src="assets/app.js"></script></body></html>
 """
-
-
-def device_login(cli: Cli, server: Server, approver: Browser) -> None:
-    """Run `parcel login` for real and approve it the way the web app does:
-    from the approver's signed-in browser."""
-    process = subprocess.Popen(
-        [str(cli.binary), "login", "--no-browser"],
-        env=cli.env(None),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    code = None
-    assert process.stderr is not None
-    deadline = time.time() + 20
-    seen = ""
-    while code is None and time.time() < deadline:
-        line = process.stderr.readline()
-        seen += line
-        if match := re.search(r"confirm the code ([A-Z]{4}-[A-Z]{4})", line):
-            code = match.group(1)
-    assert code, f"no device code printed:\n{seen}"
-    url = f"{server.app_url}/device?code={code}"
-    while url not in seen and time.time() < deadline:
-        seen += process.stderr.readline()
-    assert url in seen, seen
-    assert approver.get(f"/api/v1/cli/device/{code}").json()["user_code"] == code
-    assert approver.post(f"/api/v1/cli/device/{code}/approve").status_code == 204
-    stdout, stderr = process.communicate(timeout=30)
-    assert process.returncode == 0, stderr
-    assert "Logged in" in stdout + stderr
-
-
-def test_device_login_whoami_and_logout(cli: Cli, server: Server, people):
-    approver = people("CLI User")
-    assert cli.run("whoami", check=False).returncode == 3
-
-    device_login(cli, server, approver)
-    me = cli.json("whoami")
-    assert me["email"] == approver.email
-
-    config = cli.home / ".config" / "parcel" / "config.toml"
-    assert config.stat().st_mode & 0o077 == 0, "config holds a token: must be 0600"
-    assert "pcl_" in config.read_text()
-    shown = cli.run("config", "show").stdout
-    assert "pcl_" not in shown, "never print the token"
-
-    cli.run("logout")
-    assert "pcl_" not in config.read_text()
-    assert cli.run("whoami", check=False).returncode == 3
 
 
 def test_publish_read_update_and_delete(cli: Cli, server: Server, user: str, tmp_path: Path):

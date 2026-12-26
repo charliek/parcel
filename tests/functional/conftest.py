@@ -32,7 +32,10 @@ import functools
 import hashlib
 import json
 import os
+import pty
+import re
 import secrets
+import select
 import shutil
 import socket
 import subprocess
@@ -90,6 +93,12 @@ def _b64url_uint(value: int) -> str:
 # ---------------------------------------------------------------- mock OpenID provider
 
 
+def _proves(form: dict[str, str], grant: dict) -> bool:
+    """Whether the PKCE verifier in ``form`` is the one ``grant`` began with."""
+    verifier = form.get("code_verifier", "")
+    return _b64url(hashlib.sha256(verifier.encode()).digest()) == grant["challenge"]
+
+
 @dataclass
 class Tenant:
     """One provider the server is configured with (``AUTH_<ID>_*``)."""
@@ -105,17 +114,32 @@ class Tenant:
     registered_kid: str | None = None
     allowed_domains: str | None = None
     provider_logout: bool = False
-    #: slauth's two names for the app's API: the RFC 8707 ``resource`` the
-    #: server is configured to send (``AUTH_<ID>_RESOURCE``) and the older
-    #: ``audience`` word. Either asks for the same ``aud``, the word.
-    resource: str | None = None
+    #: slauth's two names for the app's API: the RFC 8707 ``resource`` and the
+    #: older ``audience`` word. Either asks for the same ``aud``, the word.
+    #: Each server that names a resource (``AUTH_<ID>_RESOURCE``) names its
+    #: own address, and all of them are known here.
+    names_resource: bool = False
+    resources: set[str] = field(default_factory=set)
     audience: str | None = None
     #: The command line's own client here (``AUTH_<ID>_CLI_CLIENT_ID``); its
     #: tokens' ``aud`` is ``audience``, like the web client's.
     cli_client_id: str | None = None
+    #: What revoking a refresh token ends: that sign-in alone, as at slauth, or
+    #: every one the person has with this client, as at Keycloak. The server
+    #: is told which (``AUTH_<ID>_CLI_REVOKES_ONE``).
+    revokes_one: bool = False
+    #: The device grant: ``"off"``, ``"on"``, or ``"refused"`` (offered, though
+    #: not to this client).
+    device: str = "off"
+    #: For how long after its use a spent refresh token still gets an answer
+    #: (slauth: 30 s). That is a further successor, as at slauth, and the
+    #: newest one works. After that, showing one ends the sign-in it was from.
+    reuse_grace: float = 0
+    #: An outage: every request is a 503.
+    down: bool = False
     issuer: str = ""
 
-    def env(self) -> dict[str, str]:
+    def env(self, app_origin: str) -> dict[str, str]:
         prefix = f"AUTH_{self.id.upper()}_"
         env = {
             f"{prefix}ISSUER": self.issuer,
@@ -130,12 +154,30 @@ class Tenant:
             env[f"{prefix}ALLOWED_DOMAINS"] = self.allowed_domains
         if self.provider_logout:
             env[f"{prefix}PROVIDER_LOGOUT"] = "true"
-        if self.resource:
-            env[f"{prefix}RESOURCE"] = self.resource
+        if self.names_resource:
+            env[f"{prefix}RESOURCE"] = f"{app_origin}/api"
+            self.resources.add(f"{app_origin}/api")
         if self.cli_client_id:
             env[f"{prefix}CLI_CLIENT_ID"] = self.cli_client_id
             env[f"{prefix}CLI_AUDIENCE"] = self.audience or ""
+            env[f"{prefix}CLI_REVOKES_ONE"] = str(self.revokes_one).lower()
         return env
+
+
+CLI_SCOPES = {"openid", "offline_access", "email", "profile", "parcel:read", "parcel:write"}
+
+
+@dataclass
+class CliSignIn:
+    """One sign-in of a command line: what its refresh tokens renew."""
+
+    tenant: str
+    email: str
+    scope: str
+    #: The refresh token that works, and when each earlier one was used.
+    current: str = ""
+    spent: dict[str, float] = field(default_factory=dict)
+    over: bool = False
 
 
 class MockIdp:
@@ -154,6 +196,12 @@ class MockIdp:
     is sent; a ``resource`` it doesn't know is a direct JSON 400
     ``invalid_target``, never a redirect. Every answer sent back to the
     redirect URI, success or error, carries ``iss`` (RFC 9207).
+
+    The command line's client is a public one of its own. Its redirect address
+    is exactly ``http://127.0.0.1:<any port>/callback``. It gets a refresh
+    token, new at each use; showing a spent one ends the sign-in. ``/revoke``
+    ends one too, and ``/device`` starts one with a code, which a test approves
+    (:meth:`approve_code`). :class:`Tenant` says how each tenant differs.
     """
 
     def __init__(self, tenants: list[Tenant]) -> None:
@@ -163,6 +211,12 @@ class MockIdp:
         self._codes: dict[str, dict] = {}
         self._access_tokens: dict[str, dict] = {}
         self._spent_jtis: set[str] = set()
+        self.cli_sign_ins: list[CliSignIn] = []
+        #: The command line's requests here: ``<endpoint> <grant type>``.
+        self.cli_requests: list[str] = []
+        #: Every code and token a command line was given.
+        self.cli_secrets: list[str] = []
+        self._device_codes: dict[str, dict] = {}
         self.authorize_requests: list[dict[str, str]] = []
         self.token_requests: list[dict] = []
         self.token_errors: list[str] = []
@@ -220,6 +274,20 @@ class MockIdp:
         }
         return jwt.encode(body, self.key, algorithm="RS256", headers={"kid": KID, "typ": typ})
 
+    def browse(self, authorize: str, email: str) -> str:
+        """Sign in at an address the command line gave, as ``email``; returns
+        the address the browser is sent back to. ``login_hint`` stands for
+        what the person would type on the provider's page."""
+        answer = httpx.get(authorize + "&" + urlencode({"login_hint": email}))
+        assert answer.status_code == 302, answer.text
+        return answer.headers["location"]
+
+    def approve_code(self, user_code: str, email: str) -> None:
+        """Type a device grant's ``user_code`` in and approve it, as ``email``."""
+        with self._lock:
+            [waiting] = [d for d in self._device_codes.values() if d["user_code"] == user_code]
+            waiting["email"] = email
+
     def last_authorize(self, provider: str) -> dict[str, str]:
         return next(r for r in reversed(self.authorize_requests) if r["_tenant"] == provider)
 
@@ -243,7 +311,13 @@ class MockIdp:
             methods = ["client_secret_basic", "client_secret_post"]
         elif tenant.client_key:
             methods = ["none", "private_key_jwt"]  # as slauth lists them
+        for_cli = {}
+        if tenant.cli_client_id:
+            for_cli["revocation_endpoint"] = f"{issuer}/revoke"
+            if tenant.device != "off":
+                for_cli["device_authorization_endpoint"] = f"{issuer}/device"
         return {
+            **for_cli,
             "issuer": issuer,
             "authorization_endpoint": f"{issuer}/authorize",
             "token_endpoint": f"{issuer}/token",
@@ -276,11 +350,16 @@ class MockIdp:
         self, tenant: Tenant, q: dict[str, str], resources: list[str]
     ) -> tuple[int, dict, str]:
         self.authorize_requests.append({**q, "_tenant": tenant.id})
-        if q.get("client_id") != tenant.client_id or not q.get("redirect_uri"):
+        for_cli = tenant.cli_client_id is not None and q.get("client_id") == tenant.cli_client_id
+        if for_cli:
+            loopback = re.fullmatch(r"http://127\.0\.0\.1:\d+/callback", q.get("redirect_uri", ""))
+            if not loopback:
+                return 400, {}, "not this client's redirect_uri"
+        elif q.get("client_id") != tenant.client_id or not q.get("redirect_uri"):
             return 400, {}, "unknown client or no redirect_uri"
         # slauth's one refusal that is not a redirect: the same fixed body for
         # any resource that isn't this client's, wherever it is in the query.
-        if any(r != tenant.resource for r in resources):
+        if any(r not in tenant.resources for r in resources):
             return 400, {}, json.dumps(
                 {
                     "error": "invalid_target",
@@ -300,6 +379,7 @@ class MockIdp:
         ]
         # `audience` still works, for the tenant's own API only.
         problems.append("audience" in q and q["audience"] != tenant.audience)
+        problems.append(for_cli and not set(q.get("scope", "").split()) <= CLI_SCOPES)
         redirect = q["redirect_uri"]
 
         def answer(**params: str) -> tuple[int, dict, str]:
@@ -315,6 +395,9 @@ class MockIdp:
         with self._lock:
             self._codes[code] = {
                 "tenant": tenant.id,
+                "client_id": q["client_id"],
+                "scope": q["scope"],
+                "email": q["login_hint"],
                 "redirect_uri": redirect,
                 "nonce": q["nonce"],
                 "challenge": q["code_challenge"],
@@ -322,6 +405,8 @@ class MockIdp:
                 # Whichever parameter asked (or none): the same word.
                 "aud": [tenant.audience] if tenant.audience else [],
             }
+            if for_cli:
+                self.cli_secrets.append(code)
         return answer(code=code, state=q["state"])
 
     def _assertion_refusal(
@@ -367,6 +452,10 @@ class MockIdp:
             self.token_errors.append(why)
             return 400, {"error": error, "error_description": why}
 
+        if tenant.cli_client_id and form.get("client_id") == tenant.cli_client_id:
+            if authorization is not None or "client_secret" in form:
+                return refuse("invalid_client", "public client must send its client_id only")
+            return self._cli_token(tenant, form, refuse)
         if tenant.client_key:
             why = self._assertion_refusal(tenant, form, authorization)
             if why:
@@ -381,15 +470,9 @@ class MockIdp:
             return refuse("invalid_client", "public client must send its client_id only")
         if form.get("grant_type") != "authorization_code":
             return refuse("unsupported_grant_type", form.get("grant_type", ""))
-        with self._lock:
-            grant = self._codes.pop(form.get("code", ""), None)  # single use
-        if grant is None or grant["tenant"] != tenant.id:
-            return refuse("invalid_grant", "unknown or reused code")
-        if form.get("redirect_uri") != grant["redirect_uri"]:
-            return refuse("invalid_grant", "redirect_uri differs from /authorize")
-        verifier = form.get("code_verifier", "")
-        if _b64url(hashlib.sha256(verifier.encode()).digest()) != grant["challenge"]:
-            return refuse("invalid_grant", "PKCE verifier does not match the challenge")
+        grant = self._redeem(tenant, form)
+        if isinstance(grant, str):
+            return refuse("invalid_grant", grant)
 
         identity = dict(grant["identity"])
         in_id_token = identity.pop("email_in_id_token", True)
@@ -417,6 +500,138 @@ class MockIdp:
             "token_type": "Bearer",
             "expires_in": 300,
             "id_token": self.id_token(tenant.id, **claims),
+        }
+
+    def _redeem(self, tenant: Tenant, form: dict[str, str]) -> dict | str:
+        """The grant of a code, which is used up by this, or what is wrong."""
+        with self._lock:
+            grant = self._codes.pop(form.get("code", ""), None)  # single use
+        if grant is None or grant["tenant"] != tenant.id:
+            return "unknown or reused code"
+        if form.get("client_id", grant["client_id"]) != grant["client_id"]:
+            return "another client's code"
+        if form.get("redirect_uri") != grant["redirect_uri"]:
+            return "redirect_uri differs from /authorize"
+        if not _proves(form, grant):
+            return "PKCE verifier does not match the challenge"
+        return grant
+
+    def _cli_token(
+        self, tenant: Tenant, form: dict[str, str], refuse: Callable[[str, str], tuple[int, dict]]
+    ) -> tuple[int, dict]:
+        grant_type = form.get("grant_type", "")
+        self.cli_requests.append(f"token {grant_type.rsplit(':', 1)[-1]}")
+        nonce = None
+        if grant_type == "authorization_code":
+            grant = self._redeem(tenant, form)
+            if isinstance(grant, str):
+                return refuse("invalid_grant", grant)
+            nonce = grant["nonce"]
+        elif grant_type == "urn:ietf:params:oauth:grant-type:device_code":
+            with self._lock:
+                grant = self._device_codes.get(form.get("device_code", ""))
+                if grant is None or grant["tenant"] != tenant.id:
+                    return refuse("invalid_grant", "unknown or used device code")
+                if not _proves(form, grant):
+                    return refuse("invalid_grant", "PKCE verifier does not match the challenge")
+                if grant["email"] is None:
+                    return refuse("authorization_pending", "nobody approved it yet")
+                del self._device_codes[form["device_code"]]
+        elif grant_type == "refresh_token":
+            return self._cli_refresh(tenant, form.get("refresh_token", ""), refuse)
+        else:
+            return refuse("unsupported_grant_type", grant_type)
+        sign_in = CliSignIn(tenant.id, grant["email"], grant["scope"])
+        with self._lock:
+            self.cli_sign_ins.append(sign_in)
+        return self._cli_tokens(tenant, sign_in, nonce)
+
+    def _cli_refresh(
+        self, tenant: Tenant, token: str, refuse: Callable[[str, str], tuple[int, dict]]
+    ) -> tuple[int, dict]:
+        with self._lock:
+            sign_in = self._cli_sign_in_of(tenant, token)
+            if sign_in is None or sign_in.over:
+                return refuse("invalid_grant", "unknown refresh token, or its sign-in is over")
+            if token in sign_in.spent:
+                if time.time() - sign_in.spent[token] > tenant.reuse_grace:
+                    sign_in.over = True
+                    return refuse("invalid_grant", "a spent refresh token: the sign-in is over")
+            else:
+                sign_in.spent[token] = time.time()
+        return self._cli_tokens(tenant, sign_in, None)
+
+    def _cli_sign_in_of(self, tenant: Tenant, token: str) -> CliSignIn | None:
+        held = (s for s in self.cli_sign_ins if token and token in (s.current, *s.spent))
+        return next((s for s in held if s.tenant == tenant.id), None)
+
+    def _cli_tokens(
+        self, tenant: Tenant, sign_in: CliSignIn, nonce: str | None
+    ) -> tuple[int, dict]:
+        identity = self._identity(tenant.id, sign_in.email)
+        access_token = self.access_token(sign_in.email, sign_in.scope, tenant.id)
+        claims = {k: identity[k] for k in ("sub", "email", "email_verified", "name")}
+        if nonce is not None:
+            claims["nonce"] = nonce
+        id_token = self.id_token(
+            tenant.id, aud=tenant.cli_client_id, auth_time=int(time.time()), **claims
+        )
+        answer = {
+            "access_token": access_token,
+            "token_type": "Bearer",
+            "expires_in": 300,
+            "scope": sign_in.scope,
+            "id_token": id_token,
+        }
+        with self._lock:
+            if "offline_access" in sign_in.scope.split():
+                sign_in.current = answer["refresh_token"] = f"rt_{secrets.token_urlsafe(24)}"
+                self.cli_secrets.append(sign_in.current)
+            self.cli_secrets += [access_token, id_token]
+        return 200, answer
+
+    def _revoke(self, tenant: Tenant, form: dict[str, str]) -> tuple[int, dict]:
+        self.cli_requests.append("revoke")
+        if form.get("client_id") != tenant.cli_client_id or "client_secret" in form:
+            return 401, {"error": "invalid_client"}
+        with self._lock:
+            ended = self._cli_sign_in_of(tenant, form.get("token", ""))
+            for sign_in in self.cli_sign_ins if ended else []:
+                same_person = (sign_in.tenant, sign_in.email) == (tenant.id, ended.email)
+                if sign_in is ended or (same_person and not tenant.revokes_one):
+                    sign_in.over = True
+        return 200, {}  # whatever the token was (RFC 7009)
+
+    def _begin_device(self, tenant: Tenant, form: dict[str, str]) -> tuple[int, dict]:
+        self.cli_requests.append("device")
+        if form.get("client_id") != tenant.cli_client_id:
+            return 401, {"error": "invalid_client"}
+        if tenant.device == "refused":
+            return 400, {"error": "unauthorized_client"}
+        if form.get("resource") not in (None, *tenant.resources):
+            return 400, {"error": "invalid_target"}
+        if not set(form.get("scope", "").split()) <= CLI_SCOPES:
+            return 400, {"error": "invalid_scope"}
+        if form.get("code_challenge_method") != "S256" or not form.get("code_challenge"):
+            return 400, {"error": "invalid_request"}
+        letters = "".join(secrets.choice("BCDFGHJKLMNPQRSTVWXZ") for _ in range(8))
+        code = {
+            "tenant": tenant.id,
+            "scope": form["scope"],
+            "challenge": form["code_challenge"],
+            "user_code": f"{letters[:4]}-{letters[4:]}",
+            "email": None,
+        }
+        device_code = f"dc_{secrets.token_urlsafe(24)}"
+        with self._lock:
+            self._device_codes[device_code] = code
+            self.cli_secrets.append(device_code)
+        return 200, {
+            "device_code": device_code,
+            "user_code": code["user_code"],
+            "verification_uri": f"{tenant.issuer}/activate",
+            "expires_in": 60,
+            "interval": 1,
         }
 
     def _userinfo(self, authorization: str | None) -> tuple[int, dict]:
@@ -452,6 +667,8 @@ class MockIdp:
                 query = {k: v[0] for k, v in multi.items()}
                 if tenant is None:
                     return self._send(404, {"error": "no such tenant"})
+                if tenant.down:
+                    return self._send(503)
                 if rest == ".well-known/openid-configuration":
                     return self._send(200, idp._discovery(tenant))
                 if rest == "jwks.json":
@@ -469,13 +686,20 @@ class MockIdp:
                 tenant, rest, _ = self._route()
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length).decode()
-                if tenant is None or rest != "token":
+                if tenant is not None and tenant.down:
+                    return self._send(503)
+                posts = ["token", "revoke", "device"] if tenant and tenant.cli_client_id else ["token"]
+                if tenant is None or rest not in posts:
                     return self._send(404, {"error": "not found"})
                 if not self.headers.get("Content-Type", "").startswith(
                     "application/x-www-form-urlencoded"
                 ):
                     return self._send(400, {"error": "invalid_request"})
                 form = {k: v[0] for k, v in parse_qs(body).items()}
+                if rest == "revoke":
+                    return self._send(*idp._revoke(tenant, form))
+                if rest == "device":
+                    return self._send(*idp._begin_device(tenant, form))
                 return self._send(*idp._token(tenant, form, self.headers.get("Authorization")))
 
             def log_message(self, *_args):
@@ -490,7 +714,7 @@ TENANTS = [
         id="test",
         label="Test IdP",
         client_id="parcel-functional",
-        resource="https://parcel.functional.test/api",
+        names_resource=True,
         audience="parcel",
         cli_client_id="parcel-cli-functional",
     ),
@@ -708,9 +932,14 @@ LIMITS = {
 
 
 def _start_server(
-    idp: MockIdp, database_url: str, bucket: str, log_dir: Path, extra: dict[str, str]
+    idp: MockIdp,
+    database_url: str,
+    bucket: str,
+    log_dir: Path,
+    extra: dict[str, str],
+    port: int | None = None,
 ) -> Server:
-    port = _free_port()
+    port = port or _free_port()
     log_path = log_dir / "parcel-server.log"
     env = {
         "PATH": os.environ["PATH"],
@@ -730,7 +959,11 @@ def _start_server(
         "GCS_PREFIX": "functional",
         "STORAGE_EMULATOR_HOST": GCS_EMULATOR,
         **LIMITS,
-        **{k: v for t in idp.tenants.values() for k, v in t.env().items()},
+        **{
+            k: v
+            for t in idp.tenants.values()
+            for k, v in t.env(f"http://localhost:{port}").items()
+        },
         **extra,
     }
     with open(log_path, "w") as log:
@@ -878,6 +1111,54 @@ def query_of(url: str) -> dict[str, str]:
     return {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
 
 
+class Terminal:
+    """A command on a terminal of its own, with the test as the person at it."""
+
+    def __init__(self, argv: list[str], env: dict[str, str], cwd: Path) -> None:
+        self._mine, end = pty.openpty()
+        self.process = subprocess.Popen(argv, env=env, cwd=cwd, stdin=end, stdout=end, stderr=end)
+        os.close(end)
+        self.screen = ""
+
+    def _read(self) -> bool:
+        try:
+            chunk = os.read(self._mine, 4096)
+        except OSError:  # nobody has the other end open any more
+            return False
+        self.screen += chunk.decode(errors="replace").replace("\r\n", "\n")
+        return bool(chunk)
+
+    def wait_for(self, pattern: str) -> re.Match[str]:
+        """Read until ``pattern`` is on the screen."""
+        deadline = time.time() + 20
+        while (found := re.search(pattern, self.screen)) is None:
+            ready, _, _ = select.select([self._mine], [], [], 0.2)
+            assert not ready or self._read(), f"it ended without {pattern!r}:\n{self.screen}"
+            assert time.time() < deadline, f"no {pattern!r} on:\n{self.screen}"
+        return found
+
+    def type(self, line: str) -> None:
+        os.write(self._mine, f"{line}\n".encode())
+
+    def finish(self) -> int:
+        while self._read():
+            pass
+        os.close(self._mine)
+        return self.process.wait(timeout=20)
+
+
+def stand_in_openers(bin_dir: Path) -> Path:
+    """Make ``bin_dir``, with browser openers that open nothing and write the
+    address to the file that is returned."""
+    bin_dir.mkdir()
+    seen = bin_dir / "opened"
+    for name in ("xdg-open", "gio", "gnome-open", "kde-open", "wslview", "open"):
+        opener = bin_dir / name
+        opener.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{seen}'\n")
+        opener.chmod(0o755)
+    return seen
+
+
 @dataclass
 class Cli:
     """Runs the `parcel` binary with an isolated HOME and config dir."""
@@ -928,6 +1209,35 @@ class Cli:
                 f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
             )
         return result
+
+    def login(
+        self, email: str, *args: str, answer: Callable[[str], str] = lambda address: address
+    ) -> subprocess.CompletedProcess[str]:
+        """``parcel login`` as somebody does it on a machine without a browser:
+        sign in at the address it gives, as ``email``, and paste the one the
+        browser ends on. ``answer`` changes what is pasted."""
+        process = subprocess.Popen(
+            [str(self.binary), "login", "--no-browser", "--yes", *args],
+            env=self.env(None), cwd=self.home, text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        said = ""
+        for line in process.stderr:
+            said += line
+            if "/authorize?" in line:
+                process.stdin.write(answer(self.server.idp.browse(line.strip(), email)) + "\n")
+                break
+        process.stdin.close()
+        said += process.stderr.read()
+        stdout = process.stdout.read()
+        return subprocess.CompletedProcess(process.args, process.wait(timeout=60), stdout, said)
+
+    def at_a_terminal(self, *args: str, **env: str) -> Terminal:
+        """Start ``parcel`` on a terminal of its own."""
+        return Terminal([str(self.binary), *args], {**self.env(None), **env}, self.home)
+
+    def credentials(self) -> list[Path]:
+        return sorted((self.home / ".config" / "parcel" / "credentials").glob("*.json"))
 
     def json(self, *args: str, token: str | None = None, cwd: Path | None = None):
         return json.loads(self.run(*args, "--json", token=token, cwd=cwd).stdout)
@@ -1038,9 +1348,5 @@ def legacy_cli(request: pytest.FixtureRequest, server: Server, tmp_path: Path) -
     home = tmp_path / "legacy-home"
     home.mkdir()
     bin_dir = tmp_path / "no-browser"
-    bin_dir.mkdir()
-    for opener in ("xdg-open", "gio", "gnome-open", "kde-open", "wslview", "open"):
-        stub = bin_dir / opener
-        stub.write_text("#!/bin/sh\nexit 0\n")
-        stub.chmod(0o755)
+    stand_in_openers(bin_dir)
     return Cli(server=server, home=home, binary=legacy_cli_bin(request.param), bin_dir=bin_dir)

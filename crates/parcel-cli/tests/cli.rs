@@ -6,300 +6,37 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Command;
 
 use serde_json::{json, Value};
-use wiremock::matchers::{
-    body_json, body_partial_json, header, method, path, query_param, query_param_is_missing,
-};
-use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+use wiremock::matchers::{body_json, header, method, path, query_param, query_param_is_missing};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const ID: &str = "abcdefghijkm";
-const TOKEN: &str = "pcl_test_token";
+use common::*;
 
-// ---------------------------------------------------------------- harness
+mod common;
 
-struct Sandbox {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
-}
-
-impl Sandbox {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_path_buf();
-        fs::create_dir_all(root.join("home")).unwrap();
-        Sandbox { _dir: dir, root }
-    }
-
-    fn home(&self) -> PathBuf {
-        self.root.join("home")
-    }
-
-    fn config_dir(&self) -> PathBuf {
-        self.root.join("config")
-    }
-
-    fn config_path(&self) -> PathBuf {
-        self.config_dir().join("config.toml")
-    }
-
-    fn write(&self, rel: &str, contents: &[u8]) -> PathBuf {
-        let path = self.root.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, contents).unwrap();
-        path
-    }
-
-    /// A `parcel` command isolated from the developer's environment.
-    fn parcel(&self, server: &str) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_parcel"));
-        for var in [
-            "PARCEL_SERVER",
-            "PARCEL_PROFILE",
-            "PARCEL_TOKEN",
-            "PARCEL_PROJECT",
-            "XDG_CONFIG_HOME",
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_COMMON_DIR",
-            "GIT_INDEX_FILE",
-            "GIT_CONFIG_GLOBAL",
-            "SSH_CONNECTION",
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-        ] {
-            cmd.env_remove(var);
-        }
-        cmd.env("HOME", self.home())
-            .env("PARCEL_CONFIG_DIR", self.config_dir())
-            .env("PARCEL_SERVER", server)
-            .current_dir(&self.root)
-            .stdin(Stdio::null());
-        cmd
-    }
-
-    /// Store a token for `server` in the default profile, as `login` would.
-    fn save_login(&self, server: &str, token: &str) {
-        fs::create_dir_all(self.config_dir()).unwrap();
-        fs::write(
-            self.config_path(),
-            format!("[profiles.default]\nserver = \"{server}\"\ntoken = \"{token}\"\n"),
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(self.config_path(), fs::Permissions::from_mode(0o600)).unwrap();
-        }
-    }
-}
-
-fn run(cmd: &mut Command) -> Output {
-    cmd.output().expect("failed to run the parcel binary")
-}
-
-/// Run with `input` on stdin (the sandbox default is no stdin at all).
-fn run_with_stdin(cmd: &mut Command, input: &str) -> Output {
-    use std::io::Write;
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("failed to run the parcel binary");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    child.wait_with_output().unwrap()
-}
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
-}
-
-#[track_caller]
-fn assert_code(out: &Output, code: i32) {
-    assert_eq!(
-        out.status.code(),
-        Some(code),
-        "unexpected exit status\n--- stdout\n{}\n--- stderr\n{}",
-        stdout(out),
-        stderr(out)
-    );
-}
+const TOKEN: &str = "at-test-token";
 
 // ---------------------------------------------------------------- fixtures
 
-fn summary(server: &str, version: i32) -> Value {
-    json!({
-        "id": ID,
-        "title": "Q3 report",
-        "description": "",
-        "visibility": "private",
-        "current_version": version,
-        "entry": "index.html",
-        "file_count": 2,
-        "total_bytes": 2048,
-        "created_at": "2026-10-01T12:00:00Z",
-        "updated_at": "2026-10-15T12:00:00Z",
-        "url": format!("{server}/p/{ID}"),
-        "open_comments": 2,
-    })
-}
-
-fn version_detail(version: i32, files: Value) -> Value {
-    json!({
-        "version": version,
-        "entry": "index.html",
-        "label": null,
-        "file_count": files.as_array().unwrap().len(),
-        "total_bytes": 2048,
-        "created_at": "2026-10-15T12:00:00Z",
-        "files": files,
-    })
-}
-
-fn publish_result(server: &str, version: i32) -> Value {
-    json!({
-        "parcel": summary(server, version),
-        "version": version_detail(version, json!([])),
-    })
-}
-
-fn limits() -> Value {
-    json!({
-        "max_entry_bytes": 16 * 1024 * 1024,
-        "max_file_bytes": 15 * 1024 * 1024,
-        "max_upload_bytes": 64 * 1024 * 1024,
-        "max_files_per_upload": 256,
-        "max_files_per_version": 512,
-        "max_version_bytes": 256 * 1024 * 1024,
-        "user_quota_bytes": 2_i64 * 1024 * 1024 * 1024,
-    })
-}
-
-fn server_info(server: &str, limits: Value) -> Value {
-    json!({
-        "name": "parcel",
-        "version": "0.1.0",
-        "app_origin": server,
-        "content_origin": "http://content.invalid",
-        "auth": {"mode": "oidc", "providers": [{"id": "okta", "label": "Acme Okta"}]},
-        "allow_public": true,
-        "limits": limits,
-        "allowed_extensions": ["html", "js", "css"],
-    })
-}
-
-fn error_body(message: &str, kind: &str) -> Value {
-    json!({"error": {"message": message, "type": kind}})
+/// The `/me` that an upload tries its token on.
+async fn mount_me(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .with_priority(10) // a test's own comes first
+        .mount(server)
+        .await;
 }
 
 async fn mount_info(server: &MockServer, limits: Value) {
+    mount_me(server).await;
     Mock::given(method("GET"))
         .and(path("/api/v1/info"))
         .respond_with(ResponseTemplate::new(200).set_body_json(server_info(&server.uri(), limits)))
         .mount(server)
         .await;
-}
-
-async fn requests_to(server: &MockServer, verb: &str, url_path: &str) -> Vec<Request> {
-    server
-        .received_requests()
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|r| r.method.as_str() == verb && r.url.path() == url_path)
-        .collect()
-}
-
-// ---------------------------------------------------------------- multipart
-
-#[derive(Debug)]
-struct Part {
-    name: String,
-    filename: Option<String>,
-    content_type: Option<String>,
-    body: Vec<u8>,
-}
-
-fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    haystack[from..]
-        .windows(needle.len())
-        .position(|w| w == needle)
-        .map(|i| i + from)
-}
-
-fn disposition_param(disposition: &str, key: &str) -> Option<String> {
-    let marker = format!("{key}=\"");
-    let start = disposition.find(&marker)? + marker.len();
-    let rest = &disposition[start..];
-    Some(rest[..rest.find('"')?].to_string())
-}
-
-/// A small multipart/form-data parser, enough to assert what the CLI sent.
-fn parse_multipart(request: &Request) -> Vec<Part> {
-    let content_type = request
-        .headers
-        .get("content-type")
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert!(
-        content_type.starts_with("multipart/form-data"),
-        "{content_type}"
-    );
-    let boundary = content_type
-        .split("boundary=")
-        .nth(1)
-        .unwrap()
-        .trim_matches('"');
-    let delimiter = format!("--{boundary}").into_bytes();
-    let body = &request.body;
-
-    let mut parts = Vec::new();
-    let mut pos = find(body, &delimiter, 0).expect("no opening boundary") + delimiter.len();
-    loop {
-        if body[pos..].starts_with(b"--") {
-            break; // closing delimiter
-        }
-        pos += 2; // CRLF after the delimiter
-        let headers_end = find(body, b"\r\n\r\n", pos).unwrap();
-        let headers = String::from_utf8(body[pos..headers_end].to_vec()).unwrap();
-        let next = find(body, &delimiter, headers_end).unwrap();
-        let content = body[headers_end + 4..next - 2].to_vec(); // strip CRLF before delimiter
-
-        let mut disposition = String::new();
-        let mut part_type = None;
-        for line in headers.split("\r\n") {
-            let (key, value) = line.split_once(':').unwrap();
-            match key.to_ascii_lowercase().as_str() {
-                "content-disposition" => disposition = value.trim().to_string(),
-                "content-type" => part_type = Some(value.trim().to_string()),
-                _ => {}
-            }
-        }
-        parts.push(Part {
-            name: disposition_param(&disposition, "name").unwrap(),
-            filename: disposition_param(&disposition, "filename"),
-            content_type: part_type,
-            body: content,
-        });
-        pos = next + delimiter.len();
-    }
-    parts
 }
 
 // ---------------------------------------------------------------- publish
@@ -370,7 +107,6 @@ async fn publish_a_directory_as_a_new_version() {
     sandbox.write("site/.env", b"SECRET=hunter2");
     sandbox.write("site/.git/HEAD", b"ref: main");
     sandbox.write("site/node_modules/lib/index.js", b"x");
-    sandbox.save_login(&server.uri(), TOKEN);
 
     mount_info(&server, limits()).await;
     let response = publish_result(&server.uri(), 2);
@@ -382,16 +118,19 @@ async fn publish_a_directory_as_a_new_version() {
         .mount(&server)
         .await;
 
-    // A viewer URL works as the parcel reference; the token comes from config.
-    let out = run(sandbox.parcel(&server.uri()).args([
-        "publish",
-        "site",
-        "--update",
-        &format!("{}/p/{ID}/v/1", server.uri()),
-        "--base-version",
-        "1",
-        "--json",
-    ]));
+    // A viewer URL works as the parcel reference.
+    let out = run(sandbox
+        .parcel(&server.uri())
+        .env("PARCEL_TOKEN", TOKEN)
+        .args([
+            "publish",
+            "site",
+            "--update",
+            &format!("{}/p/{ID}/v/1", server.uri()),
+            "--base-version",
+            "1",
+            "--json",
+        ]));
     assert_code(&out, 0);
     let printed: Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert_eq!(printed, response);
@@ -726,185 +465,6 @@ async fn pull_never_writes_through_a_symlinked_directory() {
     );
 }
 
-// ---------------------------------------------------------------- auth
-
-#[tokio::test]
-async fn login_device_flow_saves_the_token() {
-    let server = MockServer::start().await;
-    let sandbox = Sandbox::new();
-    let secret = "pcl_new_device_secret";
-    Mock::given(method("POST"))
-        .and(path("/api/v1/cli/device"))
-        .and(body_partial_json(json!({})))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "device_code": "dc_super_secret",
-            "user_code": "BCDF-GHJK",
-            "verification_uri": format!("{}/device", server.uri()),
-            "verification_uri_complete": format!("{}/device?code=BCDF-GHJK", server.uri()),
-            "expires_in": 60,
-            "interval": 1,
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    // First poll: pending. Every poll after that: approved.
-    Mock::given(method("POST"))
-        .and(path("/api/v1/cli/device/token"))
-        .and(body_partial_json(json!({"device_code": "dc_super_secret"})))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "pending"})))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/api/v1/cli/device/token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "status": "approved",
-            "token": secret,
-            "email": "ada@example.com",
-        })))
-        .mount(&server)
-        .await;
-
-    let out = run(sandbox
-        .parcel(&server.uri())
-        .args(["login", "--no-browser"]));
-    assert_code(&out, 0);
-    assert_eq!(
-        stdout(&out),
-        format!("Logged in to {} as ada@example.com\n", server.uri())
-    );
-    let err = stderr(&out);
-    assert!(err.contains("BCDF-GHJK"), "{err}");
-    assert!(err.contains("/device?code=BCDF-GHJK"), "{err}");
-    for leaked in [secret, "dc_super_secret"] {
-        assert!(
-            !stdout(&out).contains(leaked) && !err.contains(leaked),
-            "{leaked} printed"
-        );
-    }
-
-    let start = requests_to(&server, "POST", "/api/v1/cli/device").await;
-    let body: Value = serde_json::from_slice(&start[0].body).unwrap();
-    assert!(
-        body["client_name"]
-            .as_str()
-            .unwrap()
-            .starts_with("parcel CLI"),
-        "{body}"
-    );
-    assert_eq!(
-        requests_to(&server, "POST", "/api/v1/cli/device/token")
-            .await
-            .len(),
-        2
-    );
-
-    let config = fs::read_to_string(sandbox.config_path()).unwrap();
-    assert!(
-        config.contains(&format!("server = \"{}\"", server.uri())),
-        "{config}"
-    );
-    assert!(
-        config.contains(&format!("token = \"{secret}\"")),
-        "{config}"
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(sandbox.config_path())
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
-
-    // The saved token is used from then on, and `config show` never prints it.
-    Mock::given(method("GET"))
-        .and(path("/api/v1/me"))
-        .and(header("authorization", format!("Bearer {secret}").as_str()))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "u1",
-            "email": "ada@example.com",
-            "name": "Ada",
-            "usage": {"parcel_count": 2, "version_count": 5, "stored_bytes": 3_145_728},
-            "limits": limits(),
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let out = run(sandbox.parcel(&server.uri()).arg("whoami"));
-    assert_code(&out, 0);
-    assert!(
-        stdout(&out).starts_with("Ada <ada@example.com>\n"),
-        "{}",
-        stdout(&out)
-    );
-    assert!(stdout(&out).contains("storage: 3.0 MiB of 2.0 GiB (2 parcels, 5 versions)"));
-
-    let out = run(sandbox.parcel(&server.uri()).args(["config", "show"]));
-    assert_code(&out, 0);
-    assert!(stdout(&out).contains("token:    set (saved in the profile)"));
-    assert!(!stdout(&out).contains(secret));
-}
-
-#[tokio::test]
-async fn login_reports_a_denied_request() {
-    let server = MockServer::start().await;
-    let sandbox = Sandbox::new();
-    Mock::given(method("POST"))
-        .and(path("/api/v1/cli/device"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "device_code": "dc", "user_code": "AAAA-BBBB",
-            "verification_uri": "http://x.invalid/device",
-            "verification_uri_complete": "http://x.invalid/device?code=AAAA-BBBB",
-            "expires_in": 60, "interval": 1,
-        })))
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/api/v1/cli/device/token"))
-        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"status": "denied"})))
-        .mount(&server)
-        .await;
-    let out = run(sandbox
-        .parcel(&server.uri())
-        .args(["login", "--no-browser"]));
-    assert_code(&out, 3);
-    assert!(
-        stderr(&out).contains("error: the login was denied"),
-        "{}",
-        stderr(&out)
-    );
-    assert!(!sandbox.config_path().exists());
-}
-
-#[tokio::test]
-async fn logout_revokes_and_forgets_the_token() {
-    let server = MockServer::start().await;
-    let sandbox = Sandbox::new();
-    sandbox.save_login(&server.uri(), TOKEN);
-    Mock::given(method("DELETE"))
-        .and(path("/api/v1/tokens/current"))
-        .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
-        .respond_with(ResponseTemplate::new(204))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let out = run(sandbox.parcel(&server.uri()).arg("logout"));
-    assert_code(&out, 0);
-    let config = fs::read_to_string(sandbox.config_path()).unwrap();
-    assert!(!config.contains("token"), "{config}");
-    assert!(config.contains("server"), "{config}");
-
-    let out = run(sandbox.parcel(&server.uri()).arg("list"));
-    assert_code(&out, 3);
-    assert!(
-        stderr(&out).starts_with("error: not logged in to"),
-        "{}",
-        stderr(&out)
-    );
-}
-
 // ---------------------------------------------------------------- errors / delete
 
 #[tokio::test]
@@ -940,7 +500,7 @@ async fn api_errors_map_to_messages_and_exit_codes() {
     assert_code(&out, 3);
     assert_eq!(
         stderr(&out),
-        "error: token revoked (run `parcel login` to sign in)\n"
+        "error: PARCEL_TOKEN was refused: unset it and run `parcel login`\n"
     );
 
     // (`not/a/ref` would be a slug now.)
@@ -2193,38 +1753,6 @@ async fn public_links_turned_off_are_explained() {
         .is_empty());
 }
 
-#[tokio::test]
-async fn a_paused_token_says_to_sign_in_on_the_web() {
-    let server = MockServer::start().await;
-    let sandbox = Sandbox::new();
-    let paused = format!(
-        "this token is paused: sign in to Parcel on the web ({}) to keep using it \
-         (tokens need a web sign-in at least every 30 days)",
-        server.uri()
-    );
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(401).set_body_json(error_body(&paused, "Unauthorized")))
-        .mount(&server)
-        .await;
-
-    let out = run(sandbox
-        .parcel(&server.uri())
-        .env("PARCEL_TOKEN", TOKEN)
-        .arg("list"));
-    assert_code(&out, 3);
-    assert_eq!(stderr(&out), format!("error: {paused}\n"));
-
-    // Logging in with such a token passes the reason along too.
-    let out = run_with_stdin(
-        sandbox
-            .parcel(&server.uri())
-            .args(["login", "--with-token"]),
-        TOKEN,
-    );
-    assert_code(&out, 3);
-    assert!(stderr(&out).contains(&paused), "{}", stderr(&out));
-}
-
 // ---------------------------------------------------------------- skill
 
 fn skill_json(sandbox: &Sandbox, args: &[&str], code: i32) -> Value {
@@ -2358,6 +1886,7 @@ fn skill_custom_export_preserves_unrelated_files() {
 async fn mount_new_info(server: &MockServer) {
     let mut info = server_info(&server.uri(), limits());
     info["features"] = json!(["tags", "search", "archive", "slugs", "pages"]);
+    mount_me(server).await;
     Mock::given(method("GET"))
         .and(path("/api/v1/info"))
         .respond_with(ResponseTemplate::new(200).set_body_json(info))
@@ -3531,30 +3060,6 @@ async fn link_prints_canonical_markdown_and_json() {
     assert_eq!(stdout(&out), format!("{base}/@ada/roost/plan-14\n"));
     let out = link(&[ID, "--page", "../x"]);
     assert_code(&out, 2);
-}
-
-/// Stand-in browser openers, so `open` launches nothing.
-fn no_browser(sandbox: &Sandbox) -> std::ffi::OsString {
-    let dir = sandbox.root.join("no-browser");
-    fs::create_dir_all(&dir).unwrap();
-    #[cfg(unix)]
-    for opener in [
-        "xdg-open",
-        "gio",
-        "gnome-open",
-        "kde-open",
-        "wslview",
-        "open",
-    ] {
-        use std::os::unix::fs::PermissionsExt;
-        let stub = dir.join(opener);
-        fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let mut path = dir.into_os_string();
-    path.push(":");
-    path.push(std::env::var_os("PATH").unwrap_or_default());
-    path
 }
 
 #[tokio::test]

@@ -6,13 +6,15 @@ read must still parse, and every URL they build must still work."""
 from __future__ import annotations
 
 import json
+import re
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 from conftest import LEGACY_CLI_TAGS, Browser, Cli, Server
 from test_api import publish
-from test_cli import device_login
 
 OLDEST, *NEWEST = LEGACY_CLI_TAGS
 
@@ -171,6 +173,37 @@ def test_the_newest_released_clis_still_work(
     assert legacy_cli.run("info", pid, check=False).returncode == 4, "signed out"
     legacy_cli.run("delete", pid, "--yes", token=old_token)
     assert owner.get(f"/api/v1/parcels/{pid}").status_code == 404
+
+
+def device_login(cli: Cli, server: Server, approver: Browser) -> None:
+    """Run a released CLI's `parcel login` and approve its code the way the web
+    app does: from the approver's signed-in browser."""
+    process = subprocess.Popen(
+        [str(cli.binary), "login", "--no-browser"],
+        env=cli.env(None),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    code = None
+    assert process.stderr is not None
+    deadline = time.time() + 20
+    seen = ""
+    while code is None and time.time() < deadline:
+        line = process.stderr.readline()
+        seen += line
+        if match := re.search(r"confirm the code ([A-Z]{4}-[A-Z]{4})", line):
+            code = match.group(1)
+    assert code, f"no device code printed:\n{seen}"
+    url = f"{server.app_url}/device?code={code}"
+    while url not in seen and time.time() < deadline:
+        seen += process.stderr.readline()
+    assert url in seen, seen
+    assert approver.get(f"/api/v1/cli/device/{code}").json()["user_code"] == code
+    assert approver.post(f"/api/v1/cli/device/{code}/approve").status_code == 204
+    stdout, stderr = process.communicate(timeout=30)
+    assert process.returncode == 0, stderr
+    assert "Logged in" in stdout + stderr
 
 
 @released_at(*LEGACY_CLI_TAGS)
