@@ -237,7 +237,7 @@ pub(crate) async fn create(
     }
 
     let via = match caller.via {
-        AuthVia::Token(_) => CommentVia::Cli,
+        AuthVia::Token(_) | AuthVia::Cli { .. } => CommentVia::Cli,
         AuthVia::Mcp => CommentVia::Mcp,
         AuthVia::Session | AuthVia::Dev => CommentVia::Web,
     };

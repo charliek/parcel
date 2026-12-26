@@ -1,27 +1,38 @@
 //! Request authentication.
 //!
-//! Three ways in, one result ([`AuthUser`]):
+//! Four ways in, one result ([`AuthUser`]):
 //!
 //! * a web session cookie, issued by a sign-in's callback (see [`provider`]
 //!   and [`cookie`]) — the web app;
-//! * a parcel API token (`pcl_…`) — the CLI and agents;
+//! * a parcel API token (`pcl_…`) — a CLI that signed in through parcel's own
+//!   device flow, and agents;
+//! * an access token a sign-in provider issued to the command line's client
+//!   there (see [`bearer`]) — a CLI that signed in at the provider;
 //! * under `AUTH_MODE=dev`, no credential at all — a fixed local user.
 //!
 //! [`MaybeAuthUser`] is the optional form for routes that also serve public
 //! parcels. It never downgrades a *bad* credential to anonymous: an invalid
 //! token or an expired session gets a 401 (which also clears the cookie),
 //! not a public view, so the client learns it was signed out.
+//!
+//! A command line's access token lasts minutes and may be read-only
+//! ([`AuthVia::Cli`]). It must not make anything that outlives it or can do
+//! more: no API token, no approved device login, and a page link only for as
+//! long, and as much, as the token itself.
 
+pub mod bearer;
 pub mod cookie;
 pub mod provider;
 
 use std::sync::LazyLock;
 
 use axum::extract::FromRequestParts;
-use axum::http::header::{AUTHORIZATION, ORIGIN};
+use axum::http::header::{AUTHORIZATION, ORIGIN, USER_AGENT};
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, Method};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::Json;
+use parcel_types::{ErrorBody, ErrorDetail};
 use stridelabs_auth::{bearer_token, AppName, PatFormat};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -42,6 +53,11 @@ pub static TOKEN_FORMAT: LazyLock<PatFormat> =
 pub static APP_NAME: LazyLock<AppName> =
     LazyLock::new(|| AppName::new("parcel").expect("`parcel` is a valid app name"));
 
+/// What a token must hold to read parcels, and to change them: a command
+/// line's on the API, a connector's on `/mcp`.
+pub const SCOPE_READ: &str = "parcel:read";
+pub const SCOPE_WRITE: &str = "parcel:write";
+
 /// How the caller authenticated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthVia {
@@ -51,6 +67,12 @@ pub enum AuthVia {
     Token(Uuid),
     /// An MCP access token from the MCP provider (only on `/mcp`).
     Mcp,
+    /// A command line's access token from a sign-in provider.
+    Cli {
+        /// It holds [`SCOPE_WRITE`].
+        write: bool,
+        expires_at: OffsetDateTime,
+    },
     Dev,
 }
 
@@ -62,20 +84,61 @@ pub struct AuthUser {
     pub provider: Option<String>,
 }
 
+impl AuthUser {
+    /// Whether this credential may change what its person may change.
+    pub fn may_write(&self) -> bool {
+        !matches!(self.via, AuthVia::Cli { write: false, .. })
+    }
+
+    /// When the credential itself ends, for one that must leave nothing behind
+    /// that lasts longer.
+    pub fn ends_at(&self) -> Option<OffsetDateTime> {
+        match self.via {
+            AuthVia::Cli { expires_at, .. } => Some(expires_at),
+            _ => None,
+        }
+    }
+
+    /// Refuse a command line's token where a credential that outlives it, and
+    /// that the provider can't end, would be made.
+    pub fn may_make_tokens(&self) -> Result<(), AppError> {
+        match self.via {
+            AuthVia::Cli { .. } => Err(AppError::Forbidden(
+                "a command-line sign-in can't create API tokens: sign in to Parcel on the web \
+                 to do this"
+                    .into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Optional authentication: `None` only when no credential was sent.
 pub struct MaybeAuthUser(pub Option<AuthUser>);
 
 /// An authentication failure, which also clears a session cookie that
 /// stopped working so the browser doesn't keep sending it.
 pub struct AuthRejection {
-    error: AppError,
+    /// `None`: a 503, which `AppError` has no way to say.
+    error: Option<AppError>,
     clear_cookie: Option<HeaderValue>,
+}
+
+impl AuthRejection {
+    /// The provider that vouches for the credential can't be asked: the caller
+    /// keeps it and tries again.
+    fn unavailable() -> Self {
+        Self {
+            error: None,
+            clear_cookie: None,
+        }
+    }
 }
 
 impl From<AppError> for AuthRejection {
     fn from(error: AppError) -> Self {
         Self {
-            error,
+            error: Some(error),
             clear_cookie: None,
         }
     }
@@ -83,7 +146,19 @@ impl From<AppError> for AuthRejection {
 
 impl IntoResponse for AuthRejection {
     fn into_response(self) -> Response {
-        let mut response = self.error.into_response();
+        let mut response = match self.error {
+            Some(error) => error.into_response(),
+            None => {
+                let status = StatusCode::SERVICE_UNAVAILABLE;
+                let error = ErrorDetail {
+                    message: "the sign-in provider can't be reached to check this access token; \
+                              try again in a moment"
+                        .into(),
+                    kind: status.canonical_reason().unwrap_or_default().into(),
+                };
+                (status, Json(ErrorBody { error })).into_response()
+            }
+        };
         if let Some(c) = self.clear_cookie {
             cookie::append(response.headers_mut(), [c]);
         }
@@ -120,17 +195,15 @@ async fn authenticate(parts: &Parts, state: &AppState) -> Result<Option<AuthUser
     if parts.headers.contains_key(AUTHORIZATION) {
         let raw = bearer_token(parts).map_err(AppError::from)?;
         if TOKEN_FORMAT.has_prefix(raw) {
-            return Ok(Some(token_user(state, raw).await?));
+            let agent = user_agent(&parts.headers);
+            return Ok(Some(token_user(state, raw, &agent).await?));
         }
         if dev {
             // The dev bypass treats any other bearer as the dev user,
             // matching the header-less case.
             return Ok(Some(dev_user(state).await?));
         }
-        return Err(AppError::Unauthorized(
-            "unsupported bearer token: pass a parcel API token (pcl_…)".into(),
-        )
-        .into());
+        return Ok(Some(bearer::cli_user(state, raw, &parts.method).await?));
     }
     if dev {
         return Ok(Some(dev_user(state).await?));
@@ -157,7 +230,9 @@ async fn session_user(parts: &Parts, state: &AppState) -> Result<Option<AuthUser
         return Ok(None);
     }
     let ended = || AuthRejection {
-        error: AppError::Unauthorized("your session has ended; sign in again".into()),
+        error: Some(AppError::Unauthorized(
+            "your session has ended; sign in again".into(),
+        )),
         clear_cookie: Some(cookie.clear()),
     };
     let now = OffsetDateTime::now_utc().unix_timestamp();
@@ -188,7 +263,24 @@ async fn session_user(parts: &Parts, state: &AppState) -> Result<Option<AuthUser
     }))
 }
 
-pub(crate) async fn token_user(state: &AppState, raw: &str) -> Result<AuthUser, AppError> {
+/// The caller's `User-Agent` for a log line: printable ASCII, cut short.
+pub(crate) fn user_agent(headers: &HeaderMap) -> String {
+    let raw = headers.get(USER_AGENT).map_or(&b""[..], |v| v.as_bytes());
+    raw.iter()
+        .take(200)
+        .map(|b| match b {
+            b' '..=b'~' => char::from(*b),
+            _ => '?',
+        })
+        .collect()
+}
+
+/// `user_agent` ([`user_agent`]) is for the log alone.
+pub(crate) async fn token_user(
+    state: &AppState,
+    raw: &str,
+    user_agent: &str,
+) -> Result<AuthUser, AppError> {
     let hash = stridelabs_auth::pat::hash(raw);
     let invalid = || AppError::Unauthorized("invalid, revoked or expired token".into());
     let token = tokens::find_active_by_hash(&state.db, &hash)
@@ -214,6 +306,9 @@ pub(crate) async fn token_user(state: &AppState, raw: &str) -> Result<AuthUser, 
         }
     }
 
+    // Who still has one, before these tokens stop being accepted.
+    tracing::info!(token = %token.id, user_agent, "old token used");
+
     // Last-used is informational; keep it off the request path.
     let db = state.db.clone();
     let token_id = token.id;
@@ -230,22 +325,22 @@ pub(crate) async fn token_user(state: &AppState, raw: &str) -> Result<AuthUser, 
     })
 }
 
-/// The person behind an MCP access token that `provider` issued for
-/// `subject`. An identity seen before is that user. The first connection
-/// signs the person in as the web callback would, under the same email and
-/// domain rules, since connecting is an interactive sign-in at the provider
-/// (with its consent screen); later calls only look the identity up.
-pub async fn mcp_user(
+/// The person behind an access token that `provider` issued for `subject`, to
+/// a connector or to a command line (`via`). An identity seen before is that
+/// user. The first use signs the person in as the web callback would, under
+/// the same email and domain rules, since getting such a token is an
+/// interactive sign-in at the provider; later calls only look the identity up.
+pub async fn provider_user(
     state: &AppState,
     provider_id: &str,
     subject: &str,
     email: Option<&str>,
     name: &str,
+    via: AuthVia,
 ) -> Result<AuthUser, AppError> {
-    let provider = state
-        .config
-        .provider(provider_id)
-        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("MCP provider not configured")))?;
+    let provider = state.config.provider(provider_id).ok_or_else(|| {
+        AppError::Internal(anyhow::anyhow!("provider {provider_id} not configured"))
+    })?;
     let email = email.and_then(|e| parcel_types::normalize_email(e).ok());
     let domain_refused = || AppError::Forbidden("your email domain can't sign in to Parcel".into());
     let user = match users::find_by_identity(&state.db, provider_id, subject)
@@ -257,12 +352,16 @@ pub async fn mcp_user(
         // The token's email counts only from a provider trusted to vouch
         // for it; otherwise, or when the token carries none (slauth releases
         // `email` only to a grant holding that scope, so a connector's
-        // tokens have none), the one the last web sign-in stored. Each web
-        // sign-in asks for `email` and refreshes it.
-        Some(user) => {
+        // tokens have none), the one this identity's last web sign-in stored.
+        // Never the user's: a sign-in through another provider replaces that
+        // one, and would decide what this provider allows.
+        Some(users::Identified {
+            user,
+            identity_email,
+        }) => {
             let current = match email.as_deref() {
                 Some(e) if provider.trust_email => e,
-                _ => &user.email,
+                _ => &identity_email,
             };
             if !provider.allows_domain(parcel_types::email_domain(current)) {
                 return Err(domain_refused());
@@ -270,17 +369,21 @@ pub async fn mcp_user(
             user
         }
         None => {
-            // Access tokens carry no `email_verified`, so a first connection
-            // can only trust the address when the provider is trusted to.
+            // Access tokens carry no `email_verified`, so a first use can only
+            // trust the address when the provider is trusted to.
             // Without one (slauth's connector tokens carry no `email` from
             // its plan 032 on) the person is created by a web sign-in first.
             let email = match email {
                 Some(email) if provider.trust_email => email,
                 _ => {
+                    let what = match via {
+                        AuthVia::Mcp => "connecting",
+                        _ => "using the command line",
+                    };
                     return Err(AppError::Unauthorized(format!(
-                        "sign in to Parcel on the web ({}) once before connecting",
+                        "sign in to Parcel on the web ({}) once before {what}",
                         state.config.app_origin_str()
-                    )))
+                    )));
                 }
             };
             if !provider.allows_domain(parcel_types::email_domain(&email)) {
@@ -289,7 +392,11 @@ pub async fn mcp_user(
             let user = users::sign_in(&state.db, provider_id, subject, &email, name)
                 .await
                 .map_err(AppError::Internal)?;
-            tracing::info!(user = %user.id, provider = %provider_id, "signed in through MCP");
+            let how = match via {
+                AuthVia::Mcp => "signed in through MCP",
+                _ => "signed in from the command line",
+            };
+            tracing::info!(user = %user.id, provider = %provider_id, "{how}");
             user
         }
     };
@@ -298,7 +405,7 @@ pub async fn mcp_user(
     }
     Ok(AuthUser {
         user,
-        via: AuthVia::Mcp,
+        via,
         provider: Some(provider_id.to_string()),
     })
 }
@@ -309,7 +416,7 @@ async fn dev_user(state: &AppState) -> Result<AuthUser, AppError> {
         .await
         .map_err(AppError::Internal)?
     {
-        Some(user) => user,
+        Some(found) => found.user,
         None => users::sign_in(
             &state.db,
             "dev",

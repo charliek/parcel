@@ -343,17 +343,17 @@ def test_comment_threads_and_permissions(
     assert api.get(f"/api/v1/parcels/{pid}").json()["parcel"]["open_comments"] == 1
     assert [p["open_comments"] for p in api.get("/api/v1/parcels").json()["parcels"]] == [1]
 
-    # A pcl_ token (the CLI, agents) comments `via: cli`; numbers never repeat.
-    secret = api.post("/api/v1/tokens", json={"name": "agent"}).json()["secret"]
-    with server.client(secret) as agent:
-        via_cli = agent.post(base, json={"body": "Fixed in v2", "reply_to": 2}).json()
-    assert (via_cli["replies"][-1]["number"], via_cli["replies"][-1]["via"]) == (4, "cli")
+    # The CLI's token and a pcl_ one (agents) comment `via: cli`; numbers never repeat.
+    for number, secret in ((4, api.cli_token()), (5, api.token("agent"))):
+        with server.client(secret) as agent:
+            via_cli = agent.post(base, json={"body": "Fixed in v2", "reply_to": 2}).json()
+        assert (via_cli["replies"][-1]["number"], via_cli["replies"][-1]["via"]) == (number, "cli")
 
     # The owner deletes anyone's comment; a thread takes its replies along.
     assert api.delete(f"{base}/2").status_code == 204
     assert numbers("all") == [1]
     assert api.delete(f"{base}/2").status_code == 404
-    assert api.post(base, json={"body": "next"}).json()["number"] == 5
+    assert api.post(base, json={"body": "next"}).json()["number"] == 6
     anonymous.close()
 
 

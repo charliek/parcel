@@ -25,8 +25,9 @@ use crate::state::AppState;
         title = "Parcel API",
         description = "Publish HTML pages (with optional supporting files) to private, \
             sandboxed URLs, manage their versions, visibility and sharing, and read them back. \
-            Authenticate with a `pcl_` API token (the CLI and agents); the web app uses the \
-            session cookie its server-side sign-in (`/auth/login`) sets. Health probes, \
+            Authenticate with a bearer token: an access token a sign-in provider issued to the \
+            command-line client that `/info` names for it, or a `pcl_` API token. The web app \
+            uses the session cookie its server-side sign-in (`/auth/login`) sets. Health probes, \
             sign-in, the sandboxed content origin (`/v/{token}/…`) and the web app itself are \
             deliberately not part of this document.",
         contact(
@@ -65,7 +66,11 @@ impl Modify for BearerAuth {
                 HttpBuilder::new()
                     .scheme(HttpAuthScheme::Bearer)
                     .description(Some(
-                        "A `pcl_` API token. (The web app sends its session cookie instead.)",
+                        "An access token from a sign-in provider that has `cli` in `/info`, issued \
+                         to that client, with the scope `parcel:read` for GET and HEAD and \
+                         `parcel:write` for everything else (403 without it; 503 when the \
+                         provider can't be asked about the token: keep it and try again). Or a \
+                         `pcl_` API token. (The web app sends its session cookie instead.)",
                     ))
                     .build(),
             ),

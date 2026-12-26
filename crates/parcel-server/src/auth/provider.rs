@@ -8,13 +8,16 @@
 
 use stridelabs_login::web::{WebError, WebSignIn};
 
+use super::bearer::CliVerifier;
 use crate::config::ProviderConfig;
 
 /// A configured provider. Built once: `web` caches the provider's discovery
-/// document and keys.
+/// document and keys, and `cli` the keys again, for access tokens.
 pub struct Provider {
     pub config: ProviderConfig,
     pub web: WebSignIn,
+    /// Present when `config.cli` is.
+    pub cli: Option<CliVerifier>,
 }
 
 impl Provider {
@@ -28,9 +31,14 @@ impl Provider {
         let client = config
             .web_client(callback_url)
             .unwrap_or_else(|(setting, e)| panic!("{}: {e}", config.env_var(setting)));
+        let cli = config
+            .cli
+            .as_ref()
+            .map(|cli| CliVerifier::new(&config, cli, http.clone()));
         Self {
             config,
             web: WebSignIn::new(client, http),
+            cli,
         }
     }
 

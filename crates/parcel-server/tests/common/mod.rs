@@ -200,6 +200,7 @@ pub fn test_config(issuer: &str) -> Config {
             scopes: "openid email profile".into(),
             provider_logout: false,
             resource: Some(API_RESOURCE.into()),
+            cli: None,
         }],
         blob_backend: parcel_server::config::BlobBackend::Memory,
         ..Config::default()
@@ -294,11 +295,16 @@ impl TestApp {
 
     /// Build an app, letting the test adjust config (limits, auth mode…).
     pub async fn with_config(adjust: impl FnOnce(&mut Config)) -> Self {
+        Self::over(migrated_pool().await, adjust).await
+    }
+
+    /// Like [`Self::with_config`], over a database there already is: a server
+    /// that has asked its provider nothing yet, without migrating again.
+    pub async fn over(pool: PgPool, adjust: impl FnOnce(&mut Config)) -> Self {
         let idp = MockServer::start().await;
         mount_provider(&idp).await;
         let mut config = test_config(&idp.uri());
         adjust(&mut config);
-        let pool = migrated_pool().await;
         let blobs = Arc::new(MemoryBlobStore::default());
         let state =
             AppState::with_parts(config, pool.clone(), reqwest::Client::new(), blobs.clone());

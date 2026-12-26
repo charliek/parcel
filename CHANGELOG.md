@@ -10,7 +10,23 @@ can sign in there. The same holds later when you change which provider is first.
 With one provider nothing changes. Somebody who is in the middle of signing in at
 a further provider during the upgrade starts again; nobody is signed out.
 
+### Added
+- The command line can sign in at the sign-in provider itself. Per provider,
+  `AUTH_<ID>_CLI_CLIENT_ID` (a public client of its own there) and
+  `AUTH_<ID>_CLI_AUDIENCE` turn it on, and the API then takes that client's access
+  tokens beside `pcl_` tokens: `parcel:read` to read, `parcel:write` for the rest.
+  `AUTH_<ID>_CLI_SCOPES` and `AUTH_<ID>_CLI_REVOKES_ONE` have defaults. Unset, as
+  they are after upgrading, nothing changes. Released command lines and `parcel
+  login` keep working either way.
+- `GET /api/v1/info` has `cli` on each provider with that set up, and the feature
+  `cli-sign-in`.
+- The server logs `old token used`, with the token's id and the caller's user
+  agent, each time a `pcl_` token is used, on the API and at `/mcp`.
+
 ### Changes
+- With several providers, a connector's allowed email domain goes by the address
+  its own provider gave, no longer by whichever provider the person last signed in
+  through.
 - Sign-in: the OpenID Connect client is `stridelabs-login`, shared with the other
   apps, in place of Parcel's own. Existing sessions keep working.
 - Sign-in: each provider after the first has its own callback address,

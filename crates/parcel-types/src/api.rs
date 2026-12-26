@@ -606,6 +606,28 @@ pub struct AuthProvider {
     pub id: String,
     /// Button text, e.g. `Acme Okta`.
     pub label: String,
+    /// How `parcel login` signs in here; absent when this provider has no
+    /// command-line sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli: Option<CliSignIn>,
+}
+
+/// What a command line needs to sign in at a provider itself. The access
+/// token it gets there is its bearer token here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CliSignIn {
+    /// The provider's issuer; its discovery document says the rest.
+    pub issuer: String,
+    pub client_id: String,
+    /// Space-separated, as the `scope` parameter takes them.
+    pub scopes: String,
+    /// RFC 8707 `resource` to ask for a token with; absent: send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+    /// Whether revoking one sign-in at this provider ends only that one. When
+    /// false it may end the same person's others too.
+    pub revokes_one: bool,
 }
 
 /// How the web app signs in.
@@ -649,6 +671,9 @@ pub const FEATURES: &[&str] = &[
     "slugs",
     "pages",
     "search-relaxed",
+    // Provider access tokens are accepted as bearer tokens, from the providers
+    // that have `cli` in `ServerInfo::auth`.
+    "cli-sign-in",
 ];
 
 /// An API token as listed (never includes the secret).

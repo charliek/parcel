@@ -24,7 +24,7 @@ def device_login(cli: Cli, server: Server, approver: Browser) -> None:
     """Run `parcel login` for real and approve it the way the web app does:
     from the approver's signed-in browser."""
     process = subprocess.Popen(
-        [str(CLI_BIN), "login", "--no-browser"],
+        [str(cli.binary), "login", "--no-browser"],
         env=cli.env(None),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

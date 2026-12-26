@@ -497,6 +497,7 @@ async fn info_is_public() {
     assert_eq!(
         info.auth.providers,
         [parcel_types::AuthProvider {
+            cli: None,
             id: "test".into(),
             label: "Test IdP".into()
         }]

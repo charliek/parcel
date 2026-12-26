@@ -13,7 +13,9 @@ One session-scoped ``parcel-server`` process runs against:
 
 People sign in the way a browser does: ``/auth/login`` → the provider's
 ``/authorize`` → ``/auth/callback``, redirects followed by hand (see
-:func:`sign_in`). The CLI uses ``pcl_`` tokens, as it does for real.
+:func:`sign_in`). The CLI's bearer token is an access token the ``test``
+provider issued to its command-line client (:meth:`Browser.cli_token`); released
+CLIs hold a ``pcl_`` token (:meth:`Browser.token`), which works beside it.
 
 The app origin is ``http://localhost:<port>`` and the content origin is
 ``http://127.0.0.1:<port>``: the same listener, told apart by ``Host``, which
@@ -26,6 +28,7 @@ the command that fixes it (``docker compose up -d``).
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import os
@@ -52,8 +55,9 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug"
 SERVER_BIN = TARGET / "parcel-server"
 CLI_BIN = TARGET / "parcel"
-# The released CLI the server must keep working for (built once, cached).
-LEGACY_CLI_TAG = "v0.1.2"
+# The released CLIs the server must keep working for (each built once, cached):
+# the last 0.1, and the two newest 0.2.
+LEGACY_CLI_TAGS = ("v0.1.2", "v0.2.2", "v0.2.3")
 LEGACY_CLI_DIR = ROOT / "target" / "legacy-cli"
 PG_ADMIN_URL = os.environ.get(
     "PARCEL_FUNCTIONAL_PG_ADMIN", "postgres://postgres:localdev@localhost:5439/postgres"
@@ -106,6 +110,9 @@ class Tenant:
     #: ``audience`` word. Either asks for the same ``aud``, the word.
     resource: str | None = None
     audience: str | None = None
+    #: The command line's own client here (``AUTH_<ID>_CLI_CLIENT_ID``); its
+    #: tokens' ``aud`` is ``audience``, like the web client's.
+    cli_client_id: str | None = None
     issuer: str = ""
 
     def env(self) -> dict[str, str]:
@@ -125,6 +132,9 @@ class Tenant:
             env[f"{prefix}PROVIDER_LOGOUT"] = "true"
         if self.resource:
             env[f"{prefix}RESOURCE"] = self.resource
+        if self.cli_client_id:
+            env[f"{prefix}CLI_CLIENT_ID"] = self.cli_client_id
+            env[f"{prefix}CLI_AUDIENCE"] = self.audience or ""
         return env
 
 
@@ -187,6 +197,28 @@ class MockIdp:
         body = {"iss": tenant.issuer, "aud": tenant.client_id, "iat": now, "exp": now + 300}
         body.update(claims)
         return jwt.encode(body, self.key, algorithm="RS256", headers={"kid": KID})
+
+    def access_token(
+        self, email: str, scope: str, provider: str = "test", typ: str = "at+jwt", **claims
+    ) -> str:
+        """An access token this provider would issue to the command line for
+        ``email``, as slauth shapes it."""
+        tenant = self.tenants[provider]
+        identity = self._identity(provider, email)
+        now = int(time.time())
+        body = {
+            "iss": tenant.issuer,
+            "sub": identity["sub"],
+            "aud": [tenant.audience],
+            "client_id": tenant.cli_client_id,
+            "scope": scope,
+            "email": identity["email"],
+            "jti": secrets.token_urlsafe(12),
+            "iat": now,
+            "exp": now + 300,
+            **claims,
+        }
+        return jwt.encode(body, self.key, algorithm="RS256", headers={"kid": KID, "typ": typ})
 
     def last_authorize(self, provider: str) -> dict[str, str]:
         return next(r for r in reversed(self.authorize_requests) if r["_tenant"] == provider)
@@ -460,6 +492,7 @@ TENANTS = [
         client_id="parcel-functional",
         resource="https://parcel.functional.test/api",
         audience="parcel",
+        cli_client_id="parcel-cli-functional",
     ),
     Tenant(
         id="corp",
@@ -571,6 +604,10 @@ class Browser(httpx.Client):
         assert created.status_code == 201, created.text
         return created.json()["secret"]
 
+    def cli_token(self, scope: str = "openid parcel:read parcel:write", **claims) -> str:
+        """The access token this person's command line gets at the provider."""
+        return self.server.idp.access_token(self.email, scope, **claims)
+
     def me(self) -> httpx.Response:
         return self.get("/api/v1/me")
 
@@ -585,7 +622,7 @@ class Server:
     process: subprocess.Popen = field(repr=False)
 
     def client(self, token: str | None = None) -> httpx.Client:
-        """A plain API client: a ``pcl_`` bearer token, or anonymous."""
+        """A plain API client: with a bearer token, or anonymous."""
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         return httpx.Client(base_url=self.app_url, headers=headers, timeout=30)
 
@@ -816,7 +853,13 @@ def api(owner: Browser) -> Browser:
 
 @pytest.fixture
 def user(owner: Browser) -> str:
-    """A ``pcl_`` token for the owner (what the CLI holds after `parcel login`)."""
+    """The owner's bearer token: the provider's access token for the CLI."""
+    return owner.cli_token()
+
+
+@pytest.fixture
+def old_token(owner: Browser) -> str:
+    """A ``pcl_`` token for the owner (what a released CLI holds after `parcel login`)."""
     return owner.token("cli")
 
 
@@ -901,27 +944,29 @@ def _git(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=False)
 
 
-@pytest.fixture(scope="session")
-def legacy_cli_bin() -> Path:
-    """The `parcel` CLI as released at ``LEGACY_CLI_TAG``: a git worktree of
-    the tag under ``target/legacy-cli/src``, built into
-    ``target/legacy-cli/target`` and reused while it was built from the
-    tag's commit (recorded next to the binary: the version string can't
-    tell, since the workspace may report the same one)."""
-    resolved = _git("rev-parse", "--verify", "--quiet", f"{LEGACY_CLI_TAG}^{{commit}}")
+@functools.cache
+def legacy_cli_bin(tag: str) -> Path:
+    """The `parcel` CLI as released at ``tag``, at ``target/legacy-cli/<tag>/``
+    and reused while it was built from the tag's commit (recorded next to the
+    binary: the version string can't tell, since the workspace may report the
+    same one). Every tag is built in the one git worktree
+    ``target/legacy-cli/src`` into ``target/legacy-cli/target``, so the
+    dependencies the releases share are compiled once."""
+    resolved = _git("rev-parse", "--verify", "--quiet", f"{tag}^{{commit}}")
     if resolved.returncode != 0:
         pytest.fail(
-            f"tag {LEGACY_CLI_TAG} is not in this clone (the legacy-CLI test builds it).\n"
+            f"tag {tag} is not in this clone (the legacy-CLI test builds it).\n"
             "  run: git fetch --tags   (CI checks out with fetch-depth: 0)",
             pytrace=False,
         )
     commit = resolved.stdout.strip()
-    binary = LEGACY_CLI_DIR / "target" / "debug" / "parcel"
-    stamp = binary.with_name("parcel.built-from")
-    if binary.exists() and stamp.exists() and stamp.read_text().strip() == commit:
-        return binary
+    kept = LEGACY_CLI_DIR / tag / "parcel"
+    stamp = kept.with_name("parcel.built-from")
+    if kept.exists() and stamp.exists() and stamp.read_text().strip() == commit:
+        return kept
     # Cargo would keep a binary it didn't build (it fingerprints sources, not
     # its outputs), so drop whatever is there before building.
+    binary = LEGACY_CLI_DIR / "target" / "debug" / "parcel"
     stamp.unlink(missing_ok=True)
     binary.unlink(missing_ok=True)
     source = LEGACY_CLI_DIR / "src"
@@ -959,8 +1004,10 @@ def legacy_cli_bin() -> Path:
         check=True,
     )
     assert binary.exists(), binary
+    kept.parent.mkdir(exist_ok=True)
+    shutil.copy2(binary, kept)
     stamp.write_text(commit + "\n")
-    return binary
+    return kept
 
 
 def _is_worktree(path: Path) -> bool:
@@ -984,9 +1031,10 @@ def _is_worktree(path: Path) -> bool:
 
 
 @pytest.fixture
-def legacy_cli(server: Server, legacy_cli_bin: Path, tmp_path: Path) -> Cli:
-    """The released CLI, with stand-in browser openers first on PATH so
-    `parcel open` prints its URL without launching anything."""
+def legacy_cli(request: pytest.FixtureRequest, server: Server, tmp_path: Path) -> Cli:
+    """The CLI released at the test's ``legacy_cli`` parameter, with stand-in
+    browser openers first on PATH so `parcel open` prints its URL without
+    launching anything."""
     home = tmp_path / "legacy-home"
     home.mkdir()
     bin_dir = tmp_path / "no-browser"
@@ -995,4 +1043,4 @@ def legacy_cli(server: Server, legacy_cli_bin: Path, tmp_path: Path) -> Cli:
         stub = bin_dir / opener
         stub.write_text("#!/bin/sh\nexit 0\n")
         stub.chmod(0o755)
-    return Cli(server=server, home=home, binary=legacy_cli_bin, bin_dir=bin_dir)
+    return Cli(server=server, home=home, binary=legacy_cli_bin(request.param), bin_dir=bin_dir)

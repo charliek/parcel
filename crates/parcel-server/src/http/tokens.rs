@@ -79,6 +79,7 @@ async fn list_tokens(
         (status = 201, body = CreatedToken),
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody, description = "Signed in on the command line, through a provider"),
     )
 )]
 async fn create_token(
@@ -86,6 +87,7 @@ async fn create_token(
     caller: AuthUser,
     Json(body): Json<CreateTokenRequest>,
 ) -> AppResult<(StatusCode, Json<CreatedToken>)> {
+    caller.may_make_tokens()?;
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 100 {
         return Err(AppError::BadRequest("name must be 1–100 characters".into()));

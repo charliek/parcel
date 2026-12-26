@@ -174,7 +174,10 @@ The GCS backend (`storage/gcs.rs`) is a `BlobStore` adapter over
   first-party clients outside local. `parcel login` → `POST /api/v1/cli/device` →
   user approves the code at `/device` in the web app → CLI polls and receives a
   `pcl_…` token (only its SHA-256 is stored). Tokens can also be minted and revoked
-  on the web Tokens page and passed via `PARCEL_TOKEN`.
+  on the web Tokens page and passed via `PARCEL_TOKEN`. Each use logs `old token
+  used`, with the token's id and the user agent.
+- **CLI, at the provider:** a provider with a command-line client issues access
+  tokens the API takes as they are. See "A command line's access tokens" below.
 - **Dev bypass:** `AUTH_MODE=dev` injects a fixed user (for e2e and offline dev). Off
   by default and refused when `APP_ENV=production` (the spendwise guard).
 
@@ -263,7 +266,7 @@ first, so concurrent publishes stay bounded as on the REST API.
 - **Credentials.** The provider's access tokens (`typ: at+jwt`) with `aud` = the resource URL
   (so web-client tokens fail here and MCP tokens fail everywhere else), or a
   `pcl_` token under the REST API's rules (for clients that can only send a
-  header). The token is stripped before any tool runs. A refusal is `401
+  header). A command line's token is refused by its client. The token is stripped before any tool runs. A refusal is `401
   invalid_token` (re-authorize) only when the token itself is bad; when the
   check can't be made it is `503` (retry with the same token): the
   provider's JWKS unreachable or its cached set past its TTL (never served
@@ -271,7 +274,7 @@ first, so concurrent publishes stay bounded as on the REST API.
   (possibly a key rotation not fetched yet; a retired key's `kid` is a 401).
 - **Who the caller is.** A provider identity seen before is that user (its
   allowed domains re-checked against the token's email if the provider is
-  trusted with emails, else the stored one; disabled users refused). Its first use signs
+  trusted with emails, else the one stored for that identity; disabled users refused). Its first use signs
   the person in like the web callback (same email/domain rules); access
   tokens carry no `email_verified`, so that needs the provider's
   `TRUST_EMAIL`, else a web sign-in first. MCP needs no pause rule: the
@@ -332,7 +335,7 @@ Types are in `crates/parcel-types/src/api.rs`.
 | GET | `/health/live`, `/health/ready` | — | plain, not in spec |
 | GET | `/auth/login`, `/auth/callback[/<id>]`; POST `/auth/logout` | — | browser sign-in redirects, not in spec (see v0.3) |
 | GET | `/openapi.json`; `/docs` (non-prod) | — | spec / Swagger UI |
-| GET | `/api/v1/info` | — | `ServerInfo` (with `features`: optional API features such as `tags`, `search`, `archive`, `slugs`) |
+| GET | `/api/v1/info` | — | `ServerInfo` (with `features`: optional API features such as `tags`, `search`, `archive`, `slugs`; and on a provider in `auth`, `cli`: how a command line signs in there) |
 | GET | `/api/v1/me` | required | `Me` (with `handle`) |
 | PATCH | `/api/v1/me` | required | `UpdateMeRequest` `{handle}` → `Me`; 400 malformed, 409 taken (by anyone, current or retired); the old handle stays yours and keeps resolving |
 | GET | `/api/v1/parcels?scope=&tag=&tag=&archived=&q=&limit=&offset=` | required | `ParcelList` of `ParcelListItem` (summary fields flattened, plus `match` snippet segments and `shared`); `scope` = `mine` (default) / `shared` / `all`, tags AND, `archived` = `exclude` (default) / `include` / `only`, `q` = substring or full text, ranked (all words; else any word, with `relaxed: true`) |
@@ -633,7 +636,7 @@ element, its text (to re-find it after edits), and the click position inside
 its box. Who may: read/write — the owner, plus any signed-in user when the
 parcel is public (anonymous viewers see none); edit — the author; resolve or
 reopen a thread — the owner or the thread's author; delete — the author or
-the owner. `via` is `web` or `cli` (a `pcl_` token). A parcel holds at most
+the owner. `via` is `web`, `mcp` or `cli` (any bearer token on the API). A parcel holds at most
 2000 comments.
 
 **Page helper.** Every HTML response on the content origin (HTML files and
@@ -733,6 +736,25 @@ cookie also need `Origin` = `PARCEL_APP_ORIGIN`. Bearer `pcl_` tokens (CLI,
 agents) are unaffected. The content origin is sandboxed (opaque origin), so
 its requests never carry the app's cookie.
 
+**A command line's access tokens** (`auth/bearer.rs`). A provider with
+`AUTH_<ID>_CLI_CLIENT_ID` and `_CLI_AUDIENCE` set issues tokens `/api/v1` takes
+as `Authorization: Bearer`. The unverified `iss` only picks among such
+providers. Then: RS256 by that provider's keys, `typ: at+jwt`, the exact issuer
+and audience, `exp`; the client is the command line's (of `client_id`, `azp` and
+`cid` at least one is there, and each that is names it); no `gty` (a machine's
+token); a `sub`. `GET` and `HEAD` need the scope `parcel:read` and everything
+else `parcel:write` (403 without). The person is found as for a connector's
+token (see "MCP server", "Who the caller is"). A refusal is a 401 whose reason is
+only logged; a provider that can't be asked (discovery or keys unreachable or
+unreadable, an unusable key, a `kid` not seen yet inside the refetch floor) is a
+503, so an outage signs nobody out.
+
+Such a token lasts minutes, so nothing made with it may last longer or do more:
+it can't mint a `pcl_` token or approve a device login (403), a page link made
+with it ends when it does, and without `parcel:write` its owner gets a link that
+only reads. `/mcp` refuses it by its client, also when its audiences include
+`/mcp`'s.
+
 **Providers and policy (config).**
 
 | Var | Meaning |
@@ -746,6 +768,9 @@ its requests never carry the app's cookie.
 | `AUTH_<ID>_ALLOWED_DOMAINS` | comma list of email domains this provider may sign in; empty = any |
 | `AUTH_<ID>_TRUST_EMAIL` | `true` accepts emails the provider doesn't mark `email_verified` (default `false`) |
 | `AUTH_<ID>_SCOPES` | default `openid email profile`; needs `openid` |
+| `AUTH_<ID>_CLI_CLIENT_ID`, `AUTH_<ID>_CLI_AUDIENCE` | both or neither: command-line sign-in at this provider, with a public client of its own (never the web app's) and the `aud` its access tokens carry (never `<app>/mcp`). One provider per issuer; not with `AUTH_MODE=dev`. `AUTH_<ID>_RESOURCE` is what the command line sends too |
+| `AUTH_<ID>_CLI_SCOPES` | what the command line asks for (default `openid offline_access email profile parcel:read parcel:write`; needs `openid`) |
+| `AUTH_<ID>_CLI_REVOKES_ONE` | whether revoking a sign-in at this provider ends that one alone (default `true` for `slauth`, else `false`) |
 | `PARCEL_SESSION_TTL_SECS` | default 604800 (7 days) |
 | `PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS` | a `pcl_` token stops working when its owner hasn't signed in on the web for this long (default 30; 0 = never) — offboarding at the provider then reaches CLI tokens too |
 | `PARCEL_ALLOW_PUBLIC` | `false` turns off public links: setting `public` is refused and existing public parcels behave (and report) as `internal` until it's turned back on |
