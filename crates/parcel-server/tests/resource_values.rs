@@ -1,19 +1,27 @@
-//! The RFC 8707 `resource` each environment's web sign-in sends to slauth,
-//! read from the files that configure it, through `Config::from_lookup`.
+//! The sign-in settings each environment runs with, read from the files that
+//! configure it, through `Config::from_lookup`: the RFC 8707 `resource` sent to
+//! slauth, and the command line's client and audience.
 //!
 //! slauth answers a `resource` it doesn't know with a bare JSON 400
 //! (`invalid_target`), never a redirect, so a wrong value here would show
-//! people raw JSON at sign-in. These strings are slauth's `apps.yaml`
-//! (`parcel` → `api.resources`), not values derived from ours.
+//! people raw JSON at sign-in; a wrong client or audience would refuse every
+//! `parcel login`. These strings are slauth's `apps.yaml` (`parcel` →
+//! `api.audience`, `api.resources`) and its `parcel-cli` entry in
+//! `oauth_clients.json`, not values derived from ours.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use parcel_server::config::Config;
+use parcel_server::config::{Config, ProviderConfig};
 
 const LOCAL: &str = "https://parcel.local.stridelabs.ai/api";
 const STAGING: &str = "https://parcel-staging.stridelabs.ai/api";
 const PRODUCTION: &str = "https://parcel.stridelabs.ai/api";
+
+const CLI_CLIENT: &str = "parcel-cli";
+const CLI_AUDIENCE: &str = "parcel";
+/// What slauth lets `parcel-cli` ask for.
+const CLI_REGISTERED_SCOPES: &str = "openid offline_access email profile parcel:read parcel:write";
 
 fn repo_file(path: &str) -> String {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -88,18 +96,36 @@ fn prox_backend_env(prox: &str) -> HashMap<String, String> {
     env
 }
 
-fn slauth_resource(env: HashMap<String, String>) -> Option<String> {
+fn slauth(env: HashMap<String, String>) -> ProviderConfig {
     let config = Config::from_lookup(move |k| env.get(k).cloned()).expect("the config loads");
     config
         .provider("slauth")
         .expect("slauth is a provider")
-        .resource
         .clone()
+}
+
+/// The client, the audience and the resource are one app's at slauth: the
+/// `aud` parcel demands is the one slauth puts in `parcel-cli`'s tokens, the
+/// scopes are ones it may ask for, and the resource is parcel's API there.
+fn assert_command_line(provider: &ProviderConfig, resource: &str) {
+    assert_eq!(provider.resource.as_deref(), Some(resource));
+    let cli = provider.cli.as_ref().expect("command-line sign-in is on");
+    assert_eq!(cli.client_id, CLI_CLIENT);
+    assert_eq!(cli.audience, CLI_AUDIENCE);
+    assert_ne!(cli.client_id, provider.client_id);
+    let registered: Vec<_> = CLI_REGISTERED_SCOPES.split(' ').collect();
+    for scope in cli.scopes.split(' ') {
+        assert!(registered.contains(&scope), "slauth doesn't grant {scope}");
+    }
+    for needed in ["offline_access", "parcel:read", "parcel:write"] {
+        assert!(cli.scopes.split(' ').any(|s| s == needed), "{needed}");
+    }
+    assert!(cli.revokes_one, "slauth ends one sign-in at a time");
 }
 
 /// Cloud Run, rendered as deploy.sh renders it, plus the two values that
 /// come from Secret Manager.
-fn deployed(env_file: &str) -> Option<String> {
+fn deployed(env_file: &str) -> ProviderConfig {
     let vars = dotenv(&repo_file(env_file));
     assert!(vars.contains_key("APP_DOMAIN"), "{env_file}");
     let mut env = cloud_run_env(&envsubst(
@@ -114,15 +140,12 @@ fn deployed(env_file: &str) -> Option<String> {
         "PARCEL_CONTENT_SIGNING_KEY".into(),
         "test-signing-key-0123456789abcdef0123456789".into(),
     );
-    slauth_resource(env)
+    slauth(env)
 }
 
 #[test]
-fn production_sends_slauths_production_resource() {
-    assert_eq!(
-        deployed("deploy/env.production").as_deref(),
-        Some(PRODUCTION)
-    );
+fn production_sends_slauths_production_resource_and_takes_its_cli() {
+    assert_command_line(&deployed("deploy/env.production"), PRODUCTION);
 }
 
 /// Cloud Logging reads a line's level only from the `severity` this format
@@ -144,27 +167,29 @@ fn cloud_run_logs_in_cloud_loggings_format() {
 /// is ever used, it must name staging's resource, not production's.
 #[test]
 fn staging_would_send_slauths_staging_resource() {
-    assert_eq!(deployed("deploy/env.staging").as_deref(), Some(STAGING));
+    assert_command_line(&deployed("deploy/env.staging"), STAGING);
 }
 
 /// The local stack under prox: `.env` (as `.env.example` describes it),
-/// overridden by prox.yaml's `backend.env`, which is where the value lives
-/// so that an older `.env` gets it too.
+/// overridden by prox.yaml's `backend.env`, which is where the values live
+/// so that an older `.env` gets them too.
 #[test]
-fn local_sends_slauths_local_resource() {
+fn local_sends_slauths_local_resource_and_takes_its_cli() {
     let prox = prox_backend_env(&repo_file("prox.yaml"));
-    assert_eq!(
-        prox.get("AUTH_SLAUTH_RESOURCE").map(String::as_str),
-        Some(LOCAL)
-    );
-    let mut env = dotenv(&repo_file(".env.example"));
-    assert_eq!(
-        env.get("AUTH_SLAUTH_RESOURCE").map(String::as_str),
-        Some(LOCAL),
-        ".env.example"
-    );
+    let example = dotenv(&repo_file(".env.example"));
+    // Each file alone says it, so neither can be wrong under the other's cover.
+    for (file, env) in [("prox.yaml", &prox), (".env.example", &example)] {
+        for (name, value) in [
+            ("AUTH_SLAUTH_RESOURCE", LOCAL),
+            ("AUTH_SLAUTH_CLI_CLIENT_ID", CLI_CLIENT),
+            ("AUTH_SLAUTH_CLI_AUDIENCE", CLI_AUDIENCE),
+        ] {
+            assert_eq!(env.get(name).map(String::as_str), Some(value), "{file}");
+        }
+    }
+    let mut env = example;
     env.extend(prox);
-    assert_eq!(slauth_resource(env).as_deref(), Some(LOCAL));
+    assert_command_line(&slauth(env), LOCAL);
 }
 
 /// The readers above find what they look for (a broken reader would make

@@ -100,7 +100,7 @@ pub fn validate_body(body: &str) -> Result<&str, String> {
 pub enum CommentVia {
     /// In the web viewer.
     Web,
-    /// With a `pcl_` token: the CLI or an agent.
+    /// With a bearer token on the API: the CLI or an agent.
     Cli,
     /// Through the MCP server: an assistant acting for the person.
     Mcp,

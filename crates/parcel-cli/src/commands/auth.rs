@@ -1,146 +1,355 @@
 //! `login`, `logout`, `whoami`, `handle`.
 
-use std::io::Read;
-use std::time::{Duration, Instant};
+use std::io::IsTerminal;
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, bail, Result};
 use parcel_types::slugs::normalize_handle;
-use parcel_types::{
-    DevicePollRequest, DevicePollResponse, DeviceStartRequest, DeviceStartResponse, DeviceStatus,
-    Me, UpdateMeRequest,
-};
+use parcel_types::{CliSignIn, Me, ServerInfo, UpdateMeRequest};
+use reqwest::Url;
 use serde::Serialize;
+use stridelabs_login::cli::{
+    begin_device, begin_pasted, local_browser, sign_in, Account, CallbackError, ClientConfig,
+    DeviceError, ListenerOptions, LoginDetails, Pages, Replaced, SignInError, SignedIn,
+    SystemOpener,
+};
 
-use super::{authed_api, can_launch_browser, open_in_browser};
+use super::{ask, authed_api, can_launch_browser, confirm};
 use crate::cli::{HandleArgs, LoginArgs};
 use crate::client::Api;
-use crate::config::{self, Profile, Settings, TokenSource};
-use crate::error::{self, ApiError};
-use crate::output::{self, format_size};
+use crate::config::Settings;
+use crate::credential::Credential;
+use crate::error::{self, ApiError, CliError};
+use crate::output::{self, format_size, inline};
+use crate::sign_in::SignIn;
 
-/// Added to the poll interval each time the server says `slow_down`.
-const SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
+/// The provider asks for the password again unless it was given this recently:
+/// a login lasts for as long as it is used, so it should start from one.
+const PASSWORD_AGE: Duration = Duration::from_secs(15 * 60);
 
-pub fn login(mut settings: Settings, args: LoginArgs) -> Result<()> {
-    if settings.token_source == TokenSource::Env {
-        eprintln!(
-            "warning: PARCEL_TOKEN is set and will keep overriding the token saved by this login"
-        );
+/// Sign in, ask whether it is the right account, ask the server whether it
+/// takes that person, and only then store it; an older parcel's API token goes
+/// last. Whatever stops this on the way leaves what was there before.
+pub fn login(mut settings: Settings, args: &LoginArgs) -> Result<()> {
+    if settings.env_token.is_some() {
+        eprintln!("warning: PARCEL_TOKEN is set and will keep overriding this login");
     }
     warn_if_plaintext(&settings);
 
-    let given = if args.with_token {
-        let mut input = String::new();
-        std::io::stdin()
-            .read_to_string(&mut input)
-            .context("reading a token from stdin")?;
-        Some(input)
-    } else {
-        args.token
-    };
+    let server = settings.server_display();
+    let api = Api::new(&settings.server, Credential::None)?;
+    let info = api.server_info()?;
+    if info.auth.mode == "dev" {
+        return output::print(&format!(
+            "{server} runs without sign-in (AUTH_MODE=dev): no login is needed. Set PARCEL_TOKEN \
+             to anything and every command works.\n"
+        ));
+    }
+    let offer = offer(info, args.provider.as_deref())?;
+    let config = client_config(offer, &settings.server)?;
+    let way = Way::choose(args, &Here::look())?;
 
-    let (token, email) = match given {
-        Some(token) => {
-            let token = token.trim().to_string();
-            if token.is_empty() {
-                return Err(error::usage("no token given"));
-            }
-            let me = verify_token(&settings, &token)?;
-            (token, me.email)
+    let here = SignIn::of(&settings)?;
+    let signed_in = way.sign_in(&here, &config, args)?;
+    let new = New {
+        here: &here,
+        issuer: config.issuer(),
+        revokes_one: offer.revokes_one,
+    };
+    let account = describe(&signed_in.account);
+    if args.yes {
+        eprintln!("Signed in at {} as {account}.", config.issuer());
+    } else if !confirm(&format!(
+        "Signed in at {} as {account}. Use this account at {server}?",
+        config.issuer()
+    ))? {
+        new.give_up(signed_in);
+        return Err(error::auth("the login was cancelled; nothing was changed"));
+    }
+
+    let trial = Credential::Trial(signed_in.access_token().clone());
+    let asked =
+        Api::new(&settings.server, trial).and_then(|api| api.get::<Me>(api.endpoint(["me"])));
+    let me = match asked {
+        Ok(me) => me.value,
+        Err(err) => {
+            new.give_up(signed_in);
+            return Err(not_taken(&server, err));
         }
-        None => device_flow(&settings, args.no_browser)?,
     };
 
-    let mut profile = settings.profile_entry();
-    profile.server = Some(settings.server_display());
-    profile.token = Some(token);
-    settings.save_profile(profile)?;
-    output::print(&format!(
-        "Logged in to {} as {email}\n",
-        settings.server_display()
-    ))
+    let replaced = here.details().ok().flatten();
+    new.adopt(signed_in, replaced, info)?;
+    settings.update_profile(|profile| {
+        profile.server = Some(server.clone());
+        profile.token = None;
+    })?;
+    output::print(&format!("Logged in to {server} as {}\n", inline(&me.email)))
 }
 
-fn verify_token(settings: &Settings, token: &str) -> Result<Me> {
-    let api = Api::new(&settings.server, Some(token))?;
-    match api.get::<Me>(api.endpoint(["me"])) {
-        Ok(me) => Ok(me.value),
-        // The server's reason matters: a paused token needs a web sign-in,
-        // not a different token.
-        Err(e) => match e.downcast_ref::<ApiError>().filter(|a| a.status == 401) {
-            Some(rejected) => Err(error::auth(format!(
-                "{} rejected the token: {}",
-                settings.server_display(),
-                rejected.message
-            ))),
-            None => Err(e),
-        },
+/// The provider to sign in at, by what the server says of itself.
+fn offer<'a>(info: &'a ServerInfo, wanted: Option<&str>) -> Result<&'a CliSignIn> {
+    if !info.features.iter().any(|f| f == "cli-sign-in") {
+        bail!("this server is too old for this parcel: it has no command-line sign-in at its provider");
+    }
+    let offers: Vec<_> = info
+        .auth
+        .providers
+        .iter()
+        .filter_map(|p| Some((p, p.cli.as_ref()?)))
+        .collect();
+    let named = offers.iter().find(|(p, _)| Some(p.id.as_str()) == wanted);
+    match (&offers[..], wanted, named) {
+        ([], ..) => bail!("this server doesn't offer command-line sign-in"),
+        (_, Some(_), Some((_, cli))) | ([(_, cli)], None, _) => Ok(cli),
+        (_, wanted, _) => {
+            let list: Vec<String> = offers
+                .iter()
+                .map(|(p, _)| format!("{} ({})", inline(&p.id), inline(&p.label)))
+                .collect();
+            let list = list.join(", ");
+            Err(error::usage(match wanted {
+                Some(id) => {
+                    format!("this server has no provider {id:?} to sign in at; it has {list}")
+                }
+                None => format!(
+                    "this server has several sign-in providers: pass --provider with one of {list}"
+                ),
+            }))
+        }
     }
 }
 
-fn device_flow(settings: &Settings, no_browser: bool) -> Result<(String, String)> {
-    let api = Api::new(&settings.server, None)?;
-    let host = gethostname::gethostname()
-        .to_string_lossy()
-        .trim()
-        .to_string();
-    let client_name = if host.is_empty() {
-        "parcel CLI".to_string()
-    } else {
-        format!("parcel CLI on {host}")
+/// What `/info` says is only the server's word. The addresses and the client's
+/// id are checked by `ClientConfig`; whom the token is for is checked here.
+///
+/// A resource is always named, and always this server's own. A server could
+/// otherwise have the provider issue a token for another one, and be handed it:
+/// by naming that one, or by naming none, since a provider may then choose for
+/// itself what the token is good for.
+fn client_config(offer: &CliSignIn, server: &Url) -> Result<ClientConfig> {
+    let set_up_wrong = |e| anyhow!("this server's command-line sign-in is set up wrong: {e}");
+    let config = ClientConfig::new(&offer.issuer, &offer.client_id, &offer.scopes)
+        .map_err(set_up_wrong)?
+        .with_max_age(PASSWORD_AGE);
+    let resource = match &offer.resource {
+        Some(resource) => resource.clone(),
+        // From the address the person chose, not from anything `/info` says.
+        None => format!("{}/api", server.origin().ascii_serialization()),
     };
-    let start: DeviceStartResponse = api
-        .post(
-            api.endpoint(["cli", "device"]),
-            &DeviceStartRequest {
-                client_name: Some(client_name),
-            },
-        )
-        .context("starting the device login")?
-        .value;
+    if !Url::parse(&resource).is_ok_and(|r| r.origin() == server.origin()) {
+        bail!(
+            "refusing to sign in: {} asks for a sign-in to {}, which is another server",
+            crate::config::server_string(server),
+            inline(&resource)
+        );
+    }
+    config.with_resource(resource).map_err(set_up_wrong)
+}
 
+/// Where this command runs.
+struct Here {
+    /// Somebody can read a question here and answer it.
+    terminal: bool,
+    /// A browser opened here is one they see.
+    browser: bool,
+}
+
+impl Here {
+    fn look() -> Self {
+        let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        Here {
+            terminal,
+            browser: terminal
+                && can_launch_browser()
+                && local_browser(|name| std::env::var(name).ok()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// The browser on this machine.
+    Browser,
+    /// A short code, typed into a browser anywhere.
+    Code,
+    /// A browser anywhere, whose last address is pasted here.
+    Paste,
+}
+
+impl Way {
+    fn choose(args: &LoginArgs, here: &Here) -> Result<Self> {
+        let named = args.device || args.no_browser;
+        if !here.terminal && !(named && args.yes) {
+            return Err(error::auth(
+                "there is no terminal here to sign in from: run `parcel login` in one yourself \
+                 (or pass --yes with --device or --no-browser)",
+            ));
+        }
+        Ok(if args.no_browser {
+            Way::Paste
+        } else if args.device || !here.browser {
+            Way::Code
+        } else {
+            Way::Browser
+        })
+    }
+
+    fn sign_in(self, here: &SignIn, config: &ClientConfig, args: &LoginArgs) -> Result<SignedIn> {
+        let issuer = config.issuer();
+        if self == Way::Browser {
+            eprintln!(
+                "Opening your browser to sign in at {issuer}… (Ctrl-C to cancel; if none opens, \
+                 use --no-browser)"
+            );
+            let options = ListenerOptions::new(Pages::new("Parcel"));
+            match here.run(sign_in(here.http(), config, &SystemOpener, &options)) {
+                Err(SignInError::Opener(why)) => {
+                    eprintln!("note: could not open a browser ({why})");
+                }
+                done => return done.map_err(|e| here.sign_in_error(config, e)),
+            }
+        }
+        if self != Way::Paste {
+            match here.run(begin_device(here.http(), config)) {
+                Ok(pending) => {
+                    eprintln!(
+                        "To sign in, open this address in any browser and type the code:\n\n  \
+                         {}\n  {}\n\nWaiting for you to approve it (Ctrl-C to cancel)…",
+                        pending.verification_uri(),
+                        pending.user_code()
+                    );
+                    return here
+                        .run(pending.wait())
+                        .map_err(|e| here.device_error(config, e));
+                }
+                // Nobody asked for a code, so nobody misses it.
+                Err(DeviceError::NotOffered) if !args.device => {}
+                Err(why @ (DeviceError::NotOffered | DeviceError::ClientNotAllowed)) => {
+                    eprintln!("note: {why} ({issuer}): paste an address instead");
+                }
+                Err(e) => return Err(here.device_error(config, e)),
+            }
+        }
+        paste(here, config)
+    }
+}
+
+fn paste(here: &SignIn, config: &ClientConfig) -> Result<SignedIn> {
+    let failed = |e| here.sign_in_error(config, e);
+    let pending = here
+        .run(begin_pasted(here.http(), config))
+        .map_err(failed)?;
     eprintln!(
-        "To sign in, open this URL and confirm the code {}:\n\n  {}\n",
-        start.user_code, start.verification_uri_complete
+        "To sign in, open this address in any browser:\n\n  {}\n\nIt ends on a page that can't be \
+         shown, which is expected: copy that page's whole address and paste it here.",
+        pending.authorize_url().expose()
     );
-    if !no_browser && can_launch_browser() {
-        open_in_browser(&start.verification_uri_complete);
-    }
-    eprintln!("Waiting for approval (Ctrl-C to cancel)…");
-
-    let deadline = Instant::now() + Duration::from_secs(start.expires_in.max(1) as u64);
-    let mut interval = Duration::from_secs(start.interval.max(1) as u64);
-    let expired =
-        || error::auth("the login code expired before it was approved; run `parcel login` again");
-    loop {
-        std::thread::sleep(interval);
-        if Instant::now() >= deadline {
-            return Err(expired());
+    let code = loop {
+        let Some(address) = ask("Address: ")? else {
+            return Err(error::auth("no address was pasted; nothing was changed"));
+        };
+        if address.is_empty() {
+            continue;
         }
-        let poll: DevicePollResponse = api.post_lenient(
-            api.endpoint(["cli", "device", "token"]),
-            &DevicePollRequest {
-                device_code: start.device_code.clone(),
-            },
-        )?;
-        match poll.status {
-            DeviceStatus::Pending => {}
-            DeviceStatus::SlowDown => interval += SLOW_DOWN_STEP,
-            DeviceStatus::Denied => return Err(error::auth("the login was denied in the browser")),
-            DeviceStatus::Expired => return Err(expired()),
-            DeviceStatus::Approved => {
-                let token = poll
-                    .token
-                    .filter(|t| !t.is_empty())
-                    .context("the server approved the login but sent no token")?;
-                let email = match poll.email {
-                    Some(email) => email,
-                    None => verify_token(settings, &token)?.email,
-                };
-                return Ok((token, email));
+        match pending.read_address(&address) {
+            Ok(code) => break code,
+            Err(why @ (CallbackError::NotTheAddress(_) | CallbackError::OtherSignIn)) => {
+                eprintln!("{why}: try again");
             }
+            Err(why) => return Err(failed(why.into())),
+        }
+    };
+    here.run(pending.exchange(code)).map_err(failed)
+}
+
+/// A sign-in that isn't stored yet, and what may be done with it.
+struct New<'a> {
+    here: &'a SignIn,
+    issuer: &'a str,
+    /// Where revoking one ends others too (Keycloak), nothing is revoked but
+    /// by `logout`: ending this one could end the login that is to stay.
+    revokes_one: bool,
+}
+
+impl New<'_> {
+    fn give_up(&self, signed_in: SignedIn) {
+        if !self.revokes_one {
+            eprintln!(
+                "note: the new sign-in was not kept. Ending it at {} could end your others there, \
+                 so it is left to run out",
+                self.issuer
+            );
+        } else if let Err(why) = self.here.discard(signed_in) {
+            eprintln!(
+                "note: the new sign-in was not kept, and could not be ended at {} ({why}); it runs \
+                 out by itself",
+                self.issuer
+            );
         }
     }
+
+    /// Store it in the place of `replaced`.
+    fn adopt(
+        &self,
+        signed_in: SignedIn,
+        replaced: Option<LoginDetails>,
+        info: &ServerInfo,
+    ) -> Result<()> {
+        let revoke = may_end_the_replaced(info, replaced.as_ref().map(|old| old.config.issuer()));
+        let how = if revoke {
+            Replaced::Revoke
+        } else {
+            Replaced::Leave
+        };
+        if let Err(why) = self.here.adopt(signed_in, how) {
+            if !revoke {
+                eprintln!(
+                    "note: the new sign-in was not ended at {}; it is left to run out",
+                    self.issuer
+                );
+            }
+            return Err(why);
+        }
+        if let Some(old) = replaced.filter(|_| !revoke) {
+            eprintln!(
+                "note: the login this one replaces was not ended at {}, since that could end \
+                 others; it is left to run out",
+                old.config.issuer()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Whether the login that a new one replaces may be ended at its provider.
+/// `replaced` is the issuer of the one seen here, but another `parcel login`
+/// may store its own before this one does, and that one is then replaced. It
+/// can be from any provider the server offers, so all of them must be ones
+/// where ending a sign-in ends nothing else.
+fn may_end_the_replaced(info: &ServerInfo, replaced: Option<&str>) -> bool {
+    let offers = || info.auth.providers.iter().filter_map(|p| p.cli.as_ref());
+    offers().all(|cli| cli.revokes_one)
+        && replaced.is_none_or(|issuer| offers().any(|cli| cli.issuer == issuer))
+}
+
+/// The server's reason for not taking a sign-in the provider gave.
+fn not_taken(server: &str, err: anyhow::Error) -> anyhow::Error {
+    match err.downcast_ref::<ApiError>() {
+        Some(answer) => CliError {
+            // Whatever it is, nobody is logged in by this.
+            code: answer.exit_code(),
+            message: format!("{server} did not take this sign-in: {answer}; nothing was changed"),
+        }
+        .into(),
+        None => err.context("the login was not completed, and nothing was changed"),
+    }
+}
+
+/// An account as one line shows it; the crate has cleaned its words.
+fn describe(account: &Account) -> &str {
+    let name = account.email.as_ref().or(account.name.as_ref());
+    name.unwrap_or(&account.subject)
 }
 
 /// Tokens are bearer credentials; say so when one is about to cross a
@@ -150,40 +359,43 @@ fn warn_if_plaintext(settings: &Settings) {
     let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     if url.scheme() == "http" && !loopback {
         eprintln!(
-            "warning: {} is plain http; your token will be sent unencrypted",
+            "warning: {} is plain http; your access tokens will be sent unencrypted",
             settings.server_display()
         );
     }
 }
 
 pub fn logout(mut settings: Settings) -> Result<()> {
-    let profile = settings.profile_entry();
-    let Some(token) = profile.token.clone() else {
-        output::print(&format!("Not logged in (profile {:?})\n", settings.profile))?;
-        if settings.token_source == TokenSource::Env {
-            eprintln!("note: PARCEL_TOKEN is set in the environment; unset it to stop using it");
-        }
-        return Ok(());
-    };
-    // Revoke against the server the token belongs to, not --server.
-    let server = config::parse_server(profile.server.as_deref().unwrap_or(config::DEFAULT_SERVER))?;
-    let server_display = config::server_string(&server);
-    let api = Api::new(&server, Some(&token))?;
-    match api.delete(api.endpoint(["tokens", "current"])) {
-        Ok(()) => {}
-        Err(e) if e.downcast_ref::<ApiError>().is_some_and(|a| a.status == 401) => {}
-        Err(e) => eprintln!(
-            "warning: could not revoke the token on {server_display} ({}); removing it locally anyway",
-            error::format_error(&e)
-        ),
+    let server = settings.server_display();
+    let here = SignIn::of(&settings)?;
+    // Read before it goes; a file that can't be read is removed all the same.
+    let issuer = here.issuer();
+    let signed_out = here.sign_out()?;
+    if let Some(why) = signed_out.as_ref().and_then(|out| out.not_revoked.as_ref()) {
+        eprintln!(
+            "warning: logged out here, but the sign-in could not be ended at {issuer} ({why}): \
+             end it there, or it lasts until it runs out"
+        );
     }
-    settings.save_profile(Profile {
-        token: None,
-        ..profile
+    let old_token = settings.has_old_token();
+    if old_token {
+        settings.update_profile(|profile| profile.token = None)?;
+        eprintln!(
+            "note: removed the API token an older parcel saved in {}. It is not revoked: do that \
+             in the web app",
+            settings.store.path().display()
+        );
+    }
+    output::print(&if signed_out.is_some() || old_token {
+        format!("Logged out of {server}\n")
+    } else {
+        format!(
+            "Not logged in to {server} (profile {:?})\n",
+            settings.profile
+        )
     })?;
-    output::print(&format!("Logged out of {server_display}\n"))?;
-    if settings.token_source == TokenSource::Env {
-        eprintln!("note: PARCEL_TOKEN is still set in the environment");
+    if settings.env_token.is_some() {
+        eprintln!("note: PARCEL_TOKEN is still set in the environment; unset it to stop using it");
     }
     Ok(())
 }
@@ -203,9 +415,9 @@ pub fn whoami(settings: &Settings, json: bool) -> Result<()> {
     } = me.value;
     let mut out = String::new();
     if name.trim().is_empty() || name == email {
-        out.push_str(&format!("{email}\n"));
+        out.push_str(&format!("{}\n", inline(&email)));
     } else {
-        out.push_str(&format!("{name} <{email}>\n"));
+        out.push_str(&format!("{} <{}>\n", inline(&name), inline(&email)));
     }
     out.push_str(&format!("server:  {}\n", settings.server_display()));
     let quota = if limits.user_quota_bytes > 0 {
@@ -266,4 +478,181 @@ pub fn handle(settings: &Settings, args: HandleArgs) -> Result<()> {
         ),
         None => format!("@{handle}\nClean URLs: {example}\n"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(argv: &[&str]) -> LoginArgs {
+        use clap::Parser;
+        let argv = ["parcel", "login"].iter().chain(argv);
+        match crate::cli::Cli::try_parse_from(argv).unwrap().command {
+            crate::cli::Command::Login(args) => args,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn the_way_follows_the_flags_and_the_place() {
+        let choose = |argv: &[&str], terminal, browser| {
+            Way::choose(&args(argv), &Here { terminal, browser }).map_err(|e| error::exit_code(&e))
+        };
+        for (argv, way) in [
+            (&[][..], Way::Browser),
+            (&["--yes"], Way::Browser),
+            (&["--device"], Way::Code),
+            (&["--no-browser"], Way::Paste),
+        ] {
+            assert_eq!(choose(argv, true, true), Ok(way), "{argv:?}");
+        }
+        assert_eq!(choose(&[], true, false), Ok(Way::Code));
+        assert_eq!(choose(&["--no-browser"], true, false), Ok(Way::Paste));
+        for argv in [&[][..], &["--yes"], &["--device"], &["--no-browser"]] {
+            assert_eq!(
+                choose(argv, false, false),
+                Err(error::EXIT_AUTH),
+                "{argv:?}"
+            );
+        }
+        assert_eq!(choose(&["--yes", "--device"], false, false), Ok(Way::Code));
+        assert_eq!(
+            choose(&["--yes", "--no-browser"], false, false),
+            Ok(Way::Paste)
+        );
+    }
+
+    fn cli(resource: Option<&str>) -> CliSignIn {
+        CliSignIn {
+            issuer: "https://auth.example".into(),
+            client_id: "parcel-cli".into(),
+            scopes: "openid parcel:read".into(),
+            resource: resource.map(String::from),
+            revokes_one: true,
+        }
+    }
+
+    fn info(providers: &[(&str, bool)], feature: bool) -> ServerInfo {
+        let providers: Vec<_> = providers
+            .iter()
+            .map(|(id, has_cli)| {
+                let of = CliSignIn {
+                    client_id: id.to_string(),
+                    ..cli(None)
+                };
+                serde_json::json!({
+                    "id": id,
+                    "label": format!("{id}\u{1b}[2J\nerror: x"),
+                    "cli": has_cli.then_some(of),
+                })
+            })
+            .collect();
+        let features: &[&str] = if feature { &["cli-sign-in"] } else { &["tags"] };
+        serde_json::from_value(serde_json::json!({
+            "name": "parcel", "version": "0.3.0", "app_origin": "", "content_origin": "",
+            "auth": {"mode": "oidc", "providers": providers}, "allow_public": true,
+            "limits": {
+                "max_entry_bytes": 1, "max_file_bytes": 1, "max_upload_bytes": 1,
+                "max_files_per_upload": 1, "max_files_per_version": 1, "max_version_bytes": 1,
+                "user_quota_bytes": 1,
+            },
+            "allowed_extensions": [], "features": features,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_provider_is_the_only_one_or_the_named_one() {
+        let pick = |providers: &[(&str, bool)], feature, wanted| {
+            offer(&info(providers, feature), wanted)
+                .map(|cli| cli.client_id.clone())
+                .map_err(|e| (error::exit_code(&e), e.to_string()))
+        };
+        let two = [("okta", true), ("web-only", false), ("kc", true)];
+        assert_eq!(
+            pick(&[("a", false), ("b", true)], true, None),
+            Ok("b".into())
+        );
+        assert_eq!(pick(&two, true, Some("kc")), Ok("kc".into()));
+        for wanted in [None, Some("web-only"), Some("nope")] {
+            let (code, message) = pick(&two, true, wanted).unwrap_err();
+            assert_eq!(code, error::EXIT_USAGE);
+            assert!(
+                message.contains("okta (") && message.contains("kc ("),
+                "{message}"
+            );
+            assert!(!message.contains(char::is_control), "{message:?}");
+        }
+        let (code, message) = pick(&[("a", false)], true, None).unwrap_err();
+        assert_eq!(
+            (code, message.as_str()),
+            (1, "this server doesn't offer command-line sign-in")
+        );
+        let (code, message) = pick(&[("a", true)], false, None).unwrap_err();
+        assert_eq!(code, 1);
+        assert!(
+            message.starts_with("this server is too old for this parcel"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_replaced_login_is_ended_only_where_no_provider_ends_more() {
+        let mut offered = info(&[("one", true), ("web-only", false), ("two", true)], true);
+        for (provider, issuer) in offered.auth.providers.iter_mut().zip(["o", "w", "t"]) {
+            if let Some(cli) = &mut provider.cli {
+                cli.issuer = issuer.into();
+            }
+        }
+        assert!(may_end_the_replaced(&offered, None));
+        assert!(may_end_the_replaced(&offered, Some("o")));
+        assert!(!may_end_the_replaced(&offered, Some("no longer offered")));
+        // Whatever is seen here, one from `t` may be there when it is stored.
+        offered.auth.providers[2].cli.as_mut().unwrap().revokes_one = false;
+        for replaced in [None, Some("o"), Some("t")] {
+            assert!(!may_end_the_replaced(&offered, replaced), "{replaced:?}");
+        }
+    }
+
+    #[test]
+    fn a_token_is_only_asked_for_the_server_itself() {
+        let server = Url::parse("https://parcel.example").unwrap();
+        for own in ["https://parcel.example/api", "https://PARCEL.example:443/"] {
+            let config = client_config(&cli(Some(own)), &server).unwrap();
+            assert_eq!(config.resource(), Some(own));
+        }
+        for other in [
+            "https://parcel.stridelabs.ai/api",
+            "http://parcel.example/api",
+            "https://parcel.example:8443/api",
+            "https://parcel.example.evil.example/api",
+            "https://parcel.example@evil.example/api",
+            "urn:parcel",
+            "parcel",
+            "",
+        ] {
+            let err = client_config(&cli(Some(other)), &server).unwrap_err();
+            assert!(
+                err.to_string().contains("refusing to sign in"),
+                "{other}: {err}"
+            );
+        }
+        // None named: this server's own, whatever path it is under.
+        for address in [
+            "https://parcel.example",
+            "https://parcel.example/under/a/path",
+        ] {
+            let config = client_config(&cli(None), &Url::parse(address).unwrap()).unwrap();
+            assert_eq!(config.resource(), Some("https://parcel.example/api"));
+        }
+        let odd = CliSignIn {
+            issuer: "http://auth.example/\u{1b}[2J".into(),
+            ..cli(None)
+        };
+        let err = client_config(&odd, &server).unwrap_err().to_string();
+        assert!(
+            err.contains("set up wrong") && !err.contains('\u{1b}'),
+            "{err:?}"
+        );
+    }
 }

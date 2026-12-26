@@ -87,10 +87,16 @@ PARCEL_E2E_BASE_URL=http://localhost:18110 make e2e   # Playwright
 10. **Sign-in state lives in signed cookies, not tables.** The session is
    `HMAC(user, epoch, expiry, provider)`; the server stores no provider
    tokens. Cookie writes need `Origin` = the app origin, and a cookie only
-   counts for `Sec-Fetch-Site` same-origin/none. On `/api/v1` the only bearer
-   credential is a `pcl_` token; `/mcp` also takes the MCP provider's access
-   tokens minted for its resource (`aud` = `<app>/mcp`), which work nowhere
-   else and are stripped before any tool runs. Every sign-in (an MCP token's
+   counts for `Sec-Fetch-Site` same-origin/none. `/api/v1` takes two bearer
+   credentials: a `pcl_` token, and an access token a provider issued to its
+   command-line client (`auth/bearer.rs`: `AUTH_<ID>_CLI_CLIENT_ID` and
+   `_AUDIENCE`, `parcel:read` to read, `parcel:write` for the rest). The second
+   makes nothing that outlives it: no `pcl_` token, no approved device login, and
+   a page link that ends with it. `/mcp` takes a `pcl_` token and the MCP
+   provider's access tokens minted for its resource (`aud` = `<app>/mcp`), which
+   work nowhere else and are stripped before any tool runs; it refuses a
+   command-line client's by name, whatever its audiences. A provider that can't
+   be asked is a 503, never a 401. Every sign-in (an access token's
    first use too) needs a provider-verified email (or `TRUST_EMAIL`) in that
    provider's allowed domains, because shares and account linking go by email.
 
@@ -116,8 +122,8 @@ Also (PLAN.md, "Tags, slugs, archive and search"):
 
 The owner's guidance, shared by every app on the libraries. parcel pins
 `stridelabs-rust` at one tag (or, between tags, one merged rev)
-(`crates/parcel-server/Cargo.toml`): config, observability, http, auth, mcp,
-postgres, gcp, plus testing and `test-support` in dev. Keep them strong but pragmatic: a library never holds parcel back.
+(`crates/parcel-{server,cli}/Cargo.toml`, together): config, observability,
+http, auth, login, mcp, postgres, gcp, plus testing and `test-support` in dev. Keep them strong but pragmatic: a library never holds parcel back.
 
 - **Where code goes.** Only parcel needs it: plain code, or a module built to
   lift out (narrow API, no parcel config, database or types, own tests). Other

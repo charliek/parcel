@@ -4,8 +4,10 @@
 //! Two credentials reach it. An MCP client signs in through the MCP provider
 //! (slauth) and sends an access token minted for this resource (`aud` = the
 //! resource URL), which works nowhere else in the app; the web session and
-//! the REST API never accept one. A client that can only send a header can
-//! use a `pcl_` API token instead, under the same rules as the REST API.
+//! the REST API never accept one, and a command line's token for the REST API
+//! is refused here, by its client as well as its audience. A client that can
+//! only send a header can use a `pcl_` API token instead, under the same rules
+//! as the REST API.
 //! Either way the token is verified and stripped before any tool runs, and
 //! each tool resolves its caller to a parcel user and then calls the same
 //! functions as the REST handlers, so access, limits and sharing rules are
@@ -16,28 +18,25 @@ mod tools;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::header::CONTENT_LENGTH;
+use axum::http::header::{AUTHORIZATION, CONTENT_LENGTH};
+use axum::http::HeaderValue;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
-use stridelabs_auth::JwksCache;
+use stridelabs_auth::{bearer_token, JwksCache};
 use stridelabs_mcp::{
     AuthMethod, McpAuthLayer, McpVerifier, Principal, ProtectedResource, ToolError, VerifyError,
 };
 use uuid::Uuid;
 
 use crate::auth::{self, AuthUser, AuthVia};
+pub use crate::auth::{SCOPE_READ, SCOPE_WRITE};
 use crate::db::users;
 use crate::error::AppError;
 use crate::http::parcels::upload_permit;
 use crate::state::AppState;
 
 pub use tools::ParcelMcp;
-
-/// Read and change parcels; both are allowed for connectors (slauth's
-/// `apps.yaml`), so a connected agent can publish.
-pub const SCOPE_READ: &str = "parcel:read";
-pub const SCOPE_WRITE: &str = "parcel:write";
 
 /// The largest MCP request. rmcp reads and parses a whole request before a
 /// tool runs, and a publish then decodes its files, so one request costs a
@@ -73,6 +72,37 @@ async fn upload_gate(State(state): State<AppState>, request: Request, next: Next
     }
 }
 
+tokio::task_local! {
+    /// The request's `User-Agent`, for the log line an old token leaves: the
+    /// credential check below is handed the token and nothing else.
+    static USER_AGENT: String;
+}
+
+/// What stands before the auth layer: it remembers who is asking, and refuses
+/// a command line's token. Both scopes are the same words here and on the API,
+/// so one that carried both audiences would otherwise work at both.
+async fn credential_gate(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let user_agent = auth::user_agent(request.headers());
+    let (parts, body) = request.into_parts();
+    let refused = bearer_token(&parts).is_ok_and(|raw| {
+        !auth::TOKEN_FORMAT.has_prefix(raw)
+            && auth::bearer::is_command_lines(raw, &state.config.providers)
+    });
+    request = Request::from_parts(parts, body);
+    if refused {
+        tracing::info!("MCP credential refused: it is a command line's");
+        // No token at all is asked to sign in; one the auth layer can't read
+        // gets its own answer to every token it refuses.
+        let unreadable = HeaderValue::from_static("Bearer refused");
+        request.headers_mut().insert(AUTHORIZATION, unreadable);
+    }
+    USER_AGENT.scope(user_agent, next.run(request)).await
+}
+
 /// The MCP endpoint and its RFC 9728 metadata, to merge into the app router,
 /// or `None` when the MCP server is off.
 pub fn router(state: &AppState) -> Option<Router<AppState>> {
@@ -98,14 +128,15 @@ pub fn router(state: &AppState) -> Option<Router<AppState>> {
     // 032), which this makes the oldest slauth parcel can work with.
     let keys =
         JwksCache::new(mcp.jwks_url.as_str(), state.http.clone()).with_app_name(&auth::APP_NAME);
-    let verifier = McpVerifier::with_cache(
-        &resource,
-        resource.claim_checks().with_nbf_validation(false),
-        keys,
-    )
-    .expect("the resource's own claim checks match it")
-    .with_access_token_type(true)
-    .with_credential(auth::TOKEN_FORMAT.prefix(), tokens);
+    let provider = state
+        .config
+        .provider(&mcp.provider)
+        .expect("config loading validated the MCP provider");
+    let checks = resource.claim_checks().with_nbf_validation(false);
+    let verifier = McpVerifier::with_cache(&resource, provider.with_signature_types(checks), keys)
+        .expect("the resource's own claim checks match it")
+        .with_access_token_type(true)
+        .with_credential(auth::TOKEN_FORMAT.prefix(), tokens);
     let config = stridelabs_mcp::server_config(&resource, Vec::<String>::new())
         .with_max_request_body_bytes(max_body_bytes(state));
 
@@ -113,7 +144,11 @@ pub fn router(state: &AppState) -> Option<Router<AppState>> {
     let endpoint = stridelabs_mcp::router(McpAuthLayer::new(verifier), config, move || {
         Ok(ParcelMcp::new(handler_state.clone()))
     })
-    .layer(middleware::from_fn_with_state(state.clone(), upload_gate));
+    .layer(middleware::from_fn_with_state(state.clone(), upload_gate))
+    .layer(middleware::from_fn_with_state(
+        state.clone(),
+        credential_gate,
+    ));
     Some(
         Router::new()
             .merge(stridelabs_mcp::metadata_router(&resource))
@@ -129,7 +164,8 @@ const TOKEN_SUBJECT: &str = "pcl:";
 /// expired, owner disabled, paused for want of a web sign-in), with every
 /// tool's scopes, as on the API.
 async fn verify_api_token(state: &AppState, raw: &str) -> Result<Principal, VerifyError> {
-    match auth::token_user(state, raw).await {
+    let user_agent = USER_AGENT.try_with(String::clone).unwrap_or_default();
+    match auth::token_user(state, raw, &user_agent).await {
         Ok(caller) => Ok(Principal::new(
             format!("{TOKEN_SUBJECT}{}", caller.user.id),
             [SCOPE_READ, SCOPE_WRITE],
@@ -153,12 +189,13 @@ pub(crate) async fn caller(state: &AppState, principal: &Principal) -> Result<Au
                 .as_ref()
                 .map(|m| m.provider.as_str())
                 .ok_or_else(|| ToolError::internal("MCP is not configured"))?;
-            auth::mcp_user(
+            auth::provider_user(
                 state,
                 provider,
                 &principal.subject,
                 principal.email.as_deref(),
                 principal.name.as_deref().unwrap_or_default(),
+                AuthVia::Mcp,
             )
             .await
             .map_err(tool_error)

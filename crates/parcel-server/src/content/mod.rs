@@ -65,15 +65,18 @@ pub fn encode_path(path: &str) -> String {
 
 /// Mint a capability token for one version and build the URL of one of its
 /// files (the page the viewer opens). The token covers the whole version, so
-/// the page's relative links resolve under the same prefix.
+/// the page's relative links resolve under the same prefix. It ends after the
+/// configured life, or at `no_later_than` when that is sooner; nothing renews it.
 pub fn grant_url(
     state: &AppState,
     parcel_id: &str,
     version: i32,
     path: &str,
     scope: Scope,
+    no_later_than: Option<OffsetDateTime>,
 ) -> (String, OffsetDateTime) {
-    let expires = OffsetDateTime::now_utc() + state.config.content_token_ttl;
+    let life = OffsetDateTime::now_utc() + state.config.content_token_ttl;
+    let expires = no_later_than.map_or(life, |end| end.min(life));
     let token = token::sign(
         &state.config.content_signing_key,
         &ContentClaims {

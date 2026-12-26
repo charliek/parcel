@@ -25,6 +25,10 @@ processes:
       # (parcel, api.resources.local), or slauth answers raw JSON 400
       # invalid_target. Here rather than in .env so an older .env gets it.
       AUTH_SLAUTH_RESOURCE: https://parcel.local.stridelabs.ai/api
+      # Command-line sign-in (`parcel login`) at local slauth. AUTH_MODE=dev
+      # refuses these two: take them out to run the stack in dev mode.
+      AUTH_SLAUTH_CLI_CLIENT_ID: parcel-cli
+      AUTH_SLAUTH_CLI_AUDIENCE: parcel
   frontend: cd frontend && bun run dev --port 5178
 proxy:
   enabled: true

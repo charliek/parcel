@@ -2,11 +2,100 @@
 
 ## Unreleased
 
+**Upgrading a Parcel with more than one sign-in provider:** each provider after
+the first in `AUTH_PROVIDERS` now has a callback address of its own. Before
+upgrading, register `https://<app domain>/auth/callback/<id>` at each of them,
+beside the present address; the first keeps `/auth/callback`. Without it nobody
+can sign in there. The same holds later when you change which provider is first.
+With one provider nothing changes. Somebody who is in the middle of signing in at
+a further provider during the upgrade starts again; nobody is signed out.
+
+**Upgrading the command line: run `parcel login` once on each machine.** Until
+then its commands stop with exit 3 and say so: the API token an older `parcel`
+saved is no longer used. The server has to offer the new sign-in first (below).
+
+### Added
+- `parcel login` signs in at the server's sign-in provider: in the browser on
+  this machine, with a short code (`--device`, where the provider offers it), or by
+  pasting back the address a browser elsewhere ended on (`--no-browser`). It shows
+  the account and asks before using it (`--yes` doesn't ask), and `--provider`
+  chooses among several. The login is kept fresh by every command that uses it,
+  and any number of them can run at once.
+- The command line can sign in at the sign-in provider itself. Per provider,
+  `AUTH_<ID>_CLI_CLIENT_ID` (a public client of its own there) and
+  `AUTH_<ID>_CLI_AUDIENCE` turn it on, and the API then takes that client's access
+  tokens beside `pcl_` tokens: `parcel:read` to read, `parcel:write` for the rest.
+  `AUTH_<ID>_CLI_SCOPES` and `AUTH_<ID>_CLI_REVOKES_ONE` have defaults. Unset, as
+  they are after upgrading, nothing changes for command lines released before this
+  one, `parcel login` included; they keep working either way. The
+  provider must know the server's address, `<app origin>/api` or
+  `AUTH_<ID>_RESOURCE`, as an RFC 8707 `resource`, or ignore that parameter: the
+  command line always sends it.
+- `GET /api/v1/info` has `cli` on each provider with that set up, and the feature
+  `cli-sign-in`.
+- The server logs `old token used`, with the token's id and the caller's user
+  agent, each time a `pcl_` token is used, on the API and at `/mcp`.
+- The production and local service settings turn command-line sign-in on at
+  slauth (`parcel-cli`, audience `parcel`).
+- The post-deploy smoke signs in as `parcel-cli` too (`signin.cli`), and in
+  production checks that this token is refused at `/mcp` and a connector's at the
+  API.
+- The local Keycloak realm has a `parcel-cli` client, and its image is 26.8.4
+  (26.1.4 can't type access tokens `at+jwt`). Recreate the container:
+  `docker compose rm -sf keycloak`.
+
 ### Changes
+- The command line refuses a server address with a user name or password in it, and
+  its "run `parcel login`" advice names the server where a plain one would sign in
+  somewhere else.
+- With command-line sign-in on, the server also refuses to start with an
+  `AUTH_<ID>_RESOURCE` at another address than `PARCEL_APP_ORIGIN`, or with
+  `AUTH_<ID>_CLI_SCOPES` without `parcel:read`: no one could sign in with either.
+- The web app's CLI setup and Tokens pages describe the new sign-in.
+- The command line keeps its logins in `credentials/` in its config directory, one
+  file per profile and server, and no longer uses the `token` in `config.toml`. A
+  successful `parcel login` removes that token from the file but doesn't revoke
+  it: do that on the web app's Tokens page.
+- `parcel login --token` and `--with-token` are gone. `PARCEL_TOKEN` stays: it is
+  sent as it is, before any login, and is never renewed.
+- `parcel login` without a terminal never opens a browser and stops with exit 3,
+  unless `--yes` comes with `--device` or `--no-browser`.
+- `parcel logout` ends the login at the sign-in provider. When that can't be
+  reached it says so and still forgets the login here.
+- `parcel config show` has a `login` line, with the account and where it signed
+  in, in the place of `token`.
+- The command line follows a redirect only within the server's own address. With a
+  server set to an `http://` address that redirects to `https://`, name the
+  `https://` one.
+- With several providers, a connector's allowed email domain goes by the address
+  its own provider gave, no longer by whichever provider the person last signed in
+  through.
+- Sign-in: the OpenID Connect client is `stridelabs-login`, shared with the other
+  apps, in place of Parcel's own. Existing sessions keep working.
+- Sign-in: each provider after the first has its own callback address,
+  `/auth/callback/<id>`, and an address finishes only sign-ins begun at its own
+  provider. With one address for all, a provider that doesn't name itself in its
+  answers could have another's code sent to itself (RFC 9700, 4.4).
+- Sign-in is stricter about a provider: ID tokens are signed with RS256 only (nine
+  kinds were taken before), have `iat`, have no `nbf` more than 60 seconds ahead,
+  and name no other client in `azp`; a provider that announces `iss` in its
+  answers must send it; one that lists its PKCE methods must list S256.
+- A provider at a plain `http://` address must be at `localhost` or a loopback
+  address, in development too.
+- The server now refuses to start, naming the setting, with a client id that has a
+  space or a character outside ASCII in it (such a client id could work before),
+  with scopes without `openid`, or with an issuer that has a query, a fragment or
+  a user name.
+- Sign-in: a provider that goes away in the middle of one now gives "The sign-in
+  provider is unavailable", not "Sign-in didn't complete".
 - The post-deploy smoke is on kit version 6. Its deployment records, locks,
   incidents and summaries are in `~/.local/state/slsmoke/parcel/`, outside every
   checkout, so a worktree session can record a deploy. `/deploy_app` records a
   rollback the owner orders with `--incident <id> rolling-back`.
+
+### Maintenance
+- stridelabs-rust at the commit that has `stridelabs-login` (v0.14.2 and that
+  crate; no release has it yet).
 
 ## v2026.12.25
 

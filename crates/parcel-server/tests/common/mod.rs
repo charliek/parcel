@@ -15,6 +15,8 @@
 
 #![allow(dead_code)]
 
+pub mod sign_in;
+
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -198,6 +200,7 @@ pub fn test_config(issuer: &str) -> Config {
             scopes: "openid email profile".into(),
             provider_logout: false,
             resource: Some(API_RESOURCE.into()),
+            cli: None,
         }],
         blob_backend: parcel_server::config::BlobBackend::Memory,
         ..Config::default()
@@ -206,17 +209,9 @@ pub fn test_config(issuer: &str) -> Config {
 
 /// Serve a discovery document and JWKS for an issuer at `server`.
 pub async fn mount_provider(server: &MockServer) {
-    let issuer = server.uri();
     Mock::given(method("GET"))
         .and(path("/.well-known/openid-configuration"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "issuer": issuer,
-            "authorization_endpoint": format!("{issuer}/authorize"),
-            "token_endpoint": format!("{issuer}/token"),
-            "jwks_uri": format!("{issuer}/jwks.json"),
-            "userinfo_endpoint": format!("{issuer}/userinfo"),
-            "end_session_endpoint": format!("{issuer}/logout"),
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(discovery(&server.uri())))
         .mount(server)
         .await;
     Mock::given(method("GET"))
@@ -227,6 +222,38 @@ pub async fn mount_provider(server: &MockServer) {
         ))
         .mount(server)
         .await;
+}
+
+/// Have `server` (see [`mount_provider`]) say this in its discovery document
+/// instead; `null` leaves a member out. Before the first sign-in: the document
+/// is kept for an hour.
+pub async fn change_discovery(server: &MockServer, changes: Value) {
+    let issuer = server.uri();
+    let mut document = discovery(&issuer);
+    for (k, v) in changes.as_object().unwrap() {
+        if v.is_null() {
+            document.as_object_mut().unwrap().remove(k);
+        } else {
+            document[k] = v.clone();
+        }
+    }
+    Mock::given(method("GET"))
+        .and(path("/.well-known/openid-configuration"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(document))
+        .with_priority(1)
+        .mount(server)
+        .await;
+}
+
+pub fn discovery(issuer: &str) -> Value {
+    serde_json::json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/authorize"),
+        "token_endpoint": format!("{issuer}/token"),
+        "jwks_uri": format!("{issuer}/jwks.json"),
+        "userinfo_endpoint": format!("{issuer}/userinfo"),
+        "end_session_endpoint": format!("{issuer}/logout"),
+    })
 }
 
 /// The `User-Agent` of each key-set fetch `idp` has answered, oldest first.
@@ -268,11 +295,16 @@ impl TestApp {
 
     /// Build an app, letting the test adjust config (limits, auth mode…).
     pub async fn with_config(adjust: impl FnOnce(&mut Config)) -> Self {
+        Self::over(migrated_pool().await, adjust).await
+    }
+
+    /// Like [`Self::with_config`], over a database there already is: a server
+    /// that has asked its provider nothing yet, without migrating again.
+    pub async fn over(pool: PgPool, adjust: impl FnOnce(&mut Config)) -> Self {
         let idp = MockServer::start().await;
         mount_provider(&idp).await;
         let mut config = test_config(&idp.uri());
         adjust(&mut config);
-        let pool = migrated_pool().await;
         let blobs = Arc::new(MemoryBlobStore::default());
         let state =
             AppState::with_parts(config, pool.clone(), reqwest::Client::new(), blobs.clone());
@@ -302,7 +334,7 @@ impl TestApp {
         };
         format!(
             "{}={}",
-            cookie::names(&self.state.config).session,
+            cookie::session(&self.state.config).name(),
             cookie::seal_session(&self.state.config, &session)
         )
     }

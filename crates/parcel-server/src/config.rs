@@ -11,10 +11,14 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use parcel_types::Limits;
-use stridelabs_auth::AssertionSigner;
+use stridelabs_auth::{AssertionSigner, ClaimChecks};
 use stridelabs_config::validate::Errors;
+use stridelabs_login::web::{ClientAuth, WebClient};
+use stridelabs_login::ConfigError;
 pub use stridelabs_observability::LogFormat;
-use url::Url;
+use url::{Host, Url};
+
+use crate::auth::SCOPE_READ;
 
 /// Deployment environment. Gates the dev-auth guard, Swagger UI, log format
 /// defaults and the content-signing-key requirement.
@@ -96,12 +100,78 @@ pub struct ProviderConfig {
     /// parameter, and slauth answers a value it doesn't know with a bare
     /// JSON 400, not a redirect back here.
     pub resource: Option<String>,
+    /// Command-line sign-in here; `None`: off, and the API takes none of this
+    /// provider's access tokens.
+    pub cli: Option<CliConfig>,
+}
+
+/// Command-line sign-in at a provider (`AUTH_<ID>_CLI_*`): the client
+/// `parcel login` signs in as, and which of its access tokens the API takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliConfig {
+    /// A public client of its own, never the web app's: the API tells the two
+    /// apart by it.
+    pub client_id: String,
+    /// The `aud` a token must carry.
+    pub audience: String,
+    /// What the command line asks for (space-separated).
+    pub scopes: String,
+    /// Revoking a sign-in here ends that one alone, not every sign-in of the
+    /// person at this client.
+    pub revokes_one: bool,
 }
 
 impl ProviderConfig {
     /// The variable that sets `suffix` for this provider (`AUTH_<ID>_…`).
     pub fn env_var(&self, suffix: &str) -> String {
         provider_var(&self.id, suffix)
+    }
+
+    /// Parcel's registration at this provider, for the shared sign-in client;
+    /// or the suffix of the setting that can't be right, and why.
+    pub fn web_client(
+        &self,
+        callback_url: String,
+    ) -> Result<WebClient, (&'static str, ConfigError)> {
+        let build = || {
+            let auth = match (&self.client_key, &self.client_secret) {
+                (Some(signer), _) => ClientAuth::Assertion(signer.clone()),
+                (None, Some(secret)) => {
+                    ClientAuth::Secret(stridelabs_login::Secret::new(&secret.0))
+                }
+                (None, None) => ClientAuth::Public,
+            };
+            let client = WebClient::new(&self.issuer, &self.client_id, callback_url, &self.scopes)?
+                .with_auth(auth)?
+                // Some providers put the email only in `userinfo`.
+                .with_userinfo()
+                .with_app_name(&crate::auth::APP_NAME);
+            match &self.resource {
+                Some(resource) => client.with_resource(resource),
+                None => Ok(client),
+            }
+        };
+        build().map_err(|e: ConfigError| {
+            let setting = match e {
+                ConfigError::ClientId => "CLIENT_ID",
+                ConfigError::Scope => "SCOPES",
+                ConfigError::Resource => "RESOURCE",
+                ConfigError::ClientKey { .. } => "CLIENT_KEY",
+                ConfigError::ClientSecret => "CLIENT_SECRET",
+                // The callback address is parcel's own and always a URL.
+                _ => "ISSUER",
+            };
+            (setting, e)
+        })
+    }
+
+    /// `checks` with the signature types this provider's access tokens may
+    /// have, for the API and `/mcp` alike. RS256, which is all the library
+    /// takes. When it takes ML-DSA-44 as well, that is for the provider `slauth`
+    /// alone and is turned on here: the configured provider decides, never the
+    /// token.
+    pub fn with_signature_types(&self, checks: ClaimChecks) -> ClaimChecks {
+        checks
     }
 
     pub fn allows_domain(&self, domain: &str) -> bool {
@@ -202,6 +272,10 @@ pub const LOCAL_CLIENT_KEY_THUMBPRINT: &str = "6j887ls5AY8Kc2y344UQuxC7x-dJjhjxO
 
 pub const DEFAULT_SCOPES: &str = "openid email profile";
 
+/// What the command line asks for unless `AUTH_<ID>_CLI_SCOPES` says otherwise:
+/// `offline_access` to stay signed in, the last two to read and change parcels.
+pub const DEFAULT_CLI_SCOPES: &str = "openid offline_access email profile parcel:read parcel:write";
+
 const DEV_SIGNING_KEY: &str = "parcel-dev-content-signing-key-not-for-production";
 
 const MIB: i64 = 1024 * 1024;
@@ -235,6 +309,7 @@ impl Default for Config {
                 scopes: DEFAULT_SCOPES.into(),
                 provider_logout: true,
                 resource: None,
+                cli: None,
             }],
             session_ttl: Duration::from_secs(7 * 24 * 3600),
             token_login_max_age: Some(Duration::from_secs(30 * 24 * 3600)),
@@ -364,7 +439,8 @@ impl Config {
                 "AUTH_MODE=dev is forbidden when APP_ENV=production; use AUTH_MODE=oidc",
             );
         }
-        let providers = parse_providers(&env, app_env, auth_mode, &mut errs);
+        let app_origin = parse_origin(&env, "PARCEL_APP_ORIGIN", &d.app_origin, &mut errs);
+        let providers = parse_providers(&env, app_env, auth_mode, &app_origin, &mut errs);
         let token_login_max_age_days: u64 = env.parse(
             "PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS",
             d.token_login_max_age.map_or(0, |a| a.as_secs() / 86400),
@@ -387,7 +463,6 @@ impl Config {
             (None, None) => d.bind_addr,
         };
 
-        let app_origin = parse_origin(&env, "PARCEL_APP_ORIGIN", &d.app_origin, &mut errs);
         let content_origin =
             parse_origin(&env, "PARCEL_CONTENT_ORIGIN", &d.content_origin, &mut errs);
         if app_origin.host_str() == content_origin.host_str()
@@ -569,15 +644,19 @@ impl Config {
         }
     }
 
-    /// Where providers send people back after sign-in.
-    pub fn auth_callback_url(&self) -> String {
-        format!("{}/auth/callback", self.app_origin_str())
+    /// Where `provider` sends people back after sign-in: `/auth/callback` for
+    /// the first in `AUTH_PROVIDERS`, `/auth/callback/<id>` for each further
+    /// one. Were the address shared, a provider that doesn't say it is the one
+    /// answering could have another's code sent to itself (RFC 9700 §4.4).
+    pub fn auth_callback_url(&self, provider: &str) -> String {
+        let first = self.providers.first().is_some_and(|p| p.id == provider);
+        callback_url(&self.app_origin, provider, first)
     }
 
     /// The MCP server's canonical resource URL: its address, and the
     /// audience its tokens must carry.
     pub fn mcp_resource_url(&self) -> String {
-        format!("{}/mcp", self.app_origin_str())
+        mcp_resource(&self.app_origin)
     }
 
     pub fn provider(&self, id: &str) -> Option<&ProviderConfig> {
@@ -600,12 +679,6 @@ impl Config {
         mac.update(b"parcel-cookie-v1:");
         mac.update(purpose.as_bytes());
         mac.finalize().into_bytes().to_vec()
-    }
-
-    /// Cookies are `Secure` (and `__Host-`/`__Secure-` prefixed) unless the
-    /// app is served over plain http (local e2e).
-    pub fn secure_cookies(&self) -> bool {
-        self.app_origin.scheme() == "https"
     }
 }
 
@@ -645,7 +718,7 @@ fn parse_mcp<F: Fn(&str) -> Option<String>>(
         return None;
     };
     if let Err(e) = stridelabs_mcp::ProtectedResource::new(
-        &format!("{}/mcp", origin_string(app_origin)),
+        &mcp_resource(app_origin),
         provider.issuer.as_str(),
         ["parcel:read"],
     ) {
@@ -681,12 +754,42 @@ fn provider_var(id: &str, suffix: &str) -> String {
     format!("AUTH_{}_{suffix}", id.to_ascii_uppercase())
 }
 
+fn callback_url(app_origin: &Url, provider: &str, first: bool) -> String {
+    let origin = origin_string(app_origin);
+    if first {
+        format!("{origin}/auth/callback")
+    } else {
+        format!("{origin}/auth/callback/{provider}")
+    }
+}
+
+/// Whether a provider may be at `issuer`: over https, or in development over
+/// plain http on this machine. The shared client refuses http to any other
+/// host too; said here, it is reported with every other bad setting.
+fn issuer_allowed(issuer: &str, app_env: AppEnv) -> bool {
+    let Ok(url) = Url::parse(issuer) else {
+        return false;
+    };
+    let this_machine = match url.host() {
+        Some(Host::Domain(name)) => name == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    match url.scheme() {
+        "https" => true,
+        "http" => app_env == AppEnv::Development && this_machine,
+        _ => false,
+    }
+}
+
 /// `AUTH_PROVIDERS` and each provider's `AUTH_<ID>_*`. Unset means one
 /// provider, `slauth`, configured from the older `SLAUTH_*` variables.
 fn parse_providers<F: Fn(&str) -> Option<String>>(
     env: &Lookup<F>,
     app_env: AppEnv,
     auth_mode: AuthMode,
+    app_origin: &Url,
     errs: &mut Errors,
 ) -> Vec<ProviderConfig> {
     let ids: Vec<String> = match env.get("AUTH_PROVIDERS") {
@@ -717,6 +820,7 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
         }
         let var = |suffix: &str| provider_var(&id, suffix);
         let legacy = id == "slauth";
+        let cli = parse_cli(env, &id, auth_mode, app_origin, errs);
         let get = |suffix: &str, legacy_key: &str| {
             env.get(&var(suffix))
                 .or_else(|| legacy.then(|| env.get(legacy_key)).flatten())
@@ -735,14 +839,15 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
             continue;
         };
         let issuer = issuer.trim().to_string();
-        match Url::parse(&issuer) {
-            Ok(url)
-                if url.scheme() == "https"
-                    || (url.scheme() == "http" && app_env == AppEnv::Development) => {}
-            _ => errs.push(
+        // Whether every check so far passed: the shared client's own come
+        // last, and only then, so nothing is reported twice.
+        let mut usable = issuer_allowed(&issuer, app_env);
+        if !usable {
+            errs.push(
                 var("ISSUER"),
-                "must be an https URL (http is allowed only in development)",
-            ),
+                "must be an https URL (http is allowed only in development, and only at \
+                 localhost or a loopback address)",
+            );
         }
         let mut allowed_domains = Vec::new();
         for domain in env
@@ -783,12 +888,26 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
                     if url.as_str() == r
                         && url.fragment().is_none()
                         && (url.scheme() == "https"
-                            || (url.scheme() == "http" && app_env == AppEnv::Development)) => {}
-                _ => errs.push(
-                    var("RESOURCE"),
-                    "must be an https URL in canonical form, without a fragment \
-                     (http is allowed only in development)",
-                ),
+                            || (url.scheme() == "http" && app_env == AppEnv::Development)) =>
+                {
+                    // The command line is told this value, and signs in for
+                    // nothing but the server it talks to.
+                    if cli.is_some() && url.origin() != app_origin.origin() {
+                        errs.push(
+                            var("RESOURCE"),
+                            "must be at PARCEL_APP_ORIGIN's address with command-line sign-in \
+                             on: the command line would refuse to sign in for another",
+                        );
+                    }
+                }
+                _ => {
+                    usable = false;
+                    errs.push(
+                        var("RESOURCE"),
+                        "must be an https URL in canonical form, without a fragment \
+                         (http is allowed only in development)",
+                    );
+                }
             }
         }
         let client_id = client_id.trim().to_string();
@@ -822,7 +941,7 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
                 }
             }
         });
-        providers.push(ProviderConfig {
+        let provider = ProviderConfig {
             label: env.get(&var("LABEL")).unwrap_or_else(|| id.clone()),
             issuer,
             client_id,
@@ -835,9 +954,32 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
                 .unwrap_or_else(|| DEFAULT_SCOPES.to_string()),
             provider_logout,
             resource,
+            cli,
             id,
-        });
+        };
+        if usable {
+            let callback = callback_url(app_origin, &provider.id, providers.is_empty());
+            if let Err((setting, e)) = provider.web_client(callback.clone()) {
+                errs.push(provider.env_var(setting), e.to_string());
+            }
+            // The command line's own client has the same rules; learning them
+            // here beats a `parcel login` that can't begin.
+            if let Some(cli) = &provider.cli {
+                match WebClient::new(&provider.issuer, &cli.client_id, callback, &cli.scopes) {
+                    Err(e @ ConfigError::ClientId) => {
+                        errs.push(provider.env_var("CLI_CLIENT_ID"), e.to_string());
+                    }
+                    Err(e @ ConfigError::Scope) => {
+                        errs.push(provider.env_var("CLI_SCOPES"), e.to_string());
+                    }
+                    // Anything else is the issuer's, reported above.
+                    _ => {}
+                }
+            }
+        }
+        providers.push(provider);
     }
+    check_cli_clients(&providers, errs);
     if auth_mode == AuthMode::Oidc && providers.is_empty() {
         errs.push(
             "AUTH_PROVIDERS",
@@ -845,6 +987,110 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
         );
     }
     providers
+}
+
+/// A provider's `AUTH_<ID>_CLI_*`. `CLI_CLIENT_ID` turns it on; unsetting it
+/// and `CLI_AUDIENCE` turns it off, whatever the two others say.
+fn parse_cli<F: Fn(&str) -> Option<String>>(
+    env: &Lookup<F>,
+    id: &str,
+    auth_mode: AuthMode,
+    app_origin: &Url,
+    errs: &mut Errors,
+) -> Option<CliConfig> {
+    let var = |suffix: &str| provider_var(id, suffix);
+    if auth_mode == AuthMode::Dev {
+        for suffix in [
+            "CLI_CLIENT_ID",
+            "CLI_AUDIENCE",
+            "CLI_SCOPES",
+            "CLI_REVOKES_ONE",
+        ] {
+            if env.get(&var(suffix)).is_some() {
+                errs.push(
+                    var(suffix),
+                    "command-line sign-in needs AUTH_MODE=oidc: with AUTH_MODE=dev every \
+                     request is the same fixed user",
+                );
+            }
+        }
+        return None;
+    }
+    let get = |suffix: &str| env.get(&var(suffix)).map(|v| v.trim().to_string());
+    let (client_id, audience) = match (get("CLI_CLIENT_ID"), get("CLI_AUDIENCE")) {
+        (Some(client_id), Some(audience)) => (client_id, audience),
+        (None, None) => return None,
+        (client_id, _) => {
+            let (missing, set) = match client_id {
+                Some(_) => ("CLI_AUDIENCE", "CLI_CLIENT_ID"),
+                None => ("CLI_CLIENT_ID", "CLI_AUDIENCE"),
+            };
+            errs.push(var(missing), format!("is required with {}", var(set)));
+            return None;
+        }
+    };
+    // Each of the two refuses the other's tokens by their audience.
+    if audience == mcp_resource(app_origin) {
+        errs.push(
+            var("CLI_AUDIENCE"),
+            "must not be the MCP server's address: its tokens are not the API's",
+        );
+    }
+    let scopes = get("CLI_SCOPES").unwrap_or_else(|| DEFAULT_CLI_SCOPES.to_string());
+    if !scopes.split_whitespace().any(|s| s == SCOPE_READ) {
+        errs.push(
+            var("CLI_SCOPES"),
+            format!("must include {SCOPE_READ}: `parcel login` checks the account with it"),
+        );
+    }
+    Some(CliConfig {
+        client_id,
+        audience,
+        scopes,
+        revokes_one: env.parse(&var("CLI_REVOKES_ONE"), id == "slauth", errs),
+    })
+}
+
+/// What only shows with every provider read: a token names its issuer and its
+/// client, and those two must say which provider's command line it is.
+fn check_cli_clients(providers: &[ProviderConfig], errs: &mut Errors) {
+    for (i, provider) in providers.iter().enumerate() {
+        let Some(cli) = &provider.cli else { continue };
+        let setting = provider.env_var("CLI_CLIENT_ID");
+        let at_issuer = |p: &&ProviderConfig| p.issuer == provider.issuer;
+        if let Some(web) = providers
+            .iter()
+            .filter(at_issuer)
+            .find(|p| p.client_id == cli.client_id)
+        {
+            errs.push(
+                setting.clone(),
+                format!(
+                    "must be a client of its own, not the web app's ({})",
+                    web.env_var("CLIENT_ID")
+                ),
+            );
+        }
+        if let Some(other) = providers[..i]
+            .iter()
+            .filter(at_issuer)
+            .find(|p| p.cli.is_some())
+        {
+            errs.push(
+                setting,
+                format!(
+                    "{} is set for the same issuer: a token couldn't say which of the two \
+                     providers it is from",
+                    other.env_var("CLI_CLIENT_ID")
+                ),
+            );
+        }
+    }
+}
+
+/// The MCP server's address, which is the audience its tokens must carry.
+fn mcp_resource(app_origin: &Url) -> String {
+    format!("{}/mcp", origin_string(app_origin))
 }
 
 /// `scheme://host[:port]` without a trailing slash.
@@ -1221,6 +1467,13 @@ NsudtpACJsGQkwrNEb6vZKa+aGtS0iDhU6Do9jv8fLjlmnpUBDUJa3kI\n\
             "secrets stay out of Debug"
         );
         assert_eq!(c.provider("keycloak").unwrap().label, "keycloak");
+        // The first keeps the plain address, whatever it is called.
+        let app = c.app_origin_str();
+        assert_eq!(c.auth_callback_url("okta"), format!("{app}/auth/callback"));
+        assert_eq!(
+            c.auth_callback_url("keycloak"),
+            format!("{app}/auth/callback/keycloak")
+        );
         assert!(
             c.domain_can_sign_in("anything.eu"),
             "keycloak takes any domain"
@@ -1260,6 +1513,237 @@ NsudtpACJsGQkwrNEb6vZKa+aGtS0iDhU6Do9jv8fLjlmnpUBDUJa3kI\n\
         .unwrap_err()
         .to_string();
         assert!(err.contains("must be an https URL"), "{err}");
+    }
+
+    /// Any other http host would be refused by the shared client later, apart
+    /// from the other errors.
+    #[test]
+    fn plain_http_issuers_are_on_this_machine_and_in_development() {
+        let issuer = |env: &str, issuer: &str| {
+            load(&[
+                ("APP_ENV", env),
+                ("PARCEL_CONTENT_SIGNING_KEY", &"k".repeat(40)),
+                ("AUTH_PROVIDERS", "kc"),
+                ("AUTH_KC_ISSUER", issuer),
+                ("AUTH_KC_CLIENT_ID", "parcel"),
+            ])
+        };
+        let here = ["http://localhost:1", "http://127.0.0.1:1", "http://[::1]:1"];
+        for ok in here {
+            let c = issuer("development", ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+            assert_eq!(c.providers[0].issuer, ok);
+        }
+        let elsewhere = ["http://x.localhost", "http://keycloak:8080"];
+        let refused = elsewhere
+            .map(|i| ("development", i))
+            .into_iter()
+            .chain(here.map(|i| ("production", i)));
+        for (env, bad) in refused {
+            let err = issuer(env, bad).unwrap_err().to_string();
+            let why = "AUTH_KC_ISSUER: must be an https URL (http is allowed only in \
+                       development, and only at localhost or a loopback address)";
+            assert!(err.contains(why), "{env}, {bad}: {err}");
+            assert_eq!(err.matches("AUTH_KC_ISSUER").count(), 1, "once: {err}");
+        }
+    }
+
+    /// What the shared client would refuse stops the start here, by name and
+    /// beside the other errors.
+    #[test]
+    fn settings_no_sign_in_could_use_are_refused_by_name() {
+        for (setting, value) in [
+            ("AUTH_SLAUTH_ISSUER", "https://auth.example/?realm=a"),
+            ("AUTH_SLAUTH_CLIENT_ID", "par cel"),
+            ("AUTH_SLAUTH_SCOPES", "email profile"),
+        ] {
+            let err = load(&[(setting, value), ("LOG_FORMAT", "xml")])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(&format!("{setting}: ")), "{setting}: {err}");
+            assert!(err.contains("LOG_FORMAT: "), "{err}");
+        }
+    }
+
+    const CLI_ON: [(&str, &str); 2] = [
+        ("AUTH_SLAUTH_CLI_CLIENT_ID", "parcel-cli"),
+        (
+            "AUTH_SLAUTH_CLI_AUDIENCE",
+            "https://parcel.local.stridelabs.ai/api",
+        ),
+    ];
+
+    /// The local slauth, and a second provider `kc`.
+    fn with_keycloak<'a>(more: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+        let mut pairs = vec![
+            ("AUTH_PROVIDERS", "slauth,kc"),
+            ("AUTH_KC_ISSUER", "https://kc.example/realms/parcel"),
+            ("AUTH_KC_CLIENT_ID", "parcel"),
+        ];
+        pairs.extend(more);
+        pairs
+    }
+
+    #[test]
+    fn command_line_sign_in_is_off_unless_set_and_has_defaults() {
+        assert_eq!(load(&[]).unwrap().providers[0].cli, None);
+        // Turning it off again takes unsetting these two alone.
+        let left = [
+            ("AUTH_SLAUTH_CLI_SCOPES", "openid parcel:read"),
+            ("AUTH_SLAUTH_CLI_REVOKES_ONE", "false"),
+        ];
+        assert_eq!(load(&left).unwrap().providers[0].cli, None);
+
+        let c = load(&CLI_ON).unwrap();
+        assert_eq!(
+            c.providers[0].cli,
+            Some(CliConfig {
+                client_id: "parcel-cli".into(),
+                audience: "https://parcel.local.stridelabs.ai/api".into(),
+                scopes: "openid offline_access email profile parcel:read parcel:write".into(),
+                revokes_one: true,
+            })
+        );
+
+        let c = load(&with_keycloak(&[
+            ("AUTH_KC_CLI_CLIENT_ID", "parcel-cli"),
+            ("AUTH_KC_CLI_AUDIENCE", "parcel-api"),
+            ("AUTH_KC_CLI_SCOPES", "openid parcel:read"),
+        ]))
+        .unwrap();
+        assert_eq!(c.providers[0].cli, None, "per provider");
+        let kc = c.providers[1].cli.as_ref().unwrap();
+        assert_eq!(kc.scopes, "openid parcel:read");
+        assert!(!kc.revokes_one, "only slauth is known to end one alone");
+
+        let c = load(&with_keycloak(&[
+            ("AUTH_KC_CLI_CLIENT_ID", "parcel-cli"),
+            ("AUTH_KC_CLI_AUDIENCE", "parcel-api"),
+            ("AUTH_KC_CLI_REVOKES_ONE", "true"),
+        ]))
+        .unwrap();
+        assert!(c.providers[1].cli.as_ref().unwrap().revokes_one);
+    }
+
+    /// Each case is a working setup with one thing changed, and the error
+    /// names the setting to change back.
+    #[test]
+    fn command_line_settings_that_let_the_wrong_token_in_are_refused() {
+        let refused = |pairs: &[(&str, &str)], setting: &str, why: &str| {
+            let err = load(pairs).unwrap_err().to_string();
+            let line = err.lines().find(|l| l.contains(&format!("{setting}: ")));
+            assert!(line.is_some_and(|l| l.contains(why)), "{setting}: {err}");
+        };
+        let (client, audience) = (CLI_ON[0], CLI_ON[1]);
+        let (client_id, api) = ("AUTH_SLAUTH_CLI_CLIENT_ID", "AUTH_SLAUTH_CLI_AUDIENCE");
+
+        refused(&[client], api, "is required with AUTH_SLAUTH_CLI_CLIENT_ID");
+        refused(
+            &[audience],
+            client_id,
+            "is required with AUTH_SLAUTH_CLI_AUDIENCE",
+        );
+        let web = load(&[]).unwrap().providers[0].client_id.clone();
+        refused(
+            &[(client_id, &web), audience],
+            client_id,
+            "not the web app's",
+        );
+        let mcp = "https://parcel.local.stridelabs.ai/mcp";
+        refused(
+            &[client, (api, mcp)],
+            api,
+            "must not be the MCP server's address",
+        );
+        refused(&[(client_id, "par cel"), audience], client_id, "client");
+        let no_openid = ("AUTH_SLAUTH_CLI_SCOPES", "parcel:read");
+        refused(&[client, audience, no_openid], no_openid.0, "openid");
+
+        // The same issuer twice.
+        let same = |web: &'static str, cli: &'static str| {
+            let mut pairs = with_keycloak(&[
+                client,
+                audience,
+                ("AUTH_KC_CLI_CLIENT_ID", cli),
+                ("AUTH_KC_CLI_AUDIENCE", "parcel-api"),
+            ]);
+            pairs[1].1 = "https://auth.local.stridelabs.ai";
+            pairs[2].1 = web;
+            pairs
+        };
+        let other = "AUTH_KC_CLI_CLIENT_ID";
+        refused(
+            &same("kc-web", "kc-cli"),
+            other,
+            "is set for the same issuer",
+        );
+        // Another provider's web client is no more the command line's than
+        // this provider's own.
+        let mut pairs = same("kc-web", "kc-cli");
+        pairs.truncate(5);
+        load(&pairs).unwrap();
+        pairs[2].1 = client.1;
+        refused(&pairs, client_id, "AUTH_KC_CLIENT_ID");
+    }
+
+    /// The command line refuses a resource at another address than the server
+    /// it talks to, so nobody could sign in with such a setting.
+    #[test]
+    fn a_resource_the_command_line_would_refuse_is_refused() {
+        const SETTING: &str = "AUTH_SLAUTH_RESOURCE";
+        let with = |resource: &str| {
+            let mut pairs = CLI_ON.to_vec();
+            pairs.push((SETTING, resource));
+            load(&pairs)
+        };
+        for other in [
+            "https://api.example/parcel",
+            "https://parcel.local.stridelabs.ai:8443/api",
+            "urn:parcel",
+        ] {
+            let err = with(other).unwrap_err().to_string();
+            assert!(err.contains(&format!("{SETTING}: ")), "{other}: {err}");
+        }
+        let err = with("https://api.example/parcel").unwrap_err().to_string();
+        assert!(err.contains("the command line would refuse"), "{err}");
+        // Without the command line the value is as good as it was.
+        load(&[(SETTING, "https://api.example/parcel")]).unwrap();
+        with("https://parcel.local.stridelabs.ai/api").unwrap();
+        with("https://parcel.local.stridelabs.ai/any/path").unwrap();
+    }
+
+    /// `parcel login` asks `GET /me` before it keeps a sign-in.
+    #[test]
+    fn command_line_scopes_need_read_and_not_write() {
+        let with = |scopes: &str| {
+            let mut pairs = CLI_ON.to_vec();
+            pairs.push(("AUTH_SLAUTH_CLI_SCOPES", scopes));
+            load(&pairs)
+        };
+        let err = with("openid offline_access parcel:write")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("AUTH_SLAUTH_CLI_SCOPES: must include parcel:read"),
+            "{err}"
+        );
+        with("openid parcel:read").unwrap();
+    }
+
+    /// In dev mode every request is one fixed person, whatever it carries.
+    #[test]
+    fn command_line_sign_in_needs_oidc() {
+        for setting in [
+            "CLI_CLIENT_ID",
+            "CLI_AUDIENCE",
+            "CLI_SCOPES",
+            "CLI_REVOKES_ONE",
+        ] {
+            let setting = format!("AUTH_SLAUTH_{setting}");
+            let dev = [("AUTH_MODE", "dev"), (setting.as_str(), "true")];
+            let err = load(&dev).unwrap_err().to_string();
+            let why = format!("{setting}: command-line sign-in needs AUTH_MODE=oidc");
+            assert!(err.contains(&why), "{err}");
+        }
     }
 
     #[test]

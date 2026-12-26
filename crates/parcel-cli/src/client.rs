@@ -10,17 +10,44 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use parcel_types::ServerInfo;
 use reqwest::blocking::{multipart::Form, Client, RequestBuilder, Response};
-use reqwest::{Certificate, Method, Url};
-use serde::de::DeserializeOwned;
+use reqwest::redirect::{Attempt, Policy};
+use reqwest::{Certificate, Method, StatusCode, Url};
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::Serialize;
+use stridelabs_login::Secret;
 
 use crate::config::server_string;
+use crate::credential::Credential;
 use crate::error::ApiError;
 
 /// Small JSON calls. Uploads and downloads get [`TRANSFER_TIMEOUT`].
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+pub const USER_AGENT: &str = concat!("parcel-cli/", env!("CARGO_PKG_VERSION"));
+const MAX_REDIRECTS: usize = 10;
+
+/// Mozilla's roots, to add to the OS trust store (mkcert, corporate roots), so
+/// a container without a CA bundle still reaches a public server.
+pub fn bundled_roots() -> Result<Vec<Certificate>> {
+    webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .map(|der| Certificate::from_der(der))
+        .collect::<Result<_, _>>()
+        .context("loading the bundled root certificates")
+}
+
+/// Redirects are followed at the server itself and nowhere else: the bearer
+/// token is for that server, and not for the same host without TLS either.
+fn same_origin_only(attempt: Attempt) -> reqwest::redirect::Action {
+    if attempt.previous().len() > MAX_REDIRECTS {
+        attempt.error("too many redirects")
+    } else if attempt.previous()[0].origin() == attempt.url().origin() {
+        attempt.follow()
+    } else {
+        attempt.stop()
+    }
+}
 
 /// A decoded JSON response plus the bytes it came from.
 pub struct Fetched<T> {
@@ -31,31 +58,25 @@ pub struct Fetched<T> {
 pub struct Api {
     http: Client,
     base: Url,
-    token: Option<String>,
+    credential: Credential,
     /// `GET /info`, read at most once per run.
     info: OnceCell<ServerInfo>,
 }
 
 impl Api {
-    pub fn new(base: &Url, token: Option<&str>) -> Result<Self> {
-        // The OS trust store (mkcert, corporate roots) plus Mozilla's, so a
-        // container without a CA bundle still reaches a public server.
-        let bundled = webpki_root_certs::TLS_SERVER_ROOT_CERTS
-            .iter()
-            .map(|der| Certificate::from_der(der))
-            .collect::<Result<Vec<_>, _>>()
-            .context("loading the bundled root certificates")?;
+    pub fn new(base: &Url, credential: Credential) -> Result<Self> {
         let http = Client::builder()
-            .user_agent(concat!("parcel-cli/", env!("CARGO_PKG_VERSION")))
+            .user_agent(USER_AGENT)
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(None)
-            .tls_certs_merge(bundled)
+            .redirect(Policy::custom(same_origin_only))
+            .tls_certs_merge(bundled_roots()?)
             .build()
             .context("building the HTTP client")?;
         Ok(Api {
             http,
             base: base.clone(),
-            token: token.map(str::to_string),
+            credential,
             info: OnceCell::new(),
         })
     }
@@ -90,7 +111,7 @@ impl Api {
     }
 
     pub fn has_token(&self) -> bool {
-        self.token.is_some()
+        !self.credential.is_none()
     }
 
     /// `<base>/api/v1/<segments…>`, each segment percent-encoded on its own
@@ -106,23 +127,61 @@ impl Api {
         url
     }
 
-    fn request(&self, method: Method, url: Url) -> RequestBuilder {
-        let builder = self.http.request(method, url);
-        match &self.token {
-            Some(token) => builder.bearer_auth(token),
-            None => builder,
+    /// Send what `build` makes, turning transport failures and non-2xx
+    /// statuses into errors. `build` is called again for a second try: a body
+    /// that is read as it is sent can't be sent twice.
+    fn send(&self, build: impl Fn(&Client) -> Result<RequestBuilder>) -> Result<Response> {
+        let attempt = |token: Option<&Secret>| {
+            let mut request = build(&self.http)?;
+            if let Some(token) = token {
+                request = request.bearer_auth(token.expose());
+            }
+            request.send().map_err(|e| self.transport_error(e))
+        };
+        let token = self.credential.token()?;
+        let mut response = attempt(token.as_ref())?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            if let Some(refused) = &token {
+                // Once: a second 401 is believed.
+                if let Some(another) = self.credential.after_refusal(refused)? {
+                    response = attempt(Some(&another))?;
+                }
+            }
         }
-    }
-
-    /// Send, turning transport failures and non-2xx statuses into errors.
-    fn send(&self, builder: RequestBuilder) -> Result<Response> {
-        let response = builder.send().map_err(|e| self.transport_error(e))?;
         let status = response.status();
         if status.is_success() {
             return Ok(response);
         }
+        let server = server_string(&self.base);
+        if status.is_redirection() {
+            let to = response.headers().get(reqwest::header::LOCATION);
+            let to = to.and_then(|to| self.base.join(to.to_str().ok()?).ok());
+            let to = to.map_or("another address".into(), |to| {
+                to.origin().ascii_serialization()
+            });
+            bail!("{server} sent the request on to {to}, which was not followed; if that is the right server, name it with --server");
+        }
         let body = response.bytes().map(|b| b.to_vec()).unwrap_or_default();
-        Err(ApiError::from_response(status.as_u16(), &body).into())
+        let answer = ApiError::from_response(status.as_u16(), &body);
+        Err(if status == StatusCode::UNAUTHORIZED {
+            self.credential.refused(answer)
+        } else {
+            answer.into()
+        })
+    }
+
+    /// [`Api::send`] for a small JSON call.
+    fn call<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        url: Url,
+        with: impl Fn(RequestBuilder) -> RequestBuilder,
+    ) -> Result<Fetched<T>> {
+        let response = self.send(|http| {
+            let request = http.request(method.clone(), url.clone());
+            Ok(with(request.timeout(REQUEST_TIMEOUT)))
+        })?;
+        self.decode(response)
     }
 
     fn transport_error(&self, err: reqwest::Error) -> anyhow::Error {
@@ -152,8 +211,7 @@ impl Api {
     }
 
     pub fn get<T: DeserializeOwned>(&self, url: Url) -> Result<Fetched<T>> {
-        let response = self.send(self.request(Method::GET, url).timeout(REQUEST_TIMEOUT))?;
-        self.decode(response)
+        self.call(Method::GET, url, |request| request)
     }
 
     pub fn post<B: Serialize, T: DeserializeOwned>(
@@ -161,24 +219,16 @@ impl Api {
         url: Url,
         body: &B,
     ) -> Result<Fetched<T>> {
-        let response = self.send(
-            self.request(Method::POST, url)
-                .json(body)
-                .timeout(REQUEST_TIMEOUT),
-        )?;
-        self.decode(response)
+        self.call(Method::POST, url, |request| request.json(body))
     }
 
     /// POST with no body (e.g. restore). The length is stated by hand: hyper
     /// sends none for an empty body, and over HTTP/1.1 Google's front end
     /// (production's Cloud Run) answers a POST without one with a 411.
     pub fn post_empty<T: DeserializeOwned>(&self, url: Url) -> Result<Fetched<T>> {
-        let response = self.send(
-            self.request(Method::POST, url)
-                .header(reqwest::header::CONTENT_LENGTH, 0)
-                .timeout(REQUEST_TIMEOUT),
-        )?;
-        self.decode(response)
+        self.call(Method::POST, url, |request| {
+            request.header(reqwest::header::CONTENT_LENGTH, 0)
+        })
     }
 
     pub fn patch<B: Serialize, T: DeserializeOwned>(
@@ -186,21 +236,11 @@ impl Api {
         url: Url,
         body: &B,
     ) -> Result<Fetched<T>> {
-        let response = self.send(
-            self.request(Method::PATCH, url)
-                .json(body)
-                .timeout(REQUEST_TIMEOUT),
-        )?;
-        self.decode(response)
+        self.call(Method::PATCH, url, |request| request.json(body))
     }
 
     pub fn put<B: Serialize, T: DeserializeOwned>(&self, url: Url, body: &B) -> Result<Fetched<T>> {
-        let response = self.send(
-            self.request(Method::PUT, url)
-                .json(body)
-                .timeout(REQUEST_TIMEOUT),
-        )?;
-        self.decode(response)
+        self.call(Method::PUT, url, |request| request.json(body))
     }
 
     /// PUT/PATCH a body that is already JSON text (a data value, kept exactly
@@ -212,53 +252,43 @@ impl Api {
         content_type: &'static str,
         body: Vec<u8>,
     ) -> Result<Fetched<T>> {
-        let response = self.send(
-            self.request(method, url)
+        self.call(method, url, |request| {
+            request
                 .header(reqwest::header::CONTENT_TYPE, content_type)
-                .body(body)
-                .timeout(REQUEST_TIMEOUT),
-        )?;
-        self.decode(response)
+                .body(body.clone())
+        })
     }
 
     pub fn delete(&self, url: Url) -> Result<()> {
-        self.send(self.request(Method::DELETE, url).timeout(REQUEST_TIMEOUT))?;
+        self.send(|http| Ok(http.delete(url.clone()).timeout(REQUEST_TIMEOUT)))?;
         Ok(())
     }
 
-    /// A device-flow poll. The body is decoded even on a non-2xx status, so a
-    /// server that answers `pending`/`expired` with a 4xx (RFC 8628 style)
-    /// works as well as one that answers 200.
-    pub fn post_lenient<B: Serialize, T: DeserializeOwned>(&self, url: Url, body: &B) -> Result<T> {
-        let response = self
-            .request(Method::POST, url)
-            .json(body)
-            .timeout(REQUEST_TIMEOUT)
-            .send()
-            .map_err(|e| self.transport_error(e))?;
-        let status = response.status();
-        let raw = response.bytes().map_err(|e| self.transport_error(e))?;
-        match serde_json::from_slice::<T>(&raw) {
-            Ok(value) => Ok(value),
-            Err(_) if !status.is_success() => {
-                Err(ApiError::from_response(status.as_u16(), &raw).into())
-            }
-            Err(e) => Err(e).context("unexpected response from the device-login endpoint"),
+    /// POST a form, which `form` makes anew for each try: its files are read
+    /// as they are sent.
+    ///
+    /// The token is tried on a small request first. A server may refuse one
+    /// without reading what follows, and this client then reports the body it
+    /// couldn't finish, not the 401: too late to renew the token, and nothing
+    /// that says so.
+    pub fn upload<T: DeserializeOwned>(
+        &self,
+        url: Url,
+        form: impl Fn() -> Result<Form>,
+    ) -> Result<Fetched<T>> {
+        if self.has_token() {
+            self.get::<IgnoredAny>(self.endpoint(["me"]))?;
         }
-    }
-
-    pub fn upload<T: DeserializeOwned>(&self, url: Url, form: Form) -> Result<Fetched<T>> {
-        let response = self.send(
-            self.request(Method::POST, url)
-                .multipart(form)
-                .timeout(TRANSFER_TIMEOUT),
-        )?;
+        let response = self.send(|http| {
+            let request = http.post(url.clone()).multipart(form()?);
+            Ok(request.timeout(TRANSFER_TIMEOUT))
+        })?;
         self.decode(response)
     }
 
     /// GET a raw file; the caller streams the body.
     pub fn download(&self, url: Url) -> Result<Response> {
-        self.send(self.request(Method::GET, url).timeout(TRANSFER_TIMEOUT))
+        self.send(|http| Ok(http.get(url.clone()).timeout(TRANSFER_TIMEOUT)))
     }
 }
 
@@ -268,7 +298,11 @@ mod tests {
 
     #[test]
     fn builds_encoded_endpoints() {
-        let api = Api::new(&Url::parse("http://localhost:8106").unwrap(), None).unwrap();
+        let api = Api::new(
+            &Url::parse("http://localhost:8106").unwrap(),
+            Credential::None,
+        )
+        .unwrap();
         let url = api.endpoint(["parcels", "abcdefghijkm"]);
         assert_eq!(
             url.as_str(),
@@ -286,7 +320,11 @@ mod tests {
             "http://localhost:8106/api/v1/parcels/abcdefghijkm/versions/latest/files/assets/my%20file%231%3F.js"
         );
 
-        let prefixed = Api::new(&Url::parse("https://example.com/parcel").unwrap(), None).unwrap();
+        let prefixed = Api::new(
+            &Url::parse("https://example.com/parcel").unwrap(),
+            Credential::None,
+        )
+        .unwrap();
         assert_eq!(
             prefixed.endpoint(["me"]).as_str(),
             "https://example.com/parcel/api/v1/me"

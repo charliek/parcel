@@ -1,4 +1,4 @@
-//! `/api/v1/tokens` — `pcl_…` API tokens for the CLI and agents.
+//! `/api/v1/tokens` — `pcl_…` API tokens, for older CLIs and scripts.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -79,6 +79,7 @@ async fn list_tokens(
         (status = 201, body = CreatedToken),
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody, description = "Signed in on the command line, through a provider"),
     )
 )]
 async fn create_token(
@@ -86,6 +87,7 @@ async fn create_token(
     caller: AuthUser,
     Json(body): Json<CreateTokenRequest>,
 ) -> AppResult<(StatusCode, Json<CreatedToken>)> {
+    caller.may_make_tokens()?;
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 100 {
         return Err(AppError::BadRequest("name must be 1–100 characters".into()));
@@ -107,7 +109,7 @@ async fn create_token(
     delete,
     path = "/tokens/current",
     tag = "tokens",
-    description = "Revoke the API token this request is authenticated with (`parcel logout`).",
+    description = "Revoke the API token this request is authenticated with (an older `parcel logout`).",
     security(("bearer" = [])),
     responses(
         (status = 204, description = "Revoked"),

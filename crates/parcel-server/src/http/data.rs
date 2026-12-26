@@ -216,9 +216,9 @@ async fn get_data_summary(
     Path(id): Path<String>,
 ) -> AppResult<Json<DataSummary>> {
     let (_, access) = readable(&state, &id, caller.as_ref()).await?;
-    Ok(Json(
-        summary(&state, &id, access == ParcelAccess::Owner).await?,
-    ))
+    let writable =
+        access == ParcelAccess::Owner && caller.as_ref().is_some_and(AuthUser::may_write);
+    Ok(Json(summary(&state, &id, writable).await?))
 }
 
 #[utoipa::path(

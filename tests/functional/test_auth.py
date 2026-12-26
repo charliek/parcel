@@ -24,12 +24,23 @@ def test_sign_in_through_the_provider(server: Server):
     assert info["auth"] == {
         "mode": "oidc",
         "providers": [
-            {"id": "test", "label": "Test IdP"},
+            {
+                "id": "test",
+                "label": "Test IdP",
+                "cli": {
+                    "issuer": server.idp.tenants["test"].issuer,
+                    "client_id": "parcel-cli-functional",
+                    "scopes": "openid offline_access email profile parcel:read parcel:write",
+                    "resource": f"{server.app_url}/api",
+                    "revokes_one": False,
+                },
+            },
             {"id": "corp", "label": "Corp SSO"},
             {"id": "signed", "label": "Signed SSO"},
         ],
     }
     assert info["allow_public"] is True
+    assert "cli-sign-in" in info["features"]
 
     email = unique_email("Ada Lovelace")
     server.idp.profile(email, name="Ada Lovelace")
@@ -54,7 +65,7 @@ def test_sign_in_through_the_provider(server: Server):
     assert q["code_challenge_method"] == "S256"
     assert q["login_hint"] == email
     # The API by its RFC 8707 name, never the older `audience`.
-    assert q["resource"] == tenant.resource
+    assert q["resource"] == f"{server.app_url}/api"
     assert "audience" not in q
     assert len(q["state"]) >= 32 and len(q["nonce"]) >= 32 and q["state"] != q["nonce"]
     login_cookie = login.headers["set-cookie"]
@@ -116,6 +127,7 @@ def test_the_mock_provider_takes_resource_and_audience_like_slauth(server: Serve
     """The fake behind every functional sign-in answers as slauth does, so a
     wrong value would fail here rather than only in production."""
     tenant = server.idp.tenants["test"]
+    ours = f"{server.app_url}/api"
     base = {
         "response_type": "code",
         "client_id": tenant.client_id,
@@ -132,15 +144,15 @@ def test_the_mock_provider_takes_resource_and_audience_like_slauth(server: Serve
         return httpx.get(f"{tenant.issuer}/authorize", params={**base, **extra})
 
     # resource, audience or neither: a code, the same audience, and iss.
-    for extra in ({"resource": tenant.resource}, {"audience": "parcel"}, {}):
+    for extra in ({"resource": ours}, {"audience": "parcel"}, {}):
         answer = authorize(**extra)
         assert answer.status_code == 302, (extra, answer.text)
         back = query_of(answer.headers["location"])
         assert back["iss"] == tenant.issuer and "code" in back, extra
         assert server.idp._codes[back["code"]]["aud"] == ["parcel"], extra
     # A resource it doesn't know, alone or beside ours: raw JSON, not a redirect.
-    for wrong in ("https://parcel.stridelabs.ai/api", tenant.resource + "/"):
-        for resources in ([wrong], [tenant.resource, wrong], [wrong, tenant.resource]):
+    for wrong in ("https://parcel.stridelabs.ai/api", ours + "/"):
+        for resources in ([wrong], [ours, wrong], [wrong, ours]):
             answer = httpx.get(
                 f"{tenant.issuer}/authorize",
                 params=[*base.items(), *(("resource", r) for r in resources)],
@@ -337,9 +349,50 @@ def test_cookie_writes_need_the_apps_origin(server: Server, owner: Browser):
         assert agent.post("/api/v1/tokens", json={"name": "by-agent"}).status_code == 201
 
 
-def test_api_bearers_are_parcel_tokens_only(server: Server, owner: Browser):
-    # A perfectly good ID token from a configured provider is still not an
-    # API credential.
+def test_an_access_token_for_the_command_line(server: Server, owner: Browser):
+    with server.client(owner.cli_token()) as cli:
+        me = cli.get("/api/v1/me")
+        assert me.status_code == 200, me.text
+        assert me.json()["id"] == owner.me().json()["id"], "the person who signs in on the web"
+        # It makes nothing that would outlive it.
+        assert cli.post("/api/v1/tokens", json={"name": "lasting"}).status_code == 403
+        started = cli.post("/api/v1/cli/device", json={"client_name": "x"}).json()
+        approve = f"/api/v1/cli/device/{started['user_code']}/approve"
+        assert cli.post(approve).status_code == 403
+    assert owner.get("/api/v1/tokens").json()["tokens"] == []
+
+    with server.client(owner.cli_token("openid parcel:read")) as reader:
+        assert reader.get("/api/v1/parcels").status_code == 200
+        refused = reader.patch("/api/v1/me", json={"handle": "nope"})
+        assert refused.status_code == 403
+        assert "parcel:write" in refused.json()["error"]["message"]
+
+
+def test_other_provider_tokens_are_no_api_credential(server: Server, owner: Browser, people):
+    # Somebody `corp` signs in, so only its having no command line refuses them.
+    colleague = people("Corp Colleague", unique_email("Corp", "corp.example"), provider="corp")
+    test = server.idp.tenants["test"]
+    # Each would do but for the one thing, and the log says it was that.
+    others = {
+        "issued to another client": owner.cli_token(client_id="parcel-functional"),
+        "audience is not accepted": owner.cli_token(aud="parcel-mcp"),
+        "a machine's token": owner.cli_token(gty="client_credentials"),
+        "token has expired": owner.cli_token(exp=1),
+        "token type is not accepted": owner.cli_token(typ="JWT"),  # as an ID token is typed
+        "no command-line client at its issuer": colleague.cli_token(
+            provider="corp", client_id=test.cli_client_id, aud=test.audience
+        ),
+    }
+    for reason, token in others.items():
+        before = len(server.log_path.read_text())
+        with server.client(token) as bearer:
+            refused = bearer.get("/api/v1/me")
+        assert refused.status_code == 401, reason
+        log = server.log_path.read_text()
+        [line] = [l for l in log[before:].splitlines() if "access token refused" in l]
+        assert reason in line, line
+        assert token not in log, reason
+    # The provider's own ID token, wrong in its audience and client as well.
     id_token = server.idp.id_token(sub="someone", email=owner.email, email_verified=True)
     with server.client(id_token) as jwt_bearer:
         refused = jwt_bearer.get("/api/v1/me")
@@ -347,6 +400,18 @@ def test_api_bearers_are_parcel_tokens_only(server: Server, owner: Browser):
     assert "pcl_" in refused.json()["error"]["message"]
     with server.client("pcl_" + "x" * 32) as forged:
         assert forged.get("/api/v1/me").status_code == 401
+
+
+def test_an_old_tokens_use_is_logged(server: Server, owner: Browser):
+    secret = owner.token()
+    [token] = owner.get("/api/v1/tokens").json()["tokens"]
+    with server.client(secret) as agent:
+        agent.headers["User-Agent"] = "old-agent/1.0"
+        assert agent.get("/api/v1/me").status_code == 200
+    log = server.log_path.read_text()
+    [line] = [l for l in log.splitlines() if "old token used" in l and token["id"] in l]
+    assert "old-agent/1.0" in line, line
+    assert secret not in log
 
 
 def test_logout_and_logout_everywhere(server: Server):

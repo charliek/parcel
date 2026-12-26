@@ -3,8 +3,9 @@
 use anyhow::Result;
 
 use crate::cli::{ConfigCommand, SkillCommand, SkillInstallArgs};
-use crate::config::{self, ServerSource, Settings, TokenSource};
+use crate::config::{self, ServerSource, Settings};
 use crate::output;
+use crate::sign_in::SignIn;
 use crate::skill;
 
 pub fn skill(command: Option<SkillCommand>) -> Result<()> {
@@ -54,16 +55,10 @@ pub fn config(mut settings: Settings, command: ConfigCommand) -> Result<()> {
                 ServerSource::Profile => "from the profile",
                 ServerSource::Default => "default",
             };
-            let token = match settings.token_source {
-                TokenSource::Env => "set (from PARCEL_TOKEN)".to_string(),
-                TokenSource::Profile => "set (saved in the profile)".to_string(),
-                TokenSource::None => match &settings.token_server_mismatch {
-                    Some(other) => {
-                        format!("not set for this server (profile is logged in to {other})")
-                    }
-                    None => "not set (run `parcel login`)".to_string(),
-                },
-            };
+            let mut login = login_state(&settings)?;
+            if settings.env_token.is_some() {
+                login = format!("PARCEL_TOKEN, sent as it is (without it: {login})");
+            }
             let mut profiles: Vec<&str> = settings
                 .config
                 .profiles
@@ -75,7 +70,7 @@ pub fn config(mut settings: Settings, command: ConfigCommand) -> Result<()> {
             }
             profiles.sort_unstable();
             output::print(&format!(
-                "profile:  {}\nserver:   {} ({server_from})\ntoken:    {token}\nconfig:   {}\nprofiles: {}\n",
+                "profile:  {}\nserver:   {} ({server_from})\nlogin:    {login}\nconfig:   {}\nprofiles: {}\n",
                 settings.profile,
                 settings.server_display(),
                 settings.store.path().display(),
@@ -85,25 +80,55 @@ pub fn config(mut settings: Settings, command: ConfigCommand) -> Result<()> {
         ConfigCommand::SetServer { url } => {
             let server = config::parse_server(&url)?;
             let display = config::server_string(&server);
-            let mut profile = settings.profile_entry();
-            let previous = profile
-                .server
-                .clone()
-                .unwrap_or_else(|| config::DEFAULT_SERVER.to_string());
             let mut note = String::new();
-            // A token only works on the server that issued it.
-            if profile.token.is_some() && previous != display {
-                profile.token = None;
-                note = format!(
-                    "Removed the saved token for {previous}; run `parcel login` to sign in to {display}.\n"
-                );
+            settings.update_profile(|profile| {
+                // An older parcel's token only works on the server that issued it.
+                let previous = profile.server.take();
+                let previous =
+                    config::parse_server(previous.as_deref().unwrap_or(config::DEFAULT_SERVER));
+                let previous = previous.ok();
+                if previous.as_ref() != Some(&server) && profile.token.take().is_some() {
+                    let from =
+                        previous.map_or("another server".into(), |p| config::server_string(&p));
+                    note = format!("Removed the API token an older parcel saved for {from}.\n");
+                }
+                profile.server = Some(display.clone());
+            })?;
+            settings.server = server;
+            // Logins are kept per server: the one at the previous server stays.
+            if !settings.has_login() {
+                note.push_str(&format!(
+                    "Run `{}` to sign in to {display}.\n",
+                    settings.login_command_here()
+                ));
             }
-            profile.server = Some(display.clone());
-            settings.save_profile(profile)?;
             output::print(&format!(
                 "Profile {:?} now uses {display}\n{note}",
                 settings.profile
             ))
         }
     }
+}
+
+/// Whose login this profile has at this server, and from where. Never a token.
+fn login_state(settings: &Settings) -> Result<String> {
+    if settings.has_login() {
+        return Ok(match SignIn::of(settings)?.details() {
+            Ok(Some(login)) => {
+                let account = &login.account;
+                let who = account.email.as_ref().unwrap_or(&account.subject);
+                format!("{who}, signed in at {}", login.config.issuer())
+            }
+            Ok(None) => format!("none (run `{}`)", settings.login_command()),
+            Err(why) => format!("unusable: {}", output::printable(&format!("{why:#}"))),
+        });
+    }
+    let why = if settings.has_old_token() {
+        "; the API token an older parcel saved is no longer used".into()
+    } else if let Some(other) = settings.logged_in_elsewhere() {
+        format!("; this profile is logged in to {other}")
+    } else {
+        String::new()
+    };
+    Ok(format!("none (run `{}`{why})", settings.login_command()))
 }

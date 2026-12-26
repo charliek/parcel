@@ -9,7 +9,7 @@ use sqlx::PgPool;
 use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
 
-use crate::auth::oidc::Provider;
+use crate::auth::provider::Provider;
 use crate::config::Config;
 use crate::storage::{self, BlobStore};
 use crate::{content, db};
@@ -23,9 +23,6 @@ pub struct AppState {
     /// Immutable blob bytes keyed by SHA-256, weighed by size. Content
     /// addressing means an entry can never go stale.
     pub blob_cache: moka::future::Cache<String, Bytes>,
-    /// For OIDC providers: never follows redirects, so a provider endpoint
-    /// can't bounce a code exchange or userinfo call somewhere else.
-    pub oidc_http: reqwest::Client,
     /// Sign-in providers, in config order. Built once: each caches its
     /// discovery document and keys.
     pub providers: Arc<Vec<Provider>>,
@@ -58,19 +55,21 @@ impl AppState {
         http: reqwest::Client,
         blobs: Arc<dyn BlobStore>,
     ) -> Self {
-        let providers = Arc::new(
-            config
-                .providers
-                .iter()
-                .cloned()
-                .map(Provider::new)
-                .collect(),
-        );
+        // Never follows redirects, so a provider endpoint can't bounce a code
+        // exchange or userinfo call somewhere else.
         let oidc_http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("building the OIDC HTTP client");
+        let providers = config
+            .providers
+            .iter()
+            .map(|p| {
+                let callback = config.auth_callback_url(&p.id);
+                Provider::new(p.clone(), callback, oidc_http.clone())
+            })
+            .collect();
         let blob_cache = moka::future::Cache::builder()
             .max_capacity(config.blob_cache_max_bytes)
             .weigher(|_key: &String, value: &Bytes| u32::try_from(value.len()).unwrap_or(u32::MAX))
@@ -83,8 +82,7 @@ impl AppState {
             http,
             blobs,
             blob_cache,
-            oidc_http,
-            providers,
+            providers: Arc::new(providers),
             upload_permits,
             helper,
             index_tasks: TaskTracker::new(),
