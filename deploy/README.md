@@ -142,9 +142,72 @@ and reach the service as `AUTH_<ID>_CLIENT_SECRET` through `secretKeyRef`,
 like `DATABASE_URL`. A person who signs in through two providers with the
 same email is one Parcel user. Removing someone at the provider ends their
 access when their session lapses (`PARCEL_SESSION_TTL_SECS`, default 7 days;
-shorten it for work setups) and pauses their API tokens after
+shorten it for work setups), ends their command-line login when its access
+token does (minutes), and pauses their API tokens after
 `PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS`. To cut someone off at once:
 `UPDATE users SET disabled_at = now() WHERE lower(email) = '…';`.
+
+## Command-line sign-in
+
+`parcel login` signs people in at the provider, with a second client there, and
+the API takes that client's access tokens (PLAN.md, "A command line's access
+tokens"). Per provider:
+
+| Setting | Value |
+|---|---|
+| `AUTH_<ID>_CLI_CLIENT_ID` | the command line's own public client. Production: `parcel-cli` |
+| `AUTH_<ID>_CLI_AUDIENCE` | the `aud` of its access tokens. Production: `parcel` |
+| `AUTH_<ID>_CLI_SCOPES` | default `openid offline_access email profile parcel:read parcel:write` |
+| `AUTH_<ID>_CLI_REVOKES_ONE` | default `true` for `slauth`, else `false` |
+
+The first two turn it on, together. `cloud-run-service.yaml` sets them for
+slauth and `prox.yaml` for the local stack; unsetting both turns it off, and
+`pcl_` tokens are unaffected either way.
+
+At the provider the client is public, with the authorization code flow and PKCE,
+the redirect `http://127.0.0.1/callback` (on any port), refresh tokens, access
+tokens typed `at+jwt` for the audience above, and the scopes `parcel:read` and
+`parcel:write`. The device grant is used when offered. slauth registers
+`parcel-cli` (from `v2026.12.26` in production; a local slauth needs it too).
+Keycloak needs a version that can type its access tokens `at+jwt`
+(26.8.4 tried; [dev/keycloak](../dev/keycloak/README.md)). Okta has not been
+tried.
+
+**The server refuses to start**, naming the setting, when:
+
+- one of `_CLI_CLIENT_ID` and `_CLI_AUDIENCE` is set without the other;
+- any `_CLI_*` is set with `AUTH_MODE=dev`;
+- the command line's client is the web app's, or two providers with a command
+  line share an issuer;
+- the audience is `<app origin>/mcp`;
+- the client id has a space or a character outside ASCII;
+- `_CLI_SCOPES` lacks `openid` or `parcel:read` (`parcel login` checks the
+  account with it);
+- `AUTH_<ID>_RESOURCE` is at another address than `PARCEL_APP_ORIGIN`: the
+  command line would refuse to sign in.
+
+A provider with none of this set keeps the web-only rules.
+
+### Release order
+
+1. The provider has the client (slauth: it does).
+2. The server release that sets the two settings. It takes a command line's
+   tokens and `pcl_` tokens both, so released CLIs keep working. Its production
+   smoke counts only if the report lists `signin.cli`.
+3. Then the CLI release (parcel 0.3.0: Homebrew, apt, pacman, both plugins), and
+   on each machine an upgrade and `parcel login`.
+
+`pcl_` tokens are ended by a later server release, not by this one.
+
+### Going back
+
+- **The server:** move traffic to the previous revision ([Rollback](#rollback)).
+  Web sessions keep working. A CLI that signed in the new way is refused (exit 3)
+  until the server is forward again, and keeps its login; meanwhile the older CLI
+  works, after its own `parcel login` if 0.3.0 has signed in on that machine.
+  Narrower: unset the two `AUTH_SLAUTH_CLI_*` settings.
+- **The CLI:** install the older version again and run its `parcel login`. This
+  works only while the server still takes `pcl_` tokens.
 
 ### The slauth client key
 
@@ -291,8 +354,13 @@ smoke, on the vendored kit (`scripts/slsmoke.py`). It is part of
 `/deploy_app`; no workflow runs it. The convention is
 [stridelabs-ai/slauth `docs/smoke-convention.md`](https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-convention.md).
 
-Tiers: build, health, anon, signin (parcel's own `/auth/login`), mcp (the
-connector `parcel-claude-code`), pat (parcel's `pcl_` API token), write, logs.
+Tiers: build, health, anon, signin (parcel's own `/auth/login`, and the command
+line's client `parcel-cli`), mcp (the connector `parcel-claude-code`), pat
+(parcel's `pcl_` API token), write, logs. `signin.cli` signs the smoke user in as
+`parcel-cli`, asks `/api/v1/me` and revokes; in production two controls check
+that this token is refused at `/mcp` and a connector's at the API. They are left
+out on a tag older than `CLI_SINCE`. The local smoke needs a local slauth that
+has `parcel-cli`.
 The write tier publishes a private one-file page titled `smoke-<run id>`,
 fetches it from the content origin, adds a version, then deletes it and
 confirms it is gone. Left behind: at most two content-addressed blobs, until

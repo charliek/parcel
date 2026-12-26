@@ -31,6 +31,8 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    (`docker compose up -d`, `prox up -d`, slauth up) must be running this
    release's commit. In the main checkout run `scripts/smoke.py local --tag <TAG>`.
    - Exit 0 is required. Exit 1 stops the deploy.
+   - `signin.cli` signs in as `parcel-cli`, so the local slauth must have that
+     client; parcel's settings for it are in `prox.yaml`.
    - Exit 3, no local stack, or a stack on a different commit: say so and let
      the owner decide.
    - Never start or restart a stack in another repo's checkout (slauth's).
@@ -174,7 +176,7 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    **The rollback is held** when that finds `database error SQLSTATE 53000
    (insufficient resources)` (a plan quota) or `database error SQLSTATE 53100
    (insufficient resources)` (storage), every `FAIL` is one the database can
-   explain (`health.ready`, `signin.session`, `mcp.whoami`, `pat.me`,
+   explain (`health.ready`, `signin.session`, `signin.cli`, `mcp.whoami`, `pat.me`,
    `write.page`, `cleanup.page`, `cleanup.session`), and no line in the window
    shows another cause for one of them (another SQLSTATE, a
    blob storage error, a refused sign-in or token). Timeouts and
@@ -202,6 +204,11 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
 
 8. **Report result**:
    - Image tag deployed
+   - Whether the report lists `signin.cli`. It and its two controls
+     (`signin.control.*`) run only on a tag at or after `CLI_SINCE` in
+     `scripts/smoke.py`. **For the first release that takes a command line's
+     token, a pass without `signin.cli` in the report doesn't count:** say so, and
+     that the tag is earlier than `CLI_SINCE`, which is then to be corrected.
    - New Cloud Run revision name
    - The smoke's `RESULT` lines and its JSON path, as the kit prints it (in
      `~/.local/state/slsmoke/parcel/`)
@@ -250,6 +257,11 @@ The convention: https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-con
   ("Database limit", step 7).
 - If the smoke exits 2 for a missing or wrong-mode `smoke-users.toml`, the kit
   prints the fix. Only the owner creates that file (`deploy/README.md`, "Smoke").
+- If `signin.cli` fails at slauth (an unknown client or redirect, or
+  `invalid_target`), slauth's registry lacks `parcel-cli` or parcel's API
+  resource for that environment. If slauth issues the token and parcel answers
+  401 or 403, check `AUTH_SLAUTH_CLI_CLIENT_ID` and `_AUDIENCE` on the service
+  (`deploy/cloud-run-service.yaml`).
 - If `pat.me` is `NOTRUN` with code `pat`, the token was refused and parcel
   either no longer lists it, says it is paused, or the token list couldn't be
   read. Report the printed cause. When the token is revoked or paused, the

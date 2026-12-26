@@ -13,10 +13,11 @@ Parcel turns an HTML page (plus any supporting files) into a URL that renders it
 parcel whoami        # exit 0 = signed in; exit 3 = not logged in
 ```
 
-- **Exit 3 (not logged in):** ask the user to run `parcel login` in their own terminal. It opens a browser and waits for them to approve a code, so **do not run it yourself**. Continue once `parcel whoami` succeeds.
-- **Exit 3 with `this token is paused: sign in to Parcel on the web (<url>)`:** the user hasn't signed in to the web app for a while (by default tokens pause after 30 days without one). Ask them to open that URL and sign in; the same token then works again, no new `parcel login` needed.
+- **Exit 3 (not logged in):** ask the user to run `parcel login` in their own terminal. They have to sign in themselves, so **do not run it yourself**, with any flags, and above all from a shell that has no terminal. Continue once `parcel whoami` succeeds. A newly upgraded CLI may ask for this once more.
+- **Exit 3 saying `PARCEL_TOKEN was refused`:** the token in that environment variable no longer works. Ask the user to unset it and run `parcel login`.
+- **Exit 3 with `this token is paused: sign in to Parcel on the web (<url>)`:** an API token, and the user hasn't signed in to the web app for a while. Ask them to open that URL and sign in; the same token then works again.
 - **`parcel: command not found`:** ask the user to install it (`brew install charliek/tap/parcel`, or the `parcel` package from the charliek apt repository). Refresh this skill with the installer that provided it. For a CLI-managed copy, rerun `parcel skill install` with the original scope and link flags after upgrading.
-- Never print or echo a token, and never put one on a command line. The CLI reads the saved login (or `PARCEL_TOKEN` from the environment) by itself.
+- Never print or echo a token, never put one on a command line, and don't open the CLI's saved logins. The CLI reads the saved login (or `PARCEL_TOKEN` from the environment) by itself.
 
 ## When to publish
 
@@ -211,9 +212,9 @@ Some servers turn public links off: `public links are turned off on this server`
 | Open in the user's browser | `parcel open <ref>` |
 | Comments | `parcel comments list\|add\|reply\|resolve\|reopen\|delete <ref> …` |
 | A page's data | `parcel data list\|get\|set\|update\|delete\|clear <ref> …` |
-| Show config (server, profile, token set?) | `parcel config show` |
+| Show config (server, profile, login) | `parcel config show` |
 
-`--json` prints the server's JSON response verbatim for `whoami`, `publish`, `list` (and `list --shared`), `info`, `update`, `tag`, `archive`, `unarchive`, `tags rename|delete`, `versions`, `restore`, `shares`, `share`/`unshare` (the shares afterwards), `comments list|add|reply` and `data list|get|set|update`; `tags`, `link`, `open` and `handle` print JSON the CLI builds (shapes in references/cli.md). Exit codes: `0` ok, `1` error, `2` bad arguments, `3` not logged in or token rejected (or paused), `4` not found (a private parcel also looks like this to anyone it isn't shared with, signed in or not). Errors print as `error: <message>` on stderr.
+`--json` prints the server's JSON response verbatim for `whoami`, `publish`, `list` (and `list --shared`), `info`, `update`, `tag`, `archive`, `unarchive`, `tags rename|delete`, `versions`, `restore`, `shares`, `share`/`unshare` (the shares afterwards), `comments list|add|reply` and `data list|get|set|update`; `tags`, `link`, `open` and `handle` print JSON the CLI builds (shapes in references/cli.md). Exit codes: `0` ok, `1` error, `2` bad arguments, `3` not logged in, or the server refused the login or token, `4` not found (a private parcel also looks like this to anyone it isn't shared with, signed in or not). Errors print as `error: <message>` on stderr.
 
 ## References
 

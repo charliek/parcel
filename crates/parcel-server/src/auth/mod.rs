@@ -4,8 +4,8 @@
 //!
 //! * a web session cookie, issued by a sign-in's callback (see [`provider`]
 //!   and [`cookie`]) — the web app;
-//! * a parcel API token (`pcl_…`) — a CLI that signed in through parcel's own
-//!   device flow, and agents;
+//! * a parcel API token (`pcl_…`) — an older CLI that signed in through
+//!   parcel's own device flow, and scripts that send one;
 //! * an access token a sign-in provider issued to the command line's client
 //!   there (see [`bearer`]) — a CLI that signed in at the provider;
 //! * under `AUTH_MODE=dev`, no credential at all — a fixed local user.

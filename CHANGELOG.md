@@ -35,8 +35,20 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   `cli-sign-in`.
 - The server logs `old token used`, with the token's id and the caller's user
   agent, each time a `pcl_` token is used, on the API and at `/mcp`.
+- The production and local service settings turn command-line sign-in on at
+  slauth (`parcel-cli`, audience `parcel`).
+- The post-deploy smoke signs in as `parcel-cli` too (`signin.cli`), and in
+  production checks that this token is refused at `/mcp` and a connector's at the
+  API.
+- The local Keycloak realm has a `parcel-cli` client, and its image is 26.8.4
+  (26.1.4 can't type access tokens `at+jwt`). Recreate the container:
+  `docker compose rm -sf keycloak`.
 
 ### Changes
+- With command-line sign-in on, the server also refuses to start with an
+  `AUTH_<ID>_RESOURCE` at another address than `PARCEL_APP_ORIGIN`, or with
+  `AUTH_<ID>_CLI_SCOPES` without `parcel:read`: no one could sign in with either.
+- The web app's CLI setup and Tokens pages describe the new sign-in.
 - The command line keeps its logins in `credentials/` in its config directory, one
   file per profile and server, and no longer uses the `token` in `config.toml`. A
   successful `parcel login` removes that token from the file but doesn't revoke

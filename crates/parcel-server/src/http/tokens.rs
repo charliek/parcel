@@ -1,4 +1,4 @@
-//! `/api/v1/tokens` — `pcl_…` API tokens for the CLI and agents.
+//! `/api/v1/tokens` — `pcl_…` API tokens, for older CLIs and scripts.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -109,7 +109,7 @@ async fn create_token(
     delete,
     path = "/tokens/current",
     tag = "tokens",
-    description = "Revoke the API token this request is authenticated with (`parcel logout`).",
+    description = "Revoke the API token this request is authenticated with (an older `parcel logout`).",
     security(("bearer" = [])),
     responses(
         (status = 204, description = "Revoked"),

@@ -4475,7 +4475,7 @@
     },
     "/api/v1/tokens/current": {
       "delete": {
-        "description": "Revoke the API token this request is authenticated with (`parcel logout`).",
+        "description": "Revoke the API token this request is authenticated with (an older `parcel logout`).",
         "operationId": "revoke_current_token",
         "responses": {
           "204": {
@@ -4589,11 +4589,11 @@
       "name": "data"
     },
     {
-      "description": "API tokens for the CLI and agents.",
+      "description": "API tokens, for older CLIs and scripts.",
       "name": "tokens"
     },
     {
-      "description": "The CLI's device login flow.",
+      "description": "The device login flow of older CLIs.",
       "name": "device"
     }
   ]

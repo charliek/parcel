@@ -1,6 +1,5 @@
 import { Bot, KeyRound, LogIn, Package, Upload } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import { CodeBlock } from '@/components/common/CodeBlock';
 import { AppShell, PageHeader } from '@/components/layout/AppShell';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -83,8 +82,15 @@ export function CliPage() {
         <Step icon={LogIn} title="2. Sign in">
           <CodeBlock code={`parcel login --server ${origin}`} label="login command" />
           <Prose>
-            The CLI shows a short code and opens <Code>{origin}/device</Code>, where you approve the
-            login. It works over SSH too: open the link on any device where you're signed in.
+            Your browser opens so you can sign in. The CLI then shows which account that was and
+            asks before using it. Do this once on each machine: the login renews itself as you use
+            it, and <Code>parcel logout</Code> ends it. Versions before 0.3 open a page here
+            instead, where you approve a short code.
+          </Prose>
+          <Prose>
+            On a machine without a browser, over SSH for example, run the same command in a terminal
+            there. It shows an address to open on any other device, and then either a short code to
+            type or a prompt to paste back the address your browser ended on.
           </Prose>
         </Step>
 
@@ -109,13 +115,15 @@ export function CliPage() {
 
         <Step icon={KeyRound} title="Scripts and CI">
           <Prose>
-            Create a token on the{' '}
-            <Link className="text-primary hover:underline" to="/tokens">
-              Tokens
-            </Link>{' '}
-            page and pass it in the environment instead of running <Code>parcel login</Code>:
+            A script or an agent on a machine where you have run <Code>parcel login</Code> uses your
+            login, so there is nothing more to set up. An agent can't sign in for you: it should ask
+            you to run <Code>parcel login</Code>.
           </Prose>
-          <CodeBlock code="PARCEL_TOKEN=pcl_… parcel publish report.html" label="token example" />
+          <Prose>
+            A login is for people and their machines: there is none to give a CI job yet.{' '}
+            <Code>PARCEL_TOKEN</Code>, when set, is sent as it is in place of the login, and is
+            never renewed.
+          </Prose>
         </Step>
       </div>
     </AppShell>

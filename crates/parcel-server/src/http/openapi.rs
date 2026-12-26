@@ -49,8 +49,8 @@ use crate::state::AppState;
         (name = "comments", description = "Feedback threads pinned to spots on a parcel's page."),
         (name = "data", description = "JSON data a parcel keeps between visits: readable by its \
             viewers, writable by its owner."),
-        (name = "tokens", description = "API tokens for the CLI and agents."),
-        (name = "device", description = "The CLI's device login flow."),
+        (name = "tokens", description = "API tokens, for older CLIs and scripts."),
+        (name = "device", description = "The device login flow of older CLIs."),
     )
 )]
 struct ApiDoc;

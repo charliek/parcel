@@ -167,7 +167,8 @@ pub(super) async fn cli_user(
     };
 
     // Whatever is wrong with discovery, a mistyped issuer included, isn't the
-    // token's fault: a 401 would have the command line drop a good sign-in.
+    // token's fault: a 401 would have the command line renew a good sign-in,
+    // then say it was refused and to log in again.
     let keys_at = provider
         .web
         .jwks_uri()

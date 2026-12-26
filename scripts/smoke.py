@@ -5,9 +5,16 @@ vendored kit (`scripts/slsmoke.py`, pinned by `scripts/slsmoke.pin`; never edit 
     scripts/smoke.py <local|production> [--tag <release tag>] ...   (--help for the rest)
 
 Tiers: build, health, anon, signin (session shape: parcel's own `/auth/login` with its
-client `parcel`), mcp (the connector `parcel-claude-code`), pat (parcel's own `pcl_` API
-token, the credential field `token`), write, logs. The web sign-in runs before
-`mcp`, which refuses an identity that has never signed in on the web.
+client `parcel`; the command line's shape: `parcel-cli` on a loopback redirect, its token
+at `/api/v1/me`, revoked at the end), mcp (the connector `parcel-claude-code`), pat
+(parcel's own `pcl_` API token, the credential field `token`), write, logs. The web
+sign-in runs before `mcp`, which refuses an identity that has never signed in on the web.
+
+`signin.cli` and its two controls (that token is refused at `/mcp`, and a connector's at
+the API) start with the first release that takes a command line's token: a smoke of an
+older one, after a rollback, leaves them out. The kit has no tier for a command line, so
+they are `signin` checks. That release's smoke counts only if its report lists
+`signin.cli`.
 
 No feature tier: parcel's core job, publishing a page and serving it from the sandboxed
 content origin, is the `write` tier, and nothing in parcel is billable.
@@ -30,8 +37,8 @@ https://parcel.local.stridelabs.ai (Vite, which proxies /api, /auth/ and /mcp), 
 origin at https://parcelcontent.local.stridelabs.ai, and the backend directly at
 https://parcelapi.local.stridelabs.ai, where `/version` and `/health/ready` are reached
 because Vite doesn't forward them. It leaves out build.digest and logs.errors (no Cloud
-Run), health.spa (the Vite dev server serves no built `/assets/`), and anon.mcp and the
-whole mcp tier: parcel's MCP server needs an https app origin without a port and
+Run), health.spa (the Vite dev server serves no built `/assets/`), the two controls of
+signin.cli (they need `/mcp`), and anon.mcp and the whole mcp tier: parcel's MCP server needs an https app origin without a port and
 .env.example leaves it off locally, so the mcp tier is proved against the kit's fakes
 (scripts/smoke_test.py) and first runs for real in production. For a stack not under prox,
 these override the local profile only (read from the environment, `local` only):
@@ -48,8 +55,8 @@ disables a user, so this step is the owner's. After disabling the user at slauth
 sessions and refuse its tokens in parcel's production (Neon) database:
   UPDATE users SET disabled_at = now(), session_epoch = session_epoch + 1
    WHERE email = '<smoke email>';
-which ends its 7-day web session and refuses every `pcl_` token it holds
-(crates/parcel-server/src/auth/mod.rs). Then replace the user, and delete what it made.
+which ends its 7-day web session and refuses every `pcl_` token it holds and every
+access token a provider gave it (crates/parcel-server/src/auth/mod.rs). Then replace the user, and delete what it made.
 
 Rollback: the ROLLBACK declaration below, and the "Rollback" section of deploy/README.md.
 """
@@ -76,6 +83,15 @@ ADOPTED = "v2026.12.21"
 
 CLIENT = "parcel"  # parcel's first-party web client at slauth
 CONNECTOR = "parcel-claude-code"  # its registry connector (loopback redirect)
+CLI_CLIENT = "parcel-cli"  # its command line's own public client (loopback redirect)
+# What `parcel login` asks for (config.rs, DEFAULT_CLI_SCOPES), and the `aud` that
+# AUTH_SLAUTH_CLI_AUDIENCE demands of it.
+CLI_SCOPE = "openid offline_access email profile parcel:read parcel:write"
+CLI_AUDIENCE = "parcel"
+# The first release that takes a command line's token. A guess, as ADOPTED was: if that
+# release's tag turns out earlier than this, these checks are silently left out, so its
+# report is read for `signin.cli`.
+CLI_SINCE = "v2026.12.26"
 MCP_SCOPE = "openid parcel:read"  # whoami needs only read; no offline_access
 # `__Host-` on an https origin, plain on http (crates/parcel-server/src/auth/cookie.rs).
 SESSION_COOKIES = ("__Host-parcel_session", "parcel_session")
@@ -253,6 +269,23 @@ def sign_in_web(run) -> None:
         run.fail("GET /api/v1/me (session) answered for another identity")
 
 
+def with_token_alone(run) -> dict:
+    """Headers for a request answered on its bearer token alone: a cookie of our own in
+    place of the jar's, which holds the web session by now, so that a server that fell
+    back to the session couldn't pass for one that took the token."""
+    return {"Cookie": run.bind("parcel_session=none", run.url), **JSON_ACCEPT}
+
+
+def connector_tokens(run):
+    """The connector's tokens, authorized once a run (the signin tier's control and the
+    mcp tier both use them)."""
+    if "mcp_tokens" not in run.state:
+        run.state["mcp_tokens"] = run.slauth.authorize_connector(
+            CONNECTOR, run.url + "/mcp", MCP_SCOPE, app="parcel"
+        )
+    return run.state["mcp_tokens"]
+
+
 def me_with_token(run, value: str):
     """GET /api/v1/me with a `pcl_` token, bound to parcel's origin only."""
     return run.call(
@@ -346,8 +379,9 @@ APP = slsmoke.App(
     rollback=ROLLBACK,
     setup=setup,
     impact={
+        "signin": "users or `parcel login` can't sign in, or a token works where it mustn't",
         "write": "users can't publish or update pages in parcel, or their pages don't serve",
-        "pat": "the parcel CLI's and agents' API tokens stop working",
+        "pat": "older CLIs' and scripts' API tokens stop working",
     },
     # Never a content path: a content URL's path holds a capability (content/token.rs).
     routes=(
@@ -462,12 +496,64 @@ def signin_session(run):
     )
 
 
+@APP.check("signin.cli", tier="signin", since=CLI_SINCE)
+def signin_cli(run):
+    """`parcel login` as slauth and the server see it. The kit revokes the refresh token
+    in `cleanup.revoke`."""
+    tokens = run.slauth.authorize_token(
+        CLI_CLIENT,
+        f"http://127.0.0.1:{53900 + secrets.randbelow(300)}/callback",
+        run.env.url + "/api",  # the declared origin's, as in sign_in_web
+        CLI_SCOPE,
+        audience=CLI_AUDIENCE,
+    )
+    if not {"parcel:read", "parcel:write"} <= tokens.scope:
+        run.fail("parcel-cli's token lacks parcel:read or parcel:write")
+    answer = run.call(
+        "GET", "/api/v1/me", bearer=tokens.access, headers=with_token_alone(run)
+    )
+    body = run.expect(answer, 200, what="GET /api/v1/me (command-line token)")
+    if not same_email(body.obj("GET /api/v1/me").get("email"), run):
+        run.fail("GET /api/v1/me: the command-line token answers for another identity")
+    run.state["cli_tokens"] = tokens  # for the control: only a token the API takes
+    run.pass_("signed in as parcel-cli, then GET /api/v1/me with its token")
+
+
+@APP.check(
+    "signin.control.cli-mcp", tier="signin", profiles=("production",), since=CLI_SINCE
+)
+def signin_control_cli_mcp(run):
+    tokens = run.get("cli_tokens")
+    answer = run.call(
+        "POST",
+        run.url + "/mcp",
+        bearer=tokens.access,
+        json=MCP_INITIALIZE,
+        headers=MCP_HEADERS,
+        origin=False,
+    )
+    run.expect(answer, 401, what="POST /mcp (the command line's token)")
+    run.pass_("the command line's token is refused at /mcp")
+
+
+@APP.check(
+    "signin.control.connector-api",
+    tier="signin",
+    profiles=("production",),
+    since=CLI_SINCE,
+)
+def signin_control_connector_api(run):
+    tokens = connector_tokens(run)
+    answer = run.call(
+        "GET", "/api/v1/me", bearer=tokens.access, headers=with_token_alone(run)
+    )
+    run.expect(answer, 401, what="GET /api/v1/me (the connector's token)")
+    run.pass_("the connector's token is refused at the API")
+
+
 @APP.check("mcp.whoami", tier="mcp", profiles=("production",))
 def mcp_whoami(run):
-    tokens = run.slauth.authorize_connector(
-        CONNECTOR, run.url + "/mcp", MCP_SCOPE, app="parcel"
-    )
-    run.state["mcp_tokens"] = tokens
+    tokens = connector_tokens(run)
     client = run.mcp(run.url + "/mcp", tokens.access)
     client.initialize()
     if "whoami" not in client.tools_list():

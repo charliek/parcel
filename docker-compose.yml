@@ -30,7 +30,8 @@ services:
   # Optional second sign-in provider for trying multi-provider setups:
   # `docker compose --profile keycloak up -d keycloak`. See dev/keycloak/.
   keycloak:
-    image: quay.io/keycloak/keycloak:26.1.4
+    # 26.1 can't type an access token `at+jwt`, which `parcel login` needs.
+    image: quay.io/keycloak/keycloak:26.8.4
     container_name: parcel-keycloak
     profiles: ["keycloak"]
     command: start-dev --import-realm

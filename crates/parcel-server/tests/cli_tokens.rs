@@ -5,6 +5,7 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -436,37 +437,51 @@ async fn each_providers_command_line_is_its_own() {
 }
 
 /// Whatever keeps the provider's keys from being read, the token may be good:
-/// a 401 would have the command line drop the sign-in.
+/// a 401 would have the command line renew a good sign-in and then call it refused.
 #[tokio::test]
 async fn a_provider_that_cant_be_asked_is_a_503() {
-    let answer = |status: u16, body: &'static str| {
-        ResponseTemplate::new(status).set_body_raw(body, "application/json")
-    };
-    let mut enc: Value = serde_json::from_str(TestKey::primary().jwks_json()).unwrap();
+    let unreadable = || ResponseTemplate::new(200).set_body_raw("<html>", "application/json");
+    let keys: Value = serde_json::from_str(TestKey::primary().jwks_json()).unwrap();
+    let mut enc = keys.clone();
     enc["keys"][0]["use"] = json!("enc");
     let discovery = "/.well-known/openid-configuration";
     let pool = migrated_pool().await;
-    for (what, at, response) in [
-        ("discovery is down", discovery, answer(500, "{}")),
-        ("discovery is missing", discovery, answer(404, "{}")),
-        ("discovery is unreadable", discovery, answer(200, "<html>")),
-        ("the keys are down", "/jwks.json", answer(500, "{}")),
-        ("the keys are missing", "/jwks.json", answer(404, "{}")),
+    // A failing status comes with the document that would otherwise do, so
+    // only the status is wrong with it.
+    for (what, at, status, instead) in [
+        ("discovery is down", discovery, 500, None),
+        ("discovery is missing", discovery, 404, None),
+        (
+            "discovery is unreadable",
+            discovery,
+            200,
+            Some(unreadable()),
+        ),
+        ("the keys are down", "/jwks.json", 500, None),
+        ("the keys are missing", "/jwks.json", 404, None),
         (
             "the keys are unreadable",
             "/jwks.json",
-            answer(200, "<html>"),
+            200,
+            Some(unreadable()),
         ),
         (
             "the key is unusable",
             "/jwks.json",
-            ResponseTemplate::new(200).set_body_json(&enc),
+            200,
+            Some(ResponseTemplate::new(200).set_body_json(&enc)),
         ),
     ] {
         let app = TestApp::over(pool.clone(), cli_provider).await;
         Mock::given(method("GET"))
             .and(path(at))
-            .respond_with(response)
+            .respond_with(instead.unwrap_or_else(|| {
+                let document = match at {
+                    "/jwks.json" => keys.clone(),
+                    _ => common::discovery(&app.idp.uri()),
+                };
+                ResponseTemplate::new(status).set_body_json(document)
+            }))
             .with_priority(1)
             .mount(&app.idp)
             .await;
@@ -494,12 +509,21 @@ async fn a_provider_that_cant_be_asked_is_a_503() {
     );
 
     // The provider signs with a new key, seconds after its keys were fetched.
-    let app = TestApp::over(pool, cli_provider).await;
-    expect_status(get_me(&app, &good(&app, "sub-new")).await, StatusCode::OK).await;
-    let rotated = TestKey::secondary()
-        .mint_with_typ(Some("at+jwt"), &claims(&app.idp.uri(), "sub-new").build());
-    let r = get_me(&app, &rotated).await;
-    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    // The verifier won't fetch them again for 30 s of real time, so an attempt
+    // that took that long shows nothing and is made again.
+    for attempt in 1.. {
+        let app = TestApp::over(pool.clone(), cli_provider).await;
+        let started = Instant::now();
+        expect_status(get_me(&app, &good(&app, "sub-new")).await, StatusCode::OK).await;
+        let rotated = TestKey::secondary()
+            .mint_with_typ(Some("at+jwt"), &claims(&app.idp.uri(), "sub-new").build());
+        let status = get_me(&app, &rotated).await.status();
+        if started.elapsed() < Duration::from_secs(30) {
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            break;
+        }
+        assert!(attempt < 3, "no attempt finished inside the refetch floor");
+    }
 }
 
 /// A route's address with something plausible in each parameter.

@@ -245,7 +245,7 @@ pub async fn change_discovery(server: &MockServer, changes: Value) {
         .await;
 }
 
-fn discovery(issuer: &str) -> Value {
+pub fn discovery(issuer: &str) -> Value {
     serde_json::json!({
         "issuer": issuer,
         "authorization_endpoint": format!("{issuer}/authorize"),

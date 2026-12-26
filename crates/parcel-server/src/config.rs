@@ -18,6 +18,8 @@ use stridelabs_login::ConfigError;
 pub use stridelabs_observability::LogFormat;
 use url::{Host, Url};
 
+use crate::auth::SCOPE_READ;
+
 /// Deployment environment. Gates the dev-auth guard, Swagger UI, log format
 /// defaults and the content-signing-key requirement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -886,7 +888,18 @@ fn parse_providers<F: Fn(&str) -> Option<String>>(
                     if url.as_str() == r
                         && url.fragment().is_none()
                         && (url.scheme() == "https"
-                            || (url.scheme() == "http" && app_env == AppEnv::Development)) => {}
+                            || (url.scheme() == "http" && app_env == AppEnv::Development)) =>
+                {
+                    // The command line is told this value, and signs in for
+                    // nothing but the server it talks to.
+                    if cli.is_some() && url.origin() != app_origin.origin() {
+                        errs.push(
+                            var("RESOURCE"),
+                            "must be at PARCEL_APP_ORIGIN's address with command-line sign-in \
+                             on: the command line would refuse to sign in for another",
+                        );
+                    }
+                }
                 _ => {
                     usable = false;
                     errs.push(
@@ -1023,10 +1036,17 @@ fn parse_cli<F: Fn(&str) -> Option<String>>(
             "must not be the MCP server's address: its tokens are not the API's",
         );
     }
+    let scopes = get("CLI_SCOPES").unwrap_or_else(|| DEFAULT_CLI_SCOPES.to_string());
+    if !scopes.split_whitespace().any(|s| s == SCOPE_READ) {
+        errs.push(
+            var("CLI_SCOPES"),
+            format!("must include {SCOPE_READ}: `parcel login` checks the account with it"),
+        );
+    }
     Some(CliConfig {
         client_id,
         audience,
-        scopes: get("CLI_SCOPES").unwrap_or_else(|| DEFAULT_CLI_SCOPES.to_string()),
+        scopes,
         revokes_one: env.parse(&var("CLI_REVOKES_ONE"), id == "slauth", errs),
     })
 }
@@ -1663,6 +1683,50 @@ NsudtpACJsGQkwrNEb6vZKa+aGtS0iDhU6Do9jv8fLjlmnpUBDUJa3kI\n\
         load(&pairs).unwrap();
         pairs[2].1 = client.1;
         refused(&pairs, client_id, "AUTH_KC_CLIENT_ID");
+    }
+
+    /// The command line refuses a resource at another address than the server
+    /// it talks to, so nobody could sign in with such a setting.
+    #[test]
+    fn a_resource_the_command_line_would_refuse_is_refused() {
+        const SETTING: &str = "AUTH_SLAUTH_RESOURCE";
+        let with = |resource: &str| {
+            let mut pairs = CLI_ON.to_vec();
+            pairs.push((SETTING, resource));
+            load(&pairs)
+        };
+        for other in [
+            "https://api.example/parcel",
+            "https://parcel.local.stridelabs.ai:8443/api",
+            "urn:parcel",
+        ] {
+            let err = with(other).unwrap_err().to_string();
+            assert!(err.contains(&format!("{SETTING}: ")), "{other}: {err}");
+        }
+        let err = with("https://api.example/parcel").unwrap_err().to_string();
+        assert!(err.contains("the command line would refuse"), "{err}");
+        // Without the command line the value is as good as it was.
+        load(&[(SETTING, "https://api.example/parcel")]).unwrap();
+        with("https://parcel.local.stridelabs.ai/api").unwrap();
+        with("https://parcel.local.stridelabs.ai/any/path").unwrap();
+    }
+
+    /// `parcel login` asks `GET /me` before it keeps a sign-in.
+    #[test]
+    fn command_line_scopes_need_read_and_not_write() {
+        let with = |scopes: &str| {
+            let mut pairs = CLI_ON.to_vec();
+            pairs.push(("AUTH_SLAUTH_CLI_SCOPES", scopes));
+            load(&pairs)
+        };
+        let err = with("openid offline_access parcel:write")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("AUTH_SLAUTH_CLI_SCOPES: must include parcel:read"),
+            "{err}"
+        );
+        with("openid parcel:read").unwrap();
     }
 
     /// In dev mode every request is one fixed person, whatever it carries.
