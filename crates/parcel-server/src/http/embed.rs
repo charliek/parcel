@@ -14,6 +14,8 @@
 
 use std::fmt::Write as _;
 
+use std::ops::RangeInclusive;
+
 use axum::extract::{OriginalUri, Request, State};
 use axum::http::header::{
     ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, LOCATION, REFERRER_POLICY,
@@ -206,14 +208,20 @@ fn address(parts: &Parts) -> Option<ParcelRef> {
 
     let written = parsed.viewer_path()?;
     let same = written.eq_ignore_ascii_case(path.strip_suffix('/').unwrap_or(path));
-    let version_is_plain = match (&parsed.target, parsed.version) {
+    let version_in_range = parsed.version.is_none_or(|v| VERSIONS.contains(&v));
+    let version_is_plain = match parsed.target {
         // The path carries it, and an id address ignores `?v=`, as the viewer
         // does.
-        (RefTarget::Id(_), v) => v.is_none_or(|v| v > 0),
-        (RefTarget::Slug { .. }, v) => v.map(|v| v.to_string()).as_deref() == version,
+        RefTarget::Id(_) => true,
+        RefTarget::Slug { .. } => parsed.version.map(|v| v.to_string()).as_deref() == version,
     };
-    (same && version_is_plain).then_some(parsed)
+    (same && version_in_range && version_is_plain).then_some(parsed)
 }
+
+/// The versions the web app's viewer takes: nine digits at most
+/// (`frontend/src/lib/ids.ts`, `parseVersionParam`). The refusal page links to
+/// the viewer, which would call a larger one no address of a parcel.
+const VERSIONS: RangeInclusive<i32> = 1..=999_999_999;
 
 /// Check that `v` and `page` are each there once at most, spelt plainly and
 /// with a value; `Some` of the raw `v`. The parser takes the last of several

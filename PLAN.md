@@ -731,8 +731,8 @@ other app builds it that way, so its shape is fixed:
 An address is good when it is written exactly as the viewer's own: it is parsed
 (`ParcelRef`), written back (`viewer_path`), and has to be the same path, but for
 capitals and one slash at the end. So there is no `%` in the path, no `/v/0` or
-`/v/03`, nothing before `/p/`. `v` and `page` may each be there once, spelt
-plainly; other keys are ignored.
+`/v/03`, nothing before `/p/`. A version is 1 to 999999999, as in the viewer. `v`
+and `page` may each be there once, spelt plainly; other keys are ignored.
 
 **Two checks, for two questions.** *Who may show the page* is `frame-ancestors`,
 on the content and on the refusal page: Parcel, then the named apps. It covers

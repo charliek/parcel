@@ -525,7 +525,8 @@ async fn good_addresses_are_the_viewers_own() {
         // Good addresses of what isn't there.
         for path in [
             format!("/p/{id}/v/3"),
-            format!("/p/{id}/v/2147483647"),
+            format!("/p/{id}/v/999999999"),
+            format!("/@{handle}/team/plan?v=999999999"),
             format!("/p/{id}?page=nothing.html"),
             format!("/p/{id}?page=style.css"),
             format!("/@{handle}/team/plan?v=3"),
@@ -569,7 +570,14 @@ async fn bad_addresses_are_refused_unseen() {
             format!("/embed/p/{id}/v/+3"),
             format!("/embed/p/{id}/v/0"),
             format!("/embed/p/{id}/v/-1"),
+            // One more than the viewer takes, the last a version can be, and
+            // one no version can be.
+            format!("/embed/p/{id}/v/1000000000"),
+            format!("/embed/p/{id}/v/2147483647"),
             format!("/embed/p/{id}/v/99999999999"),
+            format!("/embed/@{h}/team/plan?v=1000000000"),
+            format!("/embed/@{h}/team/plan?v=2147483647"),
+            format!("/embed/@{h}/team/plan?v=99999999999"),
             format!("/embed/p/{id}/v/1/x"),
             format!("/embed/p/{id}/x"),
             format!("/embed/https://parcel.test/p/{id}"),
