@@ -91,6 +91,8 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   it: do that on the web app's Tokens page.
 - `parcel login --token` and `--with-token` are gone. `PARCEL_TOKEN` stays: it is
   sent as it is, before any login, and is never renewed.
+- A `PARCEL_TOKEN` that can't be a token, with a space or a line break inside it, is
+  refused with exit 3 before anything is sent.
 - `parcel login` without a terminal never opens a browser and stops with exit 3,
   unless `--yes` comes with `--device` or `--no-browser`. There, `--device` ends
   the same way where the provider has no codes, and doesn't go on to pasting.

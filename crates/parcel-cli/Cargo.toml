@@ -71,6 +71,8 @@ tempfile = "3"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+# The same commit as above: a sign-in that no provider gave, for tests.
+stridelabs-login = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a06b43b2707fba0917e53f87ac98987a8299a5e4", features = ["test-support"] }
 base64 = "0.22"
 # A terminal for the tests that need one.
 rustix = { version = "1", features = ["fs", "process", "pty"] }

@@ -20,6 +20,8 @@ Errors print one line (sometimes followed by an indented list) on stderr as
 | `not logged in to <server> …; run parcel login` | No login for this server/profile, or a CLI upgraded to 0.3 that still has only its old token | User runs `parcel login` (add `--profile`/`--server` if they use one) |
 | `the sign-in to <server> has ended; run parcel login …` | The sign-in provider ended it (sign-out, password change, long unused) | User runs `parcel login` again |
 | `PARCEL_TOKEN was refused: unset it and run parcel login` | The environment variable holds no current access token (one lasts minutes) | User unsets it and runs `parcel login` |
+| `PARCEL_TOKEN holds no token: unset it and run parcel login` | What is in it can't be a token (a space, a line break, `Bearer …`). Nothing was sent | User unsets it, or sets it to the token alone |
+| `… run parcel login to replace it` (exit 3) | The saved login is damaged, or other users can read it | User runs `parcel login` again |
 | `there is no terminal here to sign in from: …` | `parcel login` was run by something that can't answer it | Don't retry; ask the user to run it in their own terminal |
 | `the sign-in provider <url> can't be reached …` (exit 1) | The provider is down, or its address is wrong. The login is kept | Retry later |
 | `… (profile "default" is logged in to <other>)` | `--server`/`PARCEL_SERVER` points somewhere else than the login | Drop the override, or log in to that server |

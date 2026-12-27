@@ -9,10 +9,10 @@ use std::future::Future;
 
 use anyhow::{anyhow, Context, Result};
 use stridelabs_login::cli::{
-    Adopted, CallbackError, ClientConfig, DeviceError, LoginDetails, NotAdopted, NotRevoked,
-    Replaced, Session, SessionError, SignInError, SignedIn, SignedOut, StoreError,
+    CallbackError, ClientConfig, Credential, DeviceError, Kept, LoginDetails, NotKept, Replaced,
+    Session, SessionError, SignInError, SignedIn, SignedOut, StoreError, Tokens,
 };
-use stridelabs_login::{Secret, TokenError};
+use stridelabs_login::TokenError;
 use tokio::runtime::Runtime;
 
 use crate::client::{bundled_roots, CONNECT_TIMEOUT, USER_AGENT};
@@ -25,6 +25,7 @@ pub struct SignIn {
     login_command: String,
     http: reqwest::Client,
     session: Session,
+    credential: Credential,
     runtime: Runtime,
 }
 
@@ -39,16 +40,14 @@ impl SignIn {
             .tls_certs_merge(bundled_roots()?)
             .build()
             .context("building the HTTP client")?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .context("starting the sign-in's runtime")?;
+        let session = Session::new(http.clone(), settings.login_file());
         Ok(SignIn {
             server: settings.server_display(),
             login_command: settings.login_command(),
-            session: Session::new(http.clone(), settings.login_file()),
+            credential: Credential::stored(session.clone()),
+            session,
             http,
-            runtime,
+            runtime: runtime()?,
         })
     }
 
@@ -79,30 +78,20 @@ impl SignIn {
         }
     }
 
-    pub fn access_token(&self) -> Result<Secret> {
-        self.run(self.session.access_token())
-            .map_err(|e| self.error(e))
+    /// The tokens for one request.
+    pub fn request(&self) -> Tokens<'_> {
+        self.credential.request()
     }
 
-    pub fn access_token_after_refusal(&self, refused: &Secret) -> Result<Secret> {
-        self.run(self.session.access_token_after_refusal(refused))
-            .map_err(|e| self.error(e))
-    }
-
-    /// Store a new sign-in in the place of the one that is there. `ending` is
-    /// asked about the one to be given up: that one, or the new one if it
-    /// can't be stored.
-    pub fn adopt(
+    /// Store a new sign-in in the place of the one that is there, or give it
+    /// up. `ending` is asked about the one that goes.
+    pub fn settle<T>(
         &self,
         new: SignedIn,
         ending: impl Fn(&ClientConfig) -> Replaced,
-    ) -> Result<Adopted, NotAdopted> {
-        self.run(self.session.adopt_with(new, ending))
-    }
-
-    /// End a new sign-in that is not to be stored.
-    pub fn discard(&self, new: SignedIn) -> Result<(), NotRevoked> {
-        self.run(self.session.discard(new))
+        agreed: Result<T>,
+    ) -> Result<Kept<T>, NotKept<anyhow::Error>> {
+        self.run(self.session.settle(new, ending, agreed))
     }
 
     pub fn sign_out(&self) -> Result<Option<SignedOut>> {
@@ -143,7 +132,7 @@ impl SignIn {
                 )
             }
             SessionError::Store(why @ StoreError::Unusable { .. }) => {
-                anyhow!("{why}; run `{login}` to replace it")
+                error::auth(format!("{why}; run `{login}` to replace it"))
             }
             other => other.into(),
         }
@@ -232,4 +221,12 @@ fn client_refused(issuer: &str, server: &str, oauth_error: Option<&str>) -> anyh
 /// an outage.
 fn unavailable(issuer: &str, why: &str) -> anyhow::Error {
     anyhow!("the sign-in provider {issuer} can't be reached ({why}); try again later")
+}
+
+/// What the crate's calls run on.
+pub fn runtime() -> Result<Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("starting the sign-in's runtime")
 }

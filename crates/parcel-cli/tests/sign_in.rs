@@ -256,7 +256,7 @@ async fn the_address_is_shown_before_a_browser_fails_to_open() {
         found.unwrap_or_else(|| panic!("no {text:?} on:\n{screen}"))
     };
     let address = at(&format!("\n  {}/authorize?", provider.state().issuer));
-    let note = at("note: could not open a browser (");
+    let note = at("note: could not open the browser: ");
     let code = at("WDJB-MJHT");
     assert!(address < note && note < code, "{screen}");
     assert!(
@@ -540,7 +540,29 @@ async fn a_sign_in_that_is_not_kept_is_ended() {
             said.contains("did not take this sign-in: not you"),
             "{said}"
         );
+        assert!(!said.contains("note: "), "{said}");
         assert_eq!(provider.state().revoked.len(), n + 5, "{status}");
+    }
+
+    // One that lives on all the same is not kept quiet about: the provider
+    // doesn't end it, or could end others with it.
+    let issuer = provider.state().issuer.clone();
+    for (ends, note) in [
+        (false, format!("could not be ended at {issuer} (")),
+        (true, format!("was not ended at {issuer}, since")),
+    ] {
+        provider.state().ends_sign_ins = ends;
+        if ends {
+            let mut one_of_many = provider.info();
+            one_of_many["auth"]["providers"][0]["cli"]["revokes_one"] = json!(false);
+            provider.say(one_of_many).await;
+        }
+        let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
+        assert_code(&out, 1);
+        let said = stderr(&out);
+        let note = format!("\nnote: the new sign-in {note}");
+        assert!(said.contains(&note), "{said}");
+        assert_eq!(provider.state().revoked.len(), 7, "{said}");
     }
     assert!(credentials(&sandbox).is_empty());
 }
@@ -973,6 +995,45 @@ async fn parcel_token_is_sent_as_it_is() {
     let env = || ("/api/v1/me".to_string(), Some("env-token".to_string()));
     assert_eq!(sent, [env(), env()]);
     assert_eq!(provider.state().asked.len(), at_provider);
+}
+
+/// One that no header can carry is refused here, and not shown: it may be a
+/// token with something around it.
+#[tokio::test]
+async fn a_parcel_token_that_is_none_is_never_sent() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    for text in ["Bearer env-token", "env-\ntoken", "env-tokén"] {
+        let mut cmd = sandbox.parcel(&server);
+        let out = run(cmd.env("PARCEL_TOKEN", text).arg("whoami"));
+        assert_code(&out, 3);
+        assert_eq!(
+            stderr(&out),
+            "error: PARCEL_TOKEN holds no token: unset it and run `parcel login`\n"
+        );
+    }
+    assert_eq!(asked_of_parcel(&provider).await, []);
+}
+
+/// A file that is no login is one to make again, so it is exit code 3, and
+/// `parcel login` replaces it.
+#[tokio::test]
+async fn a_damaged_login_asks_for_another() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    log_in(&provider, &sandbox, &[]);
+    fs::write(the_login(&sandbox), "{").unwrap();
+    let sent = asked_of_parcel(&provider).await.len();
+    let out = run(sandbox.parcel(&server).arg("whoami"));
+    assert_code(&out, 3);
+    assert!(
+        stderr(&out).ends_with("; run `parcel login` to replace it\n"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(asked_of_parcel(&provider).await.len(), sent);
+    log_in(&provider, &sandbox, &[]);
+    assert_code(&run(sandbox.parcel(&server).arg("whoami")), 0);
 }
 
 /// What an older parcel saved is no credential, for any command.

@@ -138,14 +138,13 @@ impl Api {
             }
             request.send().map_err(|e| self.transport_error(e))
         };
-        let token = self.credential.token()?;
+        let mut tokens = self.credential.request();
+        let token = tokens.next()?;
         let mut response = attempt(token.as_ref())?;
         if response.status() == StatusCode::UNAUTHORIZED {
-            if let Some(refused) = &token {
-                // Once: a second 401 is believed.
-                if let Some(another) = self.credential.after_refusal(refused)? {
-                    response = attempt(Some(&another))?;
-                }
+            // Once: a second 401 is believed.
+            if let Some(another) = tokens.next()? {
+                response = attempt(Some(&another))?;
             }
         }
         let status = response.status();
