@@ -232,6 +232,7 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
         auth_mode = config.auth_mode.as_str(),
         app_origin = %config.app_origin_str(),
         content_origin = %config.content_origin_str(),
+        embed_origins = %config.embed_origins.join(","),
         "starting parcel"
     );
     for p in &config.providers {

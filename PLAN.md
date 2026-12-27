@@ -57,7 +57,9 @@ User HTML is untrusted. It is never served from the app origin.
   `/v/{token}/{path}`. The server picks the content router by the request `Host`.
 - Every content response carries `Content-Security-Policy: sandbox allow-scripts
   allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals
-  allow-downloads; frame-ancestors <app origin>`. The CSP `sandbox` directive gives
+  allow-downloads; frame-ancestors <app origin>`, and after the app the origins in
+  `PARCEL_EMBED_ORIGINS` (other apps that may show parcels; none by default, and
+  never a wildcard). The CSP `sandbox` directive gives
   the document an **opaque origin even on a top-level visit**, so a parcel can never
   read or set cookies or storage for the content domain or its parents. This is why
   the content host can live on a sibling subdomain.

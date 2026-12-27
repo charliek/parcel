@@ -214,6 +214,9 @@ pub struct Config {
     /// HMAC key for content capability tokens.
     pub content_signing_key: Vec<u8>,
     pub content_token_ttl: Duration,
+    /// Other apps that may show parcels in a frame, each as the exact origin a
+    /// browser sends (`https://host[:port]`). Empty: none.
+    pub embed_origins: Vec<String>,
 
     pub auth_mode: AuthMode,
     pub dev_auth_email: String,
@@ -294,6 +297,7 @@ impl Default for Config {
                 .expect("valid url"),
             content_signing_key: DEV_SIGNING_KEY.as_bytes().to_vec(),
             content_token_ttl: Duration::from_secs(12 * 3600),
+            embed_origins: Vec::new(),
             auth_mode: AuthMode::Oidc,
             dev_auth_email: "dev@example.com".into(),
             dev_auth_name: "Dev User".into(),
@@ -473,6 +477,8 @@ impl Config {
                 "must differ from PARCEL_APP_ORIGIN: user content is never served from the app origin",
             );
         }
+        let embed_origins =
+            parse_embed_origins(&env, app_env, &app_origin, &content_origin, &mut errs);
 
         let content_signing_key = match env.get("PARCEL_CONTENT_SIGNING_KEY") {
             Some(key) if key.len() >= 32 => key.into_bytes(),
@@ -565,6 +571,7 @@ impl Config {
             content_origin,
             content_signing_key,
             content_token_ttl,
+            embed_origins,
             auth_mode,
             dev_auth_email: env.or("DEV_AUTH_EMAIL", &d.dev_auth_email),
             dev_auth_name: env.or("DEV_AUTH_NAME", &d.dev_auth_name),
@@ -622,6 +629,17 @@ impl Config {
 
     pub fn content_origin_str(&self) -> String {
         origin_string(&self.content_origin)
+    }
+
+    /// Who may show a parcel in a frame, for a `frame-ancestors` policy: the
+    /// app, then the origins the operator named. Nothing else writes that list.
+    pub fn frame_ancestors(&self) -> String {
+        let mut list = self.app_origin_str();
+        for origin in &self.embed_origins {
+            list.push(' ');
+            list.push_str(origin);
+        }
+        list
     }
 
     /// The viewer URL for a parcel in the web app.
@@ -1125,6 +1143,72 @@ fn parse_origin<F: Fn(&str) -> Option<String>>(
     }
 }
 
+/// `PARCEL_EMBED_ORIGINS`: the origins of other apps, separated by commas.
+///
+/// They are written into a policy and compared with what browsers send, so an
+/// entry is an exact origin or an error: [`parse_origin`] would let through a
+/// wildcard host, or a `;` that ends the directive.
+fn parse_embed_origins<F: Fn(&str) -> Option<String>>(
+    env: &Lookup<F>,
+    app_env: AppEnv,
+    app_origin: &Url,
+    content_origin: &Url,
+    errs: &mut Errors,
+) -> Vec<String> {
+    const KEY: &str = "PARCEL_EMBED_ORIGINS";
+    let mut origins: Vec<String> = Vec::new();
+    let list = env.get(KEY).unwrap_or_default();
+    let entries = list.split(',').map(str::trim).filter(|e| !e.is_empty());
+    for (i, entry) in entries.enumerate() {
+        let origin = exact_origin(entry, app_env).and_then(|origin| {
+            if origin == origin_string(app_origin) {
+                Err("is Parcel's own app, which always may")
+            } else if origin == origin_string(content_origin) {
+                Err("is Parcel's content origin, where other people's pages run")
+            } else {
+                Ok(origin)
+            }
+        });
+        match origin {
+            Ok(origin) if origins.contains(&origin) => {}
+            Ok(origin) => origins.push(origin),
+            // By its place: an entry may hold a password.
+            Err(why) => errs.push(KEY, format!("entry {} {why}", i + 1)),
+        }
+    }
+    origins
+}
+
+/// The origin `entry` is, as a browser writes it, if it is one and nothing more.
+fn exact_origin(entry: &str, app_env: AppEnv) -> Result<String, &'static str> {
+    const SHAPE: &str = "must be an origin (https://host[:port]) and nothing else";
+    let url = Url::parse(entry).map_err(|_| SHAPE)?;
+    let bare = url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.username().is_empty()
+        && url.password().is_none();
+    if !bare {
+        return Err(SHAPE);
+    }
+    // A policy can't name an IPv6 address, and has its own meaning for `*`,
+    // `;`, `,` and quotes, all of which `Url` takes in a host.
+    let plain = |host: &str| {
+        host.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+    };
+    let Some(host) = url.host_str().filter(|h| plain(h)) else {
+        return Err("must name one host, in letters, digits, `-` and `.` (no wildcard)");
+    };
+    match url.scheme() {
+        "https" => Ok(origin_string(&url)),
+        "http" if app_env == AppEnv::Development && matches!(host, "localhost" | "127.0.0.1") => {
+            Ok(origin_string(&url))
+        }
+        _ => Err("must be https (plain http only in development, at localhost or 127.0.0.1)"),
+    }
+}
+
 fn validate_limits(l: &Limits, errs: &mut Errors) {
     let positive: [(&str, i64); 8] = [
         ("PARCEL_MAX_ENTRY_BYTES", l.max_entry_bytes),
@@ -1229,6 +1313,71 @@ mod tests {
         ])
         .unwrap_err();
         assert!(err.to_string().contains("must differ"), "{err}");
+    }
+
+    #[test]
+    fn embed_origins_are_exact_origins() {
+        assert!(load(&[]).unwrap().embed_origins.is_empty());
+        for (value, origins) in [
+            ("", &[][..]),
+            (" , ", &[]),
+            ("https://a.test", &["https://a.test"]),
+            (
+                " https://A.Test:443/ ,https://b.test:8443, https://a.test",
+                &["https://a.test", "https://b.test:8443"],
+            ),
+            (
+                "http://localhost:5181,http://127.0.0.1:9",
+                &["http://localhost:5181", "http://127.0.0.1:9"],
+            ),
+        ] {
+            let c = load(&[("PARCEL_EMBED_ORIGINS", value)]).unwrap();
+            assert_eq!(c.embed_origins, origins, "{value:?}");
+            let expected = [&["https://parcel.local.stridelabs.ai"], origins].concat();
+            assert_eq!(c.frame_ancestors(), expected.join(" "));
+        }
+        for bad in [
+            "*",
+            "https://*",
+            "https://*.stridelabs.ai",
+            "https://a.test;sandbox",
+            "'none'",
+            "https://'none'",
+            "a.test",
+            "ftp://a.test",
+            "null",
+            "https://a.test/app",
+            "https://a.test?",
+            "https://a.test/?q=1",
+            "https://a.test/#x",
+            "https://ada@a.test",
+            "https://ada:pw@a.test",
+            "https://a.test@evil.test",
+            "https://[::1]",
+            "https://a_b.test",
+            "http://a.test",
+            "http://localhost.evil.test",
+            "https://parcel.local.stridelabs.ai",
+            "https://parcelcontent.local.stridelabs.ai:443",
+        ] {
+            // The good entry before it doesn't carry the bad one through.
+            let err = load(&[("PARCEL_EMBED_ORIGINS", &format!("https://ok.test,{bad}"))])
+                .expect_err(bad)
+                .to_string();
+            assert!(
+                err.contains("PARCEL_EMBED_ORIGINS: entry 2 "),
+                "{bad}: {err}"
+            );
+            assert!(!err.contains("pw"), "{err}");
+        }
+        for (value, ok) in [("http://localhost:5181", false), ("https://a.test", true)] {
+            let c = load(&[
+                ("APP_ENV", "production"),
+                ("PARCEL_CONTENT_SIGNING_KEY", &"k".repeat(40)),
+                ("PARCEL_EMBED_ORIGINS", value),
+            ]);
+            assert_eq!(c.is_ok(), ok, "{value}");
+        }
     }
 
     /// `GOOGLE_CREDENTIALS` is a key: a `Debug` of the config (a startup
