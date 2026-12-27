@@ -535,6 +535,71 @@ async fn cookie_writes_need_the_apps_origin() {
     expect_status(app.send(logout).await, StatusCode::FORBIDDEN).await;
 }
 
+/// Three things can be wrong with a request that carries the cookie, and each
+/// has its own answer: only a session that has ended costs the browser its
+/// cookie.
+#[tokio::test]
+async fn an_ended_session_a_failure_and_a_foreign_write_are_told_apart() {
+    let app = TestApp::new().await;
+    let (sub, email) = (new_sub(), format!("{}@example.com", new_sub()));
+    let good = app.session_cookie(&sub, &email).await;
+    let other_provider = {
+        let user = parcel_server::db::users::sign_in(&app.pool, PROVIDER, &sub, &email, "Ada")
+            .await
+            .unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let session = Session {
+            user_id: user.id,
+            epoch: user.session_epoch,
+            issued_at: now,
+            expires_at: now + 60,
+            provider: "removed".into(),
+        };
+        let sealed = cookie::seal_session(&app.state.config, &session);
+        format!("__Host-parcel_session={sealed}")
+    };
+    let write = |cookie: &str, origin: Option<&str>| {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/tokens")
+            .header(header::HOST, "parcel.test")
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(o) = origin {
+            req = req.header(header::ORIGIN, o);
+        }
+        req.body(Body::from(r#"{"name":"t"}"#)).unwrap()
+    };
+    let cleared = |r: &axum::response::Response| {
+        set_cookies(r)
+            .iter()
+            .any(|c| c.starts_with("__Host-parcel_session=;"))
+    };
+
+    // A write from elsewhere: refused, and the session is still good.
+    let r = expect_status(app.send(write(&good, None)).await, StatusCode::FORBIDDEN).await;
+    assert!(set_cookies(&r).is_empty());
+    // An ended session is said to have ended first, wherever the write is from.
+    let broken = format!("{good}x");
+    for ended in [&broken, &other_provider] {
+        for origin in [None, Some(APP_ORIGIN)] {
+            let r = app.send(write(ended, origin)).await;
+            let r = expect_status(r, StatusCode::UNAUTHORIZED).await;
+            assert!(cleared(&r), "{origin:?}");
+        }
+    }
+    // Parcel's own failure isn't the session's end.
+    app.pool.close().await;
+    for r in [
+        me(&app, &good).await,
+        app.send(write(&good, Some(APP_ORIGIN))).await,
+        app.send(write(&good, None)).await,
+    ] {
+        let r = expect_status(r, StatusCode::INTERNAL_SERVER_ERROR).await;
+        assert!(set_cookies(&r).is_empty());
+    }
+}
+
 #[tokio::test]
 async fn only_parcel_tokens_are_bearer_credentials() {
     let app = TestApp::new().await;

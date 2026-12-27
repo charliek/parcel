@@ -12,6 +12,7 @@ use parcel_types::{
     UpdateParcelRequest, ViewGrant,
 };
 use serde::Deserialize;
+use time::OffsetDateTime;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -19,7 +20,7 @@ use utoipa_axum::routes;
 use crate::auth::{AuthUser, MaybeAuthUser};
 use crate::content::{self, token::Scope};
 use crate::db::parcels::{
-    self, ListFilter, ParcelRow, Patch, PatchRefused, SearchMode, SearchRow, TagsChange,
+    self, ListFilter, ParcelRow, Patch, PatchRefused, SearchMode, SearchRow, TagsChange, VersionRow,
 };
 use crate::db::users;
 use crate::error::{busy, slug_error, slug_taken, tag_error, AppError, AppResult};
@@ -456,26 +457,70 @@ async fn view_parcel(
     Query(q): Query<ViewQuery>,
 ) -> AppResult<Json<ViewGrant>> {
     let (row, access) = readable(&state, &id, caller.as_ref()).await?;
-    let version = q.version.unwrap_or(row.current_version);
-    let v = parcels::get_version(&state.db, &id, version)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("version {version} not found")))?;
-    let scope = match (access, &caller) {
+    let scope = link_scope(access, caller.as_ref());
+    let link = mint_view(
+        &state,
+        &row,
+        caller.as_ref(),
+        scope,
+        q.version,
+        q.path.as_deref(),
+    )
+    .await?;
+    Ok(Json(ViewGrant {
+        parcel: views::summary(&state.config, &row, Audience::of(caller.as_ref())),
+        version: views::version_summary(&link.version, access),
+        is_owner: access == ParcelAccess::Owner,
+        access,
+        owner_name: views::owner_name(&state, &row, caller.as_ref()).await?,
+        content_url: link.content_url,
+        expires_at: link.expires_at,
+    }))
+}
+
+/// What a page link may do for a caller with this access.
+pub(crate) fn link_scope(access: ParcelAccess, caller: Option<&AuthUser>) -> Scope {
+    match (access, caller) {
         // An owner's link can write page data. A read-only credential gets
         // the one that only reads, which works for an owner as well.
         (ParcelAccess::Owner, Some(c)) if !c.may_write() => Scope::Member(c.user.id),
         (ParcelAccess::Owner, _) => Scope::Owner,
         (ParcelAccess::Viewer | ParcelAccess::Commenter, Some(c)) => Scope::Member(c.user.id),
         _ => Scope::Public,
-    };
-    let page = match q.path.as_deref() {
+    }
+}
+
+/// A capability URL for one page, and the version it is of.
+pub(crate) struct PageLink {
+    pub version: VersionRow,
+    pub content_url: String,
+    pub expires_at: OffsetDateTime,
+}
+
+/// Make a link to a page (`None`: the entry) of a version (`None`: the
+/// current one) of a parcel the caller was found to have access to. It ends no
+/// later than the caller's credential. 404 when there is no such version or
+/// page.
+pub(crate) async fn mint_view(
+    state: &AppState,
+    row: &ParcelRow,
+    caller: Option<&AuthUser>,
+    scope: Scope,
+    version: Option<i32>,
+    page: Option<&str>,
+) -> AppResult<PageLink> {
+    let version = version.unwrap_or(row.current_version);
+    let v = parcels::get_version(&state.db, &row.id, version)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("version {version} not found")))?;
+    let page = match page {
         None => v.entry.clone(),
         Some(path) => {
             // A path no publish could store (a NUL byte, `..`) can't name a
             // page; checking first also keeps it away from Postgres, which
             // refuses NUL in text and would turn the miss into a 500.
             let file = match paths::validate_path(path) {
-                Ok(()) => parcels::find_file(&state.db, &id, version, path).await?,
+                Ok(()) => parcels::find_file(&state.db, &row.id, version, path).await?,
                 Err(_) => None,
             };
             match file {
@@ -488,15 +533,12 @@ async fn view_parcel(
             }
         }
     };
-    let ends_at = caller.as_ref().and_then(AuthUser::ends_at);
-    let (content_url, expires_at) = content::grant_url(&state, &id, version, &page, scope, ends_at);
-    Ok(Json(ViewGrant {
-        parcel: views::summary(&state.config, &row, Audience::of(caller.as_ref())),
-        version: views::version_summary(&v, access),
-        is_owner: access == ParcelAccess::Owner,
-        access,
-        owner_name: views::owner_name(&state, &row, caller.as_ref()).await?,
+    let ends_at = caller.and_then(AuthUser::ends_at);
+    let (content_url, expires_at) =
+        content::grant_url(state, &row.id, version, &page, scope, ends_at);
+    Ok(PageLink {
+        version: v,
         content_url,
         expires_at,
-    }))
+    })
 }

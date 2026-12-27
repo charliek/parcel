@@ -229,23 +229,17 @@ async fn session_user(parts: &Parts, state: &AppState) -> Result<Option<AuthUser
     if !matches!(fetch_site, None | Some("same-origin" | "none")) {
         return Ok(None);
     }
-    let ended = || AuthRejection {
-        error: Some(AppError::Unauthorized(
-            "your session has ended; sign in again".into(),
-        )),
-        clear_cookie: Some(cookie.clear()),
-    };
-    let now = OffsetDateTime::now_utc().unix_timestamp();
-    let session = cookie::open_session(config, raw, now).ok_or_else(ended)?;
-    let user = users::find_by_id(&state.db, session.user_id)
+    let user = check_session(state, raw)
         .await
-        .map_err(AppError::Internal)?
-        .filter(|u| u.disabled_at.is_none() && u.session_epoch == session.epoch)
-        .ok_or_else(ended)?;
-    // A provider removed from config takes its sessions with it.
-    if config.provider(&session.provider).is_none() {
-        return Err(ended());
-    }
+        .map_err(|problem| match problem {
+            SessionProblem::NotGood => AuthRejection {
+                error: Some(AppError::Unauthorized(
+                    "your session has ended; sign in again".into(),
+                )),
+                clear_cookie: Some(cookie.clear()),
+            },
+            SessionProblem::Failed(e) => AppError::Internal(e).into(),
+        })?;
 
     // CSRF: a state-changing request riding the cookie must come from the
     // app itself. Browsers send `Origin` on every non-GET fetch.
@@ -256,11 +250,37 @@ async fn session_user(parts: &Parts, state: &AppState) -> Result<Option<AuthUser
             return Err(AppError::Forbidden("cross-origin request refused".into()).into());
         }
     }
-    Ok(Some(AuthUser {
+    Ok(Some(user))
+}
+
+/// Why a session cookie names nobody.
+enum SessionProblem {
+    /// Forged, broken, expired or ended, or its user or provider is gone.
+    NotGood,
+    /// Parcel couldn't find out; the cookie may be fine.
+    Failed(anyhow::Error),
+}
+
+/// The person a session cookie's value names, if the session still works. It
+/// says nothing about whether the *request* may use the cookie: that is the
+/// caller's to decide first, by `Sec-Fetch-Site` and `Origin`.
+async fn check_session(state: &AppState, raw: &str) -> Result<AuthUser, SessionProblem> {
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let session = cookie::open_session(&state.config, raw, now).ok_or(SessionProblem::NotGood)?;
+    let user = users::find_by_id(&state.db, session.user_id)
+        .await
+        .map_err(SessionProblem::Failed)?
+        .filter(|u| u.disabled_at.is_none() && u.session_epoch == session.epoch)
+        .ok_or(SessionProblem::NotGood)?;
+    // A provider removed from config takes its sessions with it.
+    if state.config.provider(&session.provider).is_none() {
+        return Err(SessionProblem::NotGood);
+    }
+    Ok(AuthUser {
         user,
         via: AuthVia::Session,
         provider: Some(session.provider),
-    }))
+    })
 }
 
 /// The caller's `User-Agent` for a log line: printable ASCII, cut short.
