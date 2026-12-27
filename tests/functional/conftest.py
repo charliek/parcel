@@ -22,7 +22,10 @@ The app origin is ``http://localhost:<port>`` and the content origin is
 is exactly how production splits the two origins.
 
 Nothing is skipped when a dependency is missing: the suite fails loudly with
-the command that fixes it (``docker compose up -d``).
+the command that fixes it (``docker compose up -d``). To keep two checkouts
+apart, give one a Postgres and a GCS emulator of its own:
+``PARCEL_FUNCTIONAL_PG_ADMIN`` with ``PARCEL_FUNCTIONAL_PG_CONTAINER`` (its
+address and its container's name), and ``PARCEL_FUNCTIONAL_GCS``.
 """
 
 from __future__ import annotations
@@ -65,7 +68,17 @@ LEGACY_CLI_DIR = ROOT / "target" / "legacy-cli"
 PG_ADMIN_URL = os.environ.get(
     "PARCEL_FUNCTIONAL_PG_ADMIN", "postgres://postgres:localdev@localhost:5439/postgres"
 )
-PG_CONTAINER = "parcel-postgres"
+# Where the suite runs its own psql. The servers under test connect by the
+# address above, so naming another container alone would split the two.
+PG_CONTAINER = os.environ.get("PARCEL_FUNCTIONAL_PG_CONTAINER", "parcel-postgres")
+if (
+    "PARCEL_FUNCTIONAL_PG_CONTAINER" in os.environ
+    and "PARCEL_FUNCTIONAL_PG_ADMIN" not in os.environ
+):
+    raise pytest.UsageError(
+        "PARCEL_FUNCTIONAL_PG_CONTAINER needs PARCEL_FUNCTIONAL_PG_ADMIN too: "
+        "the same Postgres, as the servers reach it"
+    )
 DB_NAME = "parcel_functional"
 GCS_EMULATOR = os.environ.get("PARCEL_FUNCTIONAL_GCS", "http://localhost:4447")
 KID = "functional-oidc-key"
@@ -761,7 +774,7 @@ def _psql(sql: str, database: str = "postgres") -> str:
     )
     if result.returncode != 0:
         pytest.fail(
-            "psql failed — is the compose Postgres up?\n"
+            f"psql failed in {PG_CONTAINER} — is the compose Postgres up?\n"
             f"  run: docker compose up -d\n{result.stderr}",
             pytrace=False,
         )

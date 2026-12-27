@@ -13,8 +13,9 @@ import { defineConfig, devices } from '@playwright/test';
  * - Against another stack: `PARCEL_E2E_BASE_URL=http://localhost:18110 bun run e2e`
  *   beside `scripts/e2e-stack.sh`, as CI does (no dev server is started).
  *
- * `embed.spec.ts` needs `http://localhost:<port>`, and a server that names the
- * app at the next port, as `scripts/e2e-stack.sh` does.
+ * `embed.spec.ts` and `opener.spec.ts` need `http://localhost:<port>`, and a
+ * server that names the app at the next port, as `scripts/e2e-stack.sh` does; the
+ * second also needs that server's own web app, not Vite.
  */
 const BASE_URL = process.env.PARCEL_E2E_BASE_URL ?? 'http://localhost:5178';
 const START_DEV_SERVER = !process.env.PARCEL_E2E_BASE_URL;
@@ -24,7 +25,7 @@ const START_DEV_SERVER = !process.env.PARCEL_E2E_BASE_URL;
  * frame and in what they show it of the page around it, so these run in three.
  * The rest of the web app is tried in Chromium.
  */
-const FRAME_SPECS = /\/(embed|frame-bridge|comments|live-update|page-data)\.spec\.ts$/;
+const FRAME_SPECS = /\/(embed|opener|frame-bridge|comments|live-update|page-data)\.spec\.ts$/;
 
 export default defineConfig({
   testDir: './e2e',

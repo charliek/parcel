@@ -8,6 +8,9 @@
 //! `parcel login`. These strings are slauth's `apps.yaml` (`parcel` →
 //! `api.audience`, `api.resources`) and its `parcel-cli` entry in
 //! `oauth_clients.json`, not values derived from ours.
+//!
+//! And Parcel's own two origins, in every file that sets them: the server
+//! doesn't start with one that isn't exactly an origin.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -123,15 +126,12 @@ fn assert_command_line(provider: &ProviderConfig, resource: &str) {
     assert!(cli.revokes_one, "slauth ends one sign-in at a time");
 }
 
-/// Cloud Run, rendered as deploy.sh renders it, plus the two values that
-/// come from Secret Manager.
-fn deployed(env_file: &str) -> ProviderConfig {
+/// One of the manifests, rendered as deploy.sh renders it, plus the two values
+/// that come from Secret Manager.
+fn rendered(manifest: &str, env_file: &str) -> HashMap<String, String> {
     let vars = dotenv(&repo_file(env_file));
     assert!(vars.contains_key("APP_DOMAIN"), "{env_file}");
-    let mut env = cloud_run_env(&envsubst(
-        &repo_file("deploy/cloud-run-service.yaml"),
-        &vars,
-    ));
+    let mut env = cloud_run_env(&envsubst(&repo_file(manifest), &vars));
     env.insert(
         "DATABASE_URL".into(),
         "postgres://u@db.invalid/parcel".into(),
@@ -140,7 +140,14 @@ fn deployed(env_file: &str) -> ProviderConfig {
         "PARCEL_CONTENT_SIGNING_KEY".into(),
         "test-signing-key-0123456789abcdef0123456789".into(),
     );
-    slauth(env)
+    env
+}
+
+const SERVICE: &str = "deploy/cloud-run-service.yaml";
+const MIGRATE_JOB: &str = "deploy/cloud-run-migrate-job.yaml";
+
+fn deployed(env_file: &str) -> ProviderConfig {
+    slauth(rendered(SERVICE, env_file))
 }
 
 #[test]
@@ -192,6 +199,121 @@ fn local_sends_slauths_local_resource_and_takes_its_cli() {
     assert_command_line(&slauth(env), LOCAL);
 }
 
+/// The `--set-env-vars` of the one command in a document.
+fn gcloud_env(text: &str) -> HashMap<String, String> {
+    let lists: Vec<&str> = text
+        .split("--set-env-vars ")
+        .skip(1)
+        .filter_map(|rest| rest.split_whitespace().next())
+        .collect();
+    assert_eq!(lists.len(), 1, "one command");
+    lists[0]
+        .split(',')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect()
+}
+
+const OUR_ORIGINS: [&str; 2] = ["PARCEL_APP_ORIGIN", "PARCEL_CONTENT_ORIGIN"];
+
+/// The two origins as a script sets them: `NAME="…${port}"` in a shell's,
+/// `"NAME": f"…{port}"` in Python's, or there the name of a variable that has
+/// such a string. The port is filled in, as each run takes a free one. A line
+/// that is a comment sets nothing.
+fn script_origins(text: &str) -> HashMap<String, String> {
+    let lines = || text.lines().map(str::trim).filter(|l| !l.starts_with('#'));
+    let quoted = |s: &str| Some(s.split('"').nth(1)?.to_string());
+    let mut env = HashMap::new();
+    for name in OUR_ORIGINS {
+        let set: Vec<&str> = lines()
+            .filter_map(|line| line.split_once(name).map(|(_, rest)| rest))
+            .filter_map(|rest| rest.strip_prefix('=').or_else(|| rest.strip_prefix("\": ")))
+            .collect();
+        // A second one would be hidden behind the first.
+        assert!(set.len() < 2, "{name} is set twice");
+        let Some(value) = set.first() else { continue };
+        let value = quoted(value).or_else(|| {
+            let variable = format!("{} = ", value.trim_end_matches(','));
+            let line = lines().find(|l| l.starts_with(&variable))?;
+            quoted(line)
+        });
+        if let Some(value) = value {
+            let value = value.replace("${port}", "8106").replace("{port}", "8106");
+            env.insert(name.to_string(), value);
+        }
+    }
+    env
+}
+
+/// Which of the two `env` doesn't set: a blank one is unset, for the server.
+fn unset(env: &HashMap<String, String>) -> Vec<&'static str> {
+    let set = |name: &&str| env.get(*name).is_some_and(|v| !v.trim().is_empty());
+    OUR_ORIGINS.into_iter().filter(|name| !set(name)).collect()
+}
+
+/// What the server makes of the two in `env`, which has to have both: one that
+/// is missing would load too, as the default.
+fn our_origins(source: &str, env: &HashMap<String, String>) -> [String; 2] {
+    assert_eq!(unset(env), [""; 0], "{source} doesn't set these");
+    let config =
+        Config::from_lookup(|k| env.get(k).cloned()).unwrap_or_else(|e| panic!("{source}: {e}"));
+    [config.app_origin_str(), config.content_origin_str()]
+}
+
+#[test]
+fn every_file_sets_origins_the_server_takes() {
+    let stridelabs = |app: &str, content: &str| {
+        [app, content].map(|host| format!("https://{host}.stridelabs.ai"))
+    };
+    for (env_file, app, content) in [
+        ("deploy/env.production", "parcel", "parcelcontent"),
+        (
+            "deploy/env.staging",
+            "parcel-staging",
+            "parcelcontent-staging",
+        ),
+    ] {
+        for manifest in [SERVICE, MIGRATE_JOB] {
+            assert_eq!(
+                our_origins(
+                    &format!("{manifest} with {env_file}"),
+                    &rendered(manifest, env_file)
+                ),
+                stridelabs(app, content),
+                "{manifest} with {env_file}"
+            );
+        }
+    }
+
+    let readme = "deploy/README.md";
+    let mut env = gcloud_env(&repo_file(readme));
+    env.retain(|name, _| OUR_ORIGINS.contains(&name.as_str()));
+    assert_eq!(
+        our_origins(readme, &env),
+        stridelabs("parcel", "parcelcontent")
+    );
+
+    let local = stridelabs("parcel.local", "parcelcontent.local");
+    let example = ".env.example";
+    assert_eq!(our_origins(example, &dotenv(&repo_file(example))), local);
+    let default = Config::default();
+    let default = [default.app_origin_str(), default.content_origin_str()];
+    let env = OUR_ORIGINS.map(String::from).into_iter().zip(default);
+    assert_eq!(our_origins("the defaults", &env.collect()), local);
+
+    for script in [
+        "scripts/e2e-stack.sh",
+        "tests/functional/conftest.py",
+        "tests/functional/test_startup.py",
+    ] {
+        assert_eq!(
+            our_origins(script, &script_origins(&repo_file(script))),
+            ["http://localhost:8106", "http://127.0.0.1:8106"],
+            "{script}"
+        );
+    }
+}
+
 /// The readers above find what they look for (a broken reader would make
 /// every test here vacuous or fail for the wrong reason).
 #[test]
@@ -211,4 +333,31 @@ fn the_readers_read() {
     );
     assert_eq!(prox.len(), 1);
     assert_eq!(prox.get("K").map(String::as_str), Some("v"));
+    let command = gcloud_env("run \\\n  --set-env-vars A=1,B=https://b \\\n  --c D=2\n");
+    assert_eq!(command.len(), 2);
+    assert_eq!(command.get("B").map(String::as_str), Some("https://b"));
+    for text in [
+        "  PARCEL_APP_ORIGIN=\"http://a:${port}\" \\\n  PARCEL_CONTENT_ORIGIN=\"http://b\" \\\n",
+        "  \"PARCEL_APP_ORIGIN\": f\"http://a:{port}\",\n  \"PARCEL_CONTENT_ORIGIN\": \"http://b\",\n",
+        "x = f\"http://a:{port}\"\nenv = {\n  \"PARCEL_APP_ORIGIN\": x,\n  \"PARCEL_CONTENT_ORIGIN\": \"http://b\",\n",
+    ] {
+        let env = script_origins(text);
+        let found = OUR_ORIGINS.map(|name| env.get(name).map(String::as_str));
+        assert_eq!(found, [Some("http://a:8106"), Some("http://b")], "{text}");
+    }
+    let commented = "  # PARCEL_APP_ORIGIN=\"http://a\" \\\n  PARCEL_CONTENT_ORIGIN=\"http://b\"\n";
+    assert_eq!(unset(&script_origins(commented)), ["PARCEL_APP_ORIGIN"]);
+    let commented = "# x = \"http://a\"\n  \"PARCEL_APP_ORIGIN\": x,\n  # \"PARCEL_CONTENT_ORIGIN\": \"http://b\",\n";
+    assert_eq!(unset(&script_origins(commented)), OUR_ORIGINS);
+    // Replaced, and the old one left as a comment.
+    let both = "#PARCEL_APP_ORIGIN=\"http://old\"\nPARCEL_APP_ORIGIN=\"http://a\"\n";
+    let both = script_origins(both);
+    assert_eq!(
+        both.get("PARCEL_APP_ORIGIN").map(String::as_str),
+        Some("http://a")
+    );
+    // An empty one counts as none, as it does for the server.
+    let example = dotenv("PARCEL_APP_ORIGIN=\nPARCEL_CONTENT_ORIGIN=\" \"  # later\n");
+    assert_eq!(example.len(), 2);
+    assert_eq!(unset(&example), OUR_ORIGINS);
 }
