@@ -307,7 +307,22 @@
 
   if (window.parent === window) return;
 
+  // In another app's frame there is no viewer to talk to, and the browser logs
+  // an error for each message whose target it refuses. So say nothing there,
+  // where that can be seen. In Firefox even the viewer is "null" here, as it
+  // withholds its referrer, and older browsers have no list. Then the message is
+  // sent, and its target origin, below, keeps it from anybody but Parcel.
+  const stranger = (() => {
+    try {
+      const parent = location.ancestorOrigins[0];
+      return Boolean(parent) && parent !== 'null' && parent !== APP_ORIGIN;
+    } catch (_) {
+      return false;
+    }
+  })();
+
   const post = (type, extra) => {
+    if (stranger) return;
     try {
       window.parent.postMessage(Object.assign({ source: 'parcel-helper', type }, extra), APP_ORIGIN);
     } catch (_) {

@@ -21,6 +21,7 @@ describe('parseVersionParam', () => {
   it('parses positive integers', () => {
     expect(parseVersionParam('1')).toBe(1);
     expect(parseVersionParam('42')).toBe(42);
+    expect(parseVersionParam('999999999')).toBe(999_999_999);
   });
 
   it('returns null when absent', () => {
@@ -31,6 +32,8 @@ describe('parseVersionParam', () => {
     expect(parseVersionParam('0')).toBe('invalid');
     expect(parseVersionParam('-1')).toBe('invalid');
     expect(parseVersionParam('01')).toBe('invalid');
+    // `/embed` has the same limit (http/embed.rs, VERSIONS).
+    expect(parseVersionParam('1000000000')).toBe('invalid');
     expect(parseVersionParam('latest')).toBe('invalid');
     expect(parseVersionParam('1.5')).toBe('invalid');
     expect(parseVersionParam('')).toBe('invalid');

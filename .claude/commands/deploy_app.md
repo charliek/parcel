@@ -209,6 +209,10 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
      `scripts/smoke.py`. **For the first release that takes a command line's
      token, a pass without `signin.cli` in the report doesn't count:** say so, and
      that the tag is earlier than `CLI_SINCE`, which is then to be corrected.
+   - Whether the report lists `PASS anon.embed`, which runs only on a tag at or
+     after `EMBED_SINCE` in `scripts/smoke.py`. **For the first release with
+     `/embed`, a pass without it doesn't count:** say so, and that `EMBED_SINCE`
+     is to be set to that release's tag (`deploy/README.md`, "CI and deploys").
    - New Cloud Run revision name
    - The smoke's `RESULT` lines and its JSON path, as the kit prints it (in
      `~/.local/state/slsmoke/parcel/`)

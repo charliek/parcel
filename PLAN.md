@@ -55,9 +55,13 @@ User HTML is untrusted. It is never served from the app origin.
 
 - A separate **content origin** (`PARCEL_CONTENT_ORIGIN`) serves files at
   `/v/{token}/{path}`. The server picks the content router by the request `Host`.
-- Every content response carries `Content-Security-Policy: sandbox allow-scripts
-  allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals
-  allow-downloads; frame-ancestors <app origin>`. The CSP `sandbox` directive gives
+- Every file it serves, a 304 for one, and its HTML error pages carry
+  `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups
+  allow-popups-to-escape-sandbox allow-modals allow-downloads; frame-ancestors <app
+  origin>`, and after the app the origins in `PARCEL_EMBED_ORIGINS` (other apps that
+  may show parcels; none by default, and never a wildcard). Its other answers have
+  no such policy, as none of them is a page: redirects, the page helper,
+  `/health/live` and the page data (JSON). The CSP `sandbox` directive gives
   the document an **opaque origin even on a top-level visit**, so a parcel can never
   read or set cookies or storage for the content domain or its parents. This is why
   the content host can live on a sibling subdomain.
@@ -368,13 +372,15 @@ Types are in `crates/parcel-types/src/api.rs`.
 | GET | `/api/v1/tags?scope=&tag=&q=&mode=&archived=&prefix=&limit=&offset=` | required | `TagList` (facet counts over the parcels the same filters select, `q` in `mode` `auto`/`exact`/`relaxed`; `relaxed` when the relaxed search ran; limit ≤ 1000) |
 | POST | `/api/v1/tags/rename` | required | `RenameTagRequest` → `TagsUpdated` (the caller's parcels; merges) |
 | POST | `/api/v1/tags/delete` | required | `DeleteTagRequest` → `TagsUpdated` (the caller's parcels) |
+| GET | `/embed/p/{id}[/v/{n}]`, `/embed/@{handle}/{slug}[?v=n]`, each with `?page=` | the session, in a named app's frame | 302 to a content link, else one refusal page (404); only when `PARCEL_EMBED_ORIGINS` is set (see "Parcels in other apps' frames") |
 | GET | anything else | — | SPA (`index.html` fallback) when `PARCEL_STATIC_DIR` is set |
 
 Content host (`PARCEL_CONTENT_ORIGIN`): `GET /v/{token}/{path}` serves a file
 (`/v/{token}/` redirects to the entry); `/d/{token}[/{collection}[/{key}]]`
 is the page's data (same verbs and bodies as the API above; writes need an
 owner-scope token; CORS `*`, `OPTIONS` preflight); `/_parcel/helper.<hash>.js`
-is the page helper. Nothing else.
+is the page helper. Nothing else. The apps in `PARCEL_EMBED_ORIGINS` may frame what
+it serves, as Parcel's own app may.
 
 Web app routes: `/` (my parcels and "shared with me", or landing when signed
 out), `/p/:id` and `/p/:id/v/:version` (viewer; public parcels need no
@@ -679,6 +685,14 @@ iframe `load` (then `hello`), `bye` or remount; until then the viewer sends
 only `hello` and acts on nothing but `ready`/`bye`. Framed, the helper opens
 links to other origins in a new tab.
 
+In another app's frame (see "Parcels in other apps' frames") the helper sends
+nothing when the first of `location.ancestorOrigins` is a real origin and not
+Parcel's. Firefox says `"null"` when the framing page withholds its referrer, as
+Parcel's own viewer does, and older browsers have no list: then the helper still
+sends. In a stranger's frame the browser then drops the message for its target
+origin, and logs that. Storage, data and links work there as everywhere;
+comments don't.
+
 **Page data.** Collections of keyed JSON items per parcel, shared by every
 version, deleted with the parcel. Readable by anyone who can view the parcel;
 writable only by its owner — through the API (CLI, agents) or from the page
@@ -687,6 +701,85 @@ Names are `[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}`. Limits: one value
 `PARCEL_MAX_DATA_VALUE_BYTES` (256 KiB); a parcel `PARCEL_MAX_DATA_BYTES`
 (10 MiB), counting each item's compact JSON plus 128 bytes. Visitor writes
 (polls from anonymous viewers) are deliberately not supported yet.
+
+## Parcels in other apps' frames
+
+Another app can show a parcel inside its own page, to a person who is signed in
+to Parcel in that browser. The operator names each such app by its exact origin
+in `PARCEL_EMBED_ORIGINS`; the default is none, and then there is no `/embed`
+route and every policy is as if this section weren't here. What the other app
+has to do is in `deploy/README.md`, "Parcels in another app".
+
+**The address** is `/embed` and then the parcel's own path and query, and the
+other app builds it that way, so its shape is fixed:
+
+| Address | Shows |
+|---|---|
+| `/embed/p/<id>` | the current version |
+| `/embed/p/<id>/v/<n>` | that version |
+| `/embed/@<handle>/<slug>[?v=<n>]` | by clean address; earlier handles and slugs work |
+| `?page=<path>` on any of them | that page; the browser carries a `#fragment` over by itself |
+
+| Request | Answer |
+|---|---|
+| `GET` of a good address in a named app's frame, by someone who may see the parcel | 302 to a new content link, with the scope Parcel's viewer would give (`frame_scope`) |
+| the same, by anybody else; a version or page there isn't | 404, the refusal page |
+| `GET` without a named app's `Referer`, or of a bad address | the same page, and nothing is looked up |
+| a failure of Parcel's own | the same page with 500, and the cause in the log |
+| any other method, `HEAD` too | 405, `Allow: GET` |
+
+An address is good when it is written exactly as the viewer's own: it is parsed
+(`ParcelRef`), written back (`viewer_path`), and has to be the same path, but for
+capitals and one slash at the end. So there is no `%` in the path, no `/v/0` or
+`/v/03`, nothing before `/p/`. A version is 1 to 999999999, as in the viewer. `v`
+and `page` may each be there once, spelt plainly; other keys are ignored.
+
+**Two checks, for two questions.** *Who may show the page* is `frame-ancestors`,
+on the content and on the refusal page: Parcel, then the named apps. It covers
+every page above the parcel, not just the nearest. *Whose request this is* can't
+be said by it, since the session cookie is `SameSite=Lax` and goes along with any
+frame on the same site. So `auth/frame.rs` has, before anything is looked up:
+
+1. exactly one `Referer`, an `http` or `https` address, whose origin is a named
+   app's. Without it the address doesn't answer at all, not even for a public
+   parcel;
+2. for the cookie to count: `GET`, this route, and exactly one each of
+   `Sec-Fetch-Site: same-site`, `Sec-Fetch-Mode: navigate`,
+   `Sec-Fetch-Dest: iframe`. Otherwise the caller is nobody.
+
+Both are needed. A page on any sibling host sends the same fetch headers; and
+Firefox and WebKit send the named app's `Referer` for a sandboxed document inside
+it, which has no origin and sends `cross-site`. They say who *started* the
+request. A document of the app itself always passes, and so does what runs with
+its origin: a `srcdoc` document, a sandbox with `allow-same-origin`. An app is
+named only when all of that is its own.
+
+The session is then checked as everywhere (`check_session`), but one that is no
+good is nobody: no 401, and no cookie is set or cleared. `Authorization` is not
+read. The development user is held to the same rule. A change to any of this is
+tried again in Chromium, Firefox and WebKit, over HTTPS with a real session.
+
+**The refusal page** is one page for every reason, made from the address alone,
+with a link to the parcel in Parcel. The reason is only logged. It is the only
+page at the app's origin that another site may frame, so its policy has a
+`sandbox` that leaves it no origin and no script.
+
+**What a frame can and can't do.** The app can't read the page, its address or
+its data. It can send it messages, cover it, and choose which parcel to show. A
+parcel that obeys messages from anybody can be made to give away its content,
+its data and its own link, or, when the viewer owns it, to change its data; so
+can one whose button is clicked by a trick. The link works for the configured
+token life (12 hours). The owner keeps the owner's scope there all the same, so
+that a page that saves still saves: the named apps are the operator's own.
+
+**Switching an app off** stops new links for it and every answer from then on.
+It doesn't reach a page already open, a link already handed out (until it ends),
+or a copy in a browser's cache (an hour at most). A new
+`PARCEL_CONTENT_SIGNING_KEY` ends the links, and signs everybody out.
+
+**Not offered:** comments in the frame, signing in from it, telling the app
+whether the parcel showed, an app on another site (the cookie doesn't reach its
+frames, so it can show public parcels only), wildcards.
 
 ## Sign-in providers and sharing (v0.3)
 
@@ -733,7 +826,9 @@ working until it expires or the user signs out everywhere.
 or `none`; unsafe methods (anything but GET/HEAD/OPTIONS) authenticated by
 cookie also need `Origin` = `PARCEL_APP_ORIGIN`. Bearer `pcl_` tokens (CLI,
 agents) are unaffected. The content origin is sandboxed (opaque origin), so
-its requests never carry the app's cookie.
+its requests never carry the app's cookie. One route has a rule of its own:
+`/embed/…`, for the frames of the apps the operator names (see "Parcels in other
+apps' frames").
 
 **A command line's access tokens** (`auth/bearer.rs`). A provider with
 `AUTH_<ID>_CLI_CLIENT_ID` and `_CLI_AUDIENCE` set issues tokens `/api/v1` takes

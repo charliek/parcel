@@ -46,6 +46,10 @@ spec:
               value: https://${APP_DOMAIN}
             - name: PARCEL_CONTENT_ORIGIN
               value: https://${CONTENT_DOMAIN}
+            # The apps that may show parcels in a frame (deploy/README.md,
+            # "Parcels in another app"); empty for none.
+            - name: PARCEL_EMBED_ORIGINS
+              value: "${EMBED_ORIGINS}"
             # Sign-in: one provider, slauth. For more (Okta, Keycloak…) set
             # AUTH_PROVIDERS and AUTH_<ID>_* — see deploy/README.md.
             - name: AUTH_MODE

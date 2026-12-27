@@ -138,6 +138,23 @@ class DeployTest(unittest.TestCase):
                     r' +key: "[1-9][0-9]*"\n',
                 )
 
+    def test_only_productions_parcels_are_shown_in_falconer(self):
+        for name, origins in (
+            ("production", "https://falconer.stridelabs.ai"),
+            ("staging", ""),
+        ):
+            with self.subTest(environment=name):
+                rendered = Path(f"{self.log}.service.yaml")
+                rendered.unlink(missing_ok=True)
+                script = str(ROOT / "deploy/deploy.sh")
+                ran = self.run_in_tmp([script, name, TAG])
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                found = re.findall(
+                    r"- name: PARCEL_EMBED_ORIGINS\n +value: (.*)\n",
+                    rendered.read_text(),
+                )
+                self.assertEqual(found, [f'"{origins}"'])
+
     def test_the_script_refuses_anything_else_before_calling_gcloud(self):
         for tag in NOT_TAGS:
             with self.subTest(tag=tag):

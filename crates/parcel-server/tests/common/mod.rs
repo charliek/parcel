@@ -15,6 +15,7 @@
 
 #![allow(dead_code)]
 
+pub mod frame;
 pub mod sign_in;
 
 use std::io::Write;

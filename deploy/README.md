@@ -277,6 +277,55 @@ section 13):
 Until step 5, a rollback to the previous revision brings back the old key, and it
 works. After step 5, no rollback may go to a revision that uses the old version.
 
+## Parcels in another app
+
+An app on the same site can show parcels inside its own pages, to people signed in
+to Parcel in that browser (PLAN.md, "Parcels in other apps' frames").
+`PARCEL_EMBED_ORIGINS` names each by its exact origin, separated by commas. Unset,
+no other app can, and `/embed` doesn't exist. The server doesn't start with an
+entry that isn't an exact origin.
+
+**Before naming an app**, be sure that everything on its origin is its own. Other
+people's files served from there, `srcdoc` documents and frames with
+`allow-same-origin` all count as the app. And its host name has to be the app's
+already, or not exist: whoever answers there is the app.
+
+What the app does:
+
+- Frame `<parcel>/embed` and then the parcel's own path and query
+  (`/embed/p/<id>`, `/embed/@<handle>/<slug>?page=…`), with
+  `referrerpolicy="origin"` and
+  `sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox
+  allow-modals allow-downloads"`, never `allow-same-origin`. Without the two popup
+  words links in the frame go nowhere.
+- Allow **both** Parcel hosts in its `frame-src`: the address leads on to the
+  content host.
+- Have a plain link to the parcel beside the frame. Parcel doesn't tell the app
+  whether the parcel showed; somebody signed out sees a page that says so, with a
+  link.
+- Treat any message from the frame as a stranger's.
+- Send `frame-ancestors 'none'` (or only itself) on its own pages, so that nobody
+  can use one of them to ask for a parcel.
+
+What the app can do: show any parcel whose address it knows to a person who may
+see it, cover it, and send it messages. It can't read it, but it can work out
+whether that person can open that address, and so which versions and pages there
+are, from how long the frame takes, the frames inside it and the messages it sends.
+A parcel that does what any message says can be made to give away its content, its
+data and its own link, or to change its owner's data, so a page that listens to
+`message` events should check `event.origin`. That is good advice in Parcel's own
+viewer too.
+
+An app on **another site** can be named, but a browser sends it no session: it can
+show public parcels only.
+
+**To switch an app off**, take its name off and deploy, or roll back; do it before
+its host name goes to somebody else. That ends new links and stops the frame for
+every answer from then on. It doesn't reach a page that is open already, a link
+that was handed out (it works until it ends, 12 hours by default), or a copy in a
+browser's cache (an hour at most). A new `PARCEL_CONTENT_SIGNING_KEY` ends every
+link at once where the new revision answers, and signs everybody out.
+
 ## MCP server
 
 `PARCEL_MCP_ENABLED=true` (set in `cloud-run-service.yaml`) serves MCP at
@@ -311,6 +360,14 @@ Each release:
 /deploy:build          # CHANGELOG entry + date tag vYYYY.MM.DD → release.yml builds + pushes the image
 /deploy_app v2026.10.16  # .claude/commands/deploy_app.md → deploy.yml (migrate job, then the service)
 ```
+
+**The first release with `/embed`** has two more steps, since `EMBED_SINCE` in
+`scripts/smoke.py` was a guess when it was written:
+
+1. Before its tag is made, set `EMBED_SINCE` to that tag. If the tag has to be
+   another one after all, correct it before `/deploy_app`.
+2. Read the smoke's report. It has to list `PASS anon.embed`; without that line the
+   deploy isn't verified, whatever the result says.
 
 `/deploy_app` also runs the smoke before and after the deploy (see
 [Smoke](#smoke)), so a deploy counts as verified by the smoke, not by
@@ -359,12 +416,18 @@ line's client `parcel-cli`), mcp (the connector `parcel-claude-code`), pat
 (parcel's `pcl_` API token), write, logs. `signin.cli` signs the smoke user in as
 `parcel-cli`, asks `/api/v1/me` and revokes; in production two controls check
 that this token is refused at `/mcp` and a connector's at the API. They are left
-out on a tag older than `CLI_SINCE`. The local smoke needs a local slauth that
-has `parcel-cli`.
+out on a tag older than `CLI_SINCE`. `anon.embed` (production, from
+`EMBED_SINCE`) checks that exactly Parcel and Falconer may show a parcel in a
+frame: change it with `EMBED_ORIGINS` in `deploy/env.production`. From the same
+release `write.page` requires the same two of the page itself and shows it as
+Falconer's frame; before it, it is NOTRUN if the page names another app, because
+then `EMBED_SINCE` is too late. The local smoke needs a local slauth that has
+`parcel-cli`.
 The write tier publishes a private one-file page titled `smoke-<run id>`,
-fetches it from the content origin, adds a version, then deletes it and
-confirms it is gone. Left behind: at most two content-addressed blobs, until
-GC collects them. A run also deletes the smoke user's own stale `smoke-*`
+fetches it from the content origin, adds a version, shows it as the frame of
+another app (Falconer in production, locally the first one named, if any), then
+deletes it and confirms it is gone. Left behind: at most two content-addressed
+blobs, until GC collects them. A run also deletes the smoke user's own stale `smoke-*`
 pages (at most five, older than 15 minutes). On this machine it writes only its
 state directory and, in `--setup`, `smoke-users.toml`.
 

@@ -142,6 +142,25 @@ impl ParcelRef {
         found(RefTarget::Slug { handle: None, slug }, query_version()?)
     }
 
+    /// The path of the web app's address for this reference: `/p/<id>`, with
+    /// `/v/<n>` when it pins a version, or `/@<handle>/<slug>`, whose version
+    /// goes in the query. `None` for a slug without a handle: only its owner
+    /// could say whose it is.
+    pub fn viewer_path(&self) -> Option<String> {
+        match (&self.target, self.version) {
+            (RefTarget::Id(id), None) => Some(format!("/p/{id}")),
+            (RefTarget::Id(id), Some(v)) => Some(format!("/p/{id}/v/{v}")),
+            (
+                RefTarget::Slug {
+                    handle: Some(handle),
+                    slug,
+                },
+                _,
+            ) => Some(format!("/@{handle}/{slug}")),
+            (RefTarget::Slug { handle: None, .. }, _) => None,
+        }
+    }
+
     /// What a URL for this reference carries after its path: `?v=<n>`,
     /// `page=<path>` and `#fragment`, so canonicalizing a ref keeps them.
     pub fn url_suffix(&self) -> String {
@@ -367,6 +386,20 @@ mod tests {
             "?page=a%20b/c%26d.html"
         );
         assert_eq!(ParcelRef::parse(id).unwrap().url_suffix(), "");
+    }
+
+    #[test]
+    fn viewer_paths_are_the_web_apps_addresses() {
+        for (input, path) in [
+            ("abcdefghijkm", Some("/p/abcdefghijkm")),
+            ("abcdefghijkm?page=a.md", Some("/p/abcdefghijkm")),
+            ("/p/abcdefghijkm/v/3?v=9", Some("/p/abcdefghijkm/v/3")),
+            ("@Ada/parcel/Plan?v=2", Some("/@ada/parcel/plan")),
+            ("plan", None),
+        ] {
+            let parsed = ParcelRef::parse(input).unwrap();
+            assert_eq!(parsed.viewer_path().as_deref(), path, "{input:?}");
+        }
     }
 
     #[test]

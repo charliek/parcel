@@ -23,6 +23,8 @@ export default defineConfig({
       '/api': { target: BACKEND, changeOrigin: true },
       // Server-side sign-in (login, callback, logout): redirects and cookies.
       '/auth/': { target: BACKEND, changeOrigin: true },
+      // Parcels for other apps' frames (PARCEL_EMBED_ORIGINS).
+      '/embed/': { target: BACKEND, changeOrigin: true },
       '/openapi.json': { target: BACKEND, changeOrigin: true },
       '/docs': { target: BACKEND, changeOrigin: true },
       // The MCP endpoint checks `Host` against its resource URL (DNS-rebinding

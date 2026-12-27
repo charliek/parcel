@@ -10,11 +10,21 @@ import { defineConfig, devices } from '@playwright/test';
  *
  * - Default: `bun run e2e` starts (or reuses) Vite on :5178, which proxies
  *   `/api` to the backend on :8106.
- * - Against another stack: `PARCEL_E2E_BASE_URL=https://parcel.local.stridelabs.ai bun run e2e`
- *   (no dev server is started).
+ * - Against another stack: `PARCEL_E2E_BASE_URL=http://localhost:18110 bun run e2e`
+ *   beside `scripts/e2e-stack.sh`, as CI does (no dev server is started).
+ *
+ * `embed.spec.ts` needs `http://localhost:<port>`, and a server that names the
+ * app at the next port, as `scripts/e2e-stack.sh` does.
  */
 const BASE_URL = process.env.PARCEL_E2E_BASE_URL ?? 'http://localhost:5178';
 const START_DEV_SERVER = !process.env.PARCEL_E2E_BASE_URL;
+
+/**
+ * What a parcel does inside a frame: browsers differ in what they send for a
+ * frame and in what they show it of the page around it, so these run in three.
+ * The rest of the web app is tried in Chromium.
+ */
+const FRAME_SPECS = /\/(embed|frame-bridge|comments|live-update|page-data)\.spec\.ts$/;
 
 export default defineConfig({
   testDir: './e2e',
@@ -33,7 +43,11 @@ export default defineConfig({
     // Local *.local.stridelabs.ai certificates may not be in Playwright's store.
     ignoreHTTPSErrors: true,
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'firefox', use: { ...devices['Desktop Firefox'] }, testMatch: FRAME_SPECS },
+    { name: 'webkit', use: { ...devices['Desktop Safari'] }, testMatch: FRAME_SPECS },
+  ],
   webServer: START_DEV_SERVER
     ? {
         command: 'bun run dev',

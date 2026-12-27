@@ -31,7 +31,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
 use crate::error::AppError;
-use crate::http::{auth, health, openapi, spa, version};
+use crate::http::{auth, embed, health, openapi, spa, version};
 use crate::state::AppState;
 use crate::{content, db, gc, search};
 
@@ -149,16 +149,27 @@ fn app_router(state: AppState) -> Router {
         None => app.fallback(|| async { AppError::NotFound("not found".into()) }),
     };
 
-    // Publishes stream their own size checks (see `publish::read_multipart`);
-    // this outer cap only bounds what a single request may send at all.
-    let body_cap = usize::try_from(state.config.limits.max_upload_bytes)
-        .unwrap_or(usize::MAX)
-        .saturating_add(1024 * 1024);
-
-    app.with_state(state)
+    let body_cap = body_cap(&state.config);
+    let embed = embed::router(&state);
+    let app = app
+        .with_state(state)
         .layer(DefaultBodyLimit::disable())
         .layer(RequestBodyLimitLayer::new(body_cap))
-        .layer(stridelabs_http::security_headers())
+        .layer(stridelabs_http::security_headers());
+    // After the header layer, which would forbid framing: it has its own.
+    match embed {
+        Some(embed) => app.merge(embed),
+        None => app,
+    }
+}
+
+/// The most a single request to the app may send. Publishes stream their own
+/// size checks (see `publish::read_multipart`); this outer cap only bounds the
+/// whole.
+pub(crate) fn body_cap(config: &Config) -> usize {
+    usize::try_from(config.limits.max_upload_bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1024 * 1024)
 }
 
 #[cfg(feature = "swagger-ui")]
@@ -232,6 +243,7 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
         auth_mode = config.auth_mode.as_str(),
         app_origin = %config.app_origin_str(),
         content_origin = %config.content_origin_str(),
+        embed_origins = %config.embed_origins.join(","),
         "starting parcel"
     );
     for p in &config.providers {
