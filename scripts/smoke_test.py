@@ -60,7 +60,8 @@ class FakeParcel(FakeServer):
     `pause_pcl`, `logout_noop`, `mcp_other`, `mcp_is_error`, `mcp_no_metadata`,
     `mcp_takes_id_token`, `refuse_cli`, `cli_other`, `mcp_takes_cli`,
     `api_takes_connector`, `cookie_beats_bearer`, `fail_publish`, `publish_then_500`, `fail_update`, `no_csp`,
-    `csp`, `framers`, `embed_header`, `embed_takes_anyone`, `embed_shows_another`, `frame_session_everywhere`,
+    `csp`, `embed_csp`, `framers`, `embed_header`, `embed_takes_anyone`, `embed_shows_another`,
+    `frame_session_everywhere`,
     `delete_noop`, `on_mint`, `refuse_minted`, `fail_token_list`, `spa_asset`."""
 
     def __init__(self, slauth: FakeSlauth, clock: FakeClock):
@@ -93,6 +94,8 @@ class FakeParcel(FakeServer):
         self.fail_update = False
         self.no_csp = False
         self.csp: str | None = None  # the content CSP's value, when not parcel's own
+        self.embed_csp: str | None = None  # `csp`, for a link the embed address gave
+        self.embedded: set = set()  # the tokens of those links
         self.framers: list = [smoke.FALCONER]  # PARCEL_EMBED_ORIGINS
         self.embed_header: tuple | None = None  # one more on the embed address's refusals
         self.embed_takes_anyone = False  # no Referer needed
@@ -557,6 +560,7 @@ class FakeParcel(FakeServer):
             token = secrets.token_urlsafe(20)
             version = 1 if self.embed_shows_another else len(p["versions"])
             self.grants[token] = (parcel_id, version)
+            self.embedded.add(token)
             path = f"/v/{token}/index.html"
             self.capabilities.append(path)
             return Reply.redirect(self.content.url + path, headers)
@@ -654,6 +658,8 @@ class FakeParcel(FakeServer):
             )
             if not self.no_csp:
                 policy = self.csp or f"{SANDBOX}; {self._ancestors()}"
+                if token in self.embedded and self.embed_csp:
+                    policy = self.embed_csp
                 reply.headers.append(("Content-Security-Policy", policy))
             return reply
 
@@ -1069,6 +1075,7 @@ class SmokeTest(unittest.TestCase):
 
     def test_cli_checks_are_left_out_for_a_release_before_them(self):
         self.app.refuse_cli = True  # such a release would fail them
+        self.app.framers = []
         ran = self.serve(BEFORE_CLI)
         self.assertEqual(ran.code, 0, ran.out + ran.err)
         for left_out in (
@@ -1191,6 +1198,58 @@ class SmokeTest(unittest.TestCase):
         self.assertIn(ran.status("anon.embed"), (None, "SKIP"))
         self.assertNotIn("another app", ran.detail("write.page"))
         self.assertEqual(self.app.requests("GET", "/embed/.*"), [])
+
+    def test_locally_a_frame_is_tried_if_an_app_is_named(self):
+        self.app.resource = smoke.LOCAL_URL + "/api"
+        for framers in (["http://localhost:5179"], []):
+            with self.subTest(framers=framers):
+                self.app.framers = framers
+                ran = self.run_smoke(
+                    "local", "--url", self.app.url, environ=self.local_environ
+                )
+                self.assertEqual(ran.code, 0, ran.out + ran.err)
+                tried = "another app" in ran.detail("write.page")
+                self.assertEqual(tried, bool(framers))
+
+    def test_a_release_that_embeds_before_the_tag_it_should_is_no_pass(self):
+        # EMBED_SINCE set later than the first release that has it.
+        ran = self.serve(BEFORE_EMBED)
+        self.assertEqual(ran.code, 3, ran.out + ran.err)  # loud, and never a rollback
+        self.assertEqual(ran.status("write.page"), "NOTRUN")
+        self.assertIn("EMBED_SINCE", ran.detail("write.page"))
+        self.assertEqual(ran.status("cleanup.page"), "PASS")
+
+    def test_content_that_falconer_cant_frame_fails_write(self):
+        # The embed address names Falconer, so `anon.embed` passes; the content origin
+        # doesn't, so its frame stays blank.
+        app = self.app.url
+        for csp in (
+            f"{SANDBOX}; frame-ancestors {app}",
+            f"{SANDBOX}",
+            f"{SANDBOX}; frame-ancestors {app} https://falconer.example",
+            f"{SANDBOX}; frame-ancestors {app} {smoke.FALCONER} https://second.test",
+            f"{SANDBOX}; frame-ancestors {app} {smoke.FALCONER}, frame-ancestors {app}",
+        ):
+            with self.subTest(csp=csp):
+                self.app.csp = csp
+                ran = self.production()
+                self.assertEqual(ran.code, 1, ran.out)
+                self.assertEqual(ran.status("anon.embed"), "PASS")
+                self.assertEqual(ran.status("write.page"), "FAIL")
+                self.assertIn("frame-ancestors", ran.detail("write.page"))
+                self.assertEqual(ran.status("cleanup.page"), "PASS")
+
+    def test_the_embedded_page_has_the_viewers_policy(self):
+        for csp in (
+            f"{SANDBOX}; frame-ancestors {self.app.url}",
+            f"{SANDBOX} allow-same-origin; frame-ancestors {self.app.url} {smoke.FALCONER}",
+        ):
+            with self.subTest(csp=csp):
+                self.app.embed_csp = csp
+                ran = self.production()
+                self.assertEqual(ran.code, 1, ran.out)
+                self.assertEqual(ran.status("write.page"), "FAIL")
+                self.assertEqual(ran.status("cleanup.page"), "PASS")
 
     def test_who_may_frame_a_parcel_is_exactly_two(self):
         for framers in (

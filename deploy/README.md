@@ -357,6 +357,14 @@ Each release:
 /deploy_app v2026.10.16  # .claude/commands/deploy_app.md → deploy.yml (migrate job, then the service)
 ```
 
+**The first release with `/embed`** has two more steps, since `EMBED_SINCE` in
+`scripts/smoke.py` was a guess when it was written:
+
+1. Before its tag is made, set `EMBED_SINCE` to that tag. If the tag has to be
+   another one after all, correct it before `/deploy_app`.
+2. Read the smoke's report. It has to list `PASS anon.embed`; without that line the
+   deploy isn't verified, whatever the result says.
+
 `/deploy_app` also runs the smoke before and after the deploy (see
 [Smoke](#smoke)), so a deploy counts as verified by the smoke, not by
 `deploy.sh`'s probes alone.
@@ -406,14 +414,16 @@ line's client `parcel-cli`), mcp (the connector `parcel-claude-code`), pat
 that this token is refused at `/mcp` and a connector's at the API. They are left
 out on a tag older than `CLI_SINCE`. `anon.embed` (production, from
 `EMBED_SINCE`) checks that exactly Parcel and Falconer may show a parcel in a
-frame: change it with `EMBED_ORIGINS` in `deploy/env.production`. The first
-release that has it counts as checked only if the report lists `anon.embed`. The
-local smoke needs a local slauth that has `parcel-cli`.
+frame: change it with `EMBED_ORIGINS` in `deploy/env.production`. From the same
+release `write.page` requires the same two of the page itself and shows it as
+Falconer's frame; before it, it is NOTRUN if the page names another app, because
+then `EMBED_SINCE` is too late. The local smoke needs a local slauth that has
+`parcel-cli`.
 The write tier publishes a private one-file page titled `smoke-<run id>`,
 fetches it from the content origin, adds a version, shows it as the frame of
-another app when one is named (`PARCEL_EMBED_ORIGINS`), then deletes it and
-confirms it is gone. Left behind: at most two content-addressed blobs, until
-GC collects them. A run also deletes the smoke user's own stale `smoke-*`
+another app (Falconer in production, locally the first one named, if any), then
+deletes it and confirms it is gone. Left behind: at most two content-addressed
+blobs, until GC collects them. A run also deletes the smoke user's own stale `smoke-*`
 pages (at most five, older than 15 minutes). On this machine it writes only its
 state directory and, in `--setup`, `smoke-users.toml`.
 

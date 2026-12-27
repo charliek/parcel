@@ -97,8 +97,9 @@ CLI_AUDIENCE = "parcel"
 # report is read for `signin.cli`.
 CLI_SINCE = "v2026.12.26"
 # The app that shows production's parcels in a frame (deploy/env.production), and the
-# first release that lets it. A guess as well: that release's report is read for
-# `anon.embed`.
+# first release that lets it. A guess as well: set to that release's tag before its smoke
+# runs, and its report is read for a passing `anon.embed` (deploy/README.md, "CI and
+# deploys"). Too late a tag here makes `write.page` NOTRUN, so it can't go unseen.
 FALCONER = "https://falconer.stridelabs.ai"
 EMBED_SINCE = "v2026.12.27"
 MCP_SCOPE = "openid parcel:read"  # whoami needs only read; no offline_access
@@ -513,8 +514,7 @@ def anon_embed(run):
     for name in ("X-Frame-Options", "Set-Cookie", "Location"):
         if answer.header(name):
             run.fail(f"{what}: 404, but with {name}")
-    if ancestors(policies_of(answer)) != [slsmoke.origin_of(run.url), FALCONER]:
-        run.fail(f"{what}: frame-ancestors isn't exactly parcel's app and Falconer")
+    only_falconer(run, policies_of(answer), what)
     run.pass_("only parcel and Falconer may show a parcel in a frame")
 
 
@@ -815,15 +815,31 @@ def ancestors(header: str) -> list:
     return policies[0].get("frame-ancestors", []) if len(policies) == 1 else []
 
 
+def embeds(run) -> bool:
+    """Whether Falconer must be able to show this release's parcels. It comes from the
+    environment and the tag, never from what the release answers: a content origin that
+    forgot Falconer would otherwise excuse itself from being tried."""
+    if run.env_name != "production":
+        return False
+    return slsmoke.parse_tag(run.tag) >= slsmoke.parse_tag(EMBED_SINCE)
+
+
+def only_falconer(run, policies: str, what: str) -> None:
+    """Fails unless `policies` let exactly parcel's own app and Falconer frame `what`."""
+    if ancestors(policies) != [slsmoke.origin_of(run.url), FALCONER]:
+        run.fail(f"{what}: frame-ancestors isn't exactly parcel's app and Falconer")
+
+
 def framed_by(origin: str) -> dict:
     """The headers of the frame an app at `origin` shows a parcel in."""
     return {**FRAME, "Referer": origin + "/"}
 
 
-def framed(run, parcel_id: str, marker: str, app: str) -> None:
+def framed(run, parcel_id: str, marker: str, app: str, policies: str) -> None:
     """The page in the frame of the app at `app`: the embed address sends the smoke user's
-    session on to the content origin. Two controls: without the app's `Referer` it doesn't,
-    and the same four headers get nothing at an API route."""
+    session on to the content origin, which serves it under the same `policies` as in
+    parcel's own viewer. Two controls: without the app's `Referer` it doesn't, and the same
+    four headers get nothing at an API route."""
     what = "GET /embed/p/{id}"
     path = "/embed/p/" + urllib.parse.quote(parcel_id, safe="")
     headers = framed_by(app)
@@ -832,7 +848,9 @@ def framed(run, parcel_id: str, marker: str, app: str) -> None:
     if url:
         run.secret(url)
     run.expect(answer, 302, what=f"{what} (as a named app's frame)")
-    served(run, url, "version in a named app's frame", marker)
+    shown = "version in a named app's frame"
+    if served(run, url, shown, marker) != policies:
+        run.fail(f"the page's {shown} has another content policy than in the viewer")
     stranger = {k: v for k, v in headers.items() if k != "Referer"}
     refused = run.call("GET", path, headers=stranger)
     run.secret(refused.header("Location"))
@@ -899,13 +917,22 @@ def write_page(run):
         run.fail("POST /api/v1/parcels/{id}/versions: the new version isn't 2")
     _, policies = view(run, parcel_id, 2, markers[1])
     own = {slsmoke.origin_of(url) for url in (run.url, run.env.url)}
+    if embeds(run):
+        only_falconer(run, policies, "the page on the content origin")
     others = [app for app in ancestors(policies) if app not in own]
     if others:
-        framed(run, parcel_id, markers[1], others[0])
+        framed(run, parcel_id, markers[1], others[0], policies)
     delete_page(run, parcel_id, 204)
     stale = run.call("GET", first, headers=HTML_ACCEPT)
     run.expect(stale, 403, 404, 410, what="GET the deleted page (content origin)")
     deleted = True  # only once its absence is confirmed
+    if others and run.env_name == "production" and not embeds(run):
+        # The release is fine and the smoke isn't: loud, but no reason to roll back.
+        run.notrun(
+            f"another app may frame parcels, but {run.tag} is before EMBED_SINCE "
+            f"({EMBED_SINCE}), so anon.embed was left out: correct EMBED_SINCE in "
+            "scripts/smoke.py and run this again"
+        )
     run.pass_(
         f"published, served sandboxed, updated, served again, "
         f"{'shown in another app, ' if others else ''}deleted and gone "
