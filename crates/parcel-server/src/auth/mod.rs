@@ -22,6 +22,7 @@
 
 pub mod bearer;
 pub mod cookie;
+pub(crate) mod frame;
 pub mod provider;
 
 use std::sync::LazyLock;

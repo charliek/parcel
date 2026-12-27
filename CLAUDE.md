@@ -79,7 +79,11 @@ PARCEL_E2E_BASE_URL=http://localhost:18110 make e2e   # Playwright
 8. **Page data is written only with owner authority**: the owner's API
    credentials, or an owner-scope content capability (minted only when the
    owner views their own parcel). Public- and member-scope capabilities read,
-   never write, and stop working when access is withdrawn.
+   never write, and stop working when access is withdrawn. The owner's own
+   parcel in a named app's frame gets that scope too (`http::embed::frame_scope`),
+   so a page that saves still saves. The browser keeps the framing app from
+   reading the page; a page that obeys messages from anybody can still be made
+   to give away or change what it can reach.
 9. **The page helper talks only to the app origin** (baked in at startup)
    and the viewer accepts its messages only from its own iframe, as
    untrusted input. Only anchors and comment numbers cross, never comment
@@ -88,7 +92,16 @@ PARCEL_E2E_BASE_URL=http://localhost:18110 make e2e   # Playwright
 10. **Sign-in state lives in signed cookies, not tables.** The session is
    `HMAC(user, epoch, expiry, provider)`; the server stores no provider
    tokens. Cookie writes need `Origin` = the app origin, and a cookie only
-   counts for `Sec-Fetch-Site` same-origin/none. `/api/v1` takes two bearer
+   counts for `Sec-Fetch-Site` same-origin/none. One exception,
+   `auth/frame.rs`, for the route `/embed/{*rest}` alone: `GET`, `same-site` +
+   `navigate` + `iframe`, with a `Referer` whose origin is in
+   `PARCEL_EMBED_ORIGINS`. It reads the session, never sets or clears it. The
+   fetch headers and the `Referer` are both needed, and say who started the
+   request, not who frames it: that is `frame-ancestors`. Only `http/embed.rs`
+   can ask for it (`EmbedRoute`); keep it that way: made once, in the one
+   handler, never handed on, and no second route or handler under `/embed`.
+   `check_session` is for `session_user` and `frame_caller` alone. Never use it
+   for another route. `/api/v1` takes two bearer
    credentials: a `pcl_` token, and an access token a provider issued to its
    command-line client (`auth/bearer.rs`: `AUTH_<ID>_CLI_CLIENT_ID` and
    `_AUDIENCE`, `parcel:read` to read, `parcel:write` for the rest). The second
