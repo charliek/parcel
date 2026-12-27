@@ -219,34 +219,18 @@ def test_a_login_that_is_not_finished_changes_nothing(
     assert "pcl_old" not in config.read_text()
 
 
-@pytest.mark.parametrize("provider", ["one", "all"])
-def test_a_new_login_leaves_the_one_it_replaces(cli: Cli, two: MockIdp, provider: str):
-    """At either provider: a login from ``all`` could be stored in the moment
-    between, and ending that one would end others."""
+@pytest.mark.parametrize("new", ["one", "all"])
+@pytest.mark.parametrize("old", ["one", "all"])
+def test_a_new_login_ends_the_one_it_replaces(cli: Cli, two: MockIdp, old: str, new: str):
+    """Where that ends no other, which the replaced one's own provider decides."""
     email = unique_email("Rita Replaced")
-    ok(cli.login(email, "--provider", provider))
-    done = ok(cli.login(email, "--provider", provider))
+    ok(cli.login(email, "--provider", old))
+    done = ok(cli.login(email, "--provider", new))
     first, second = sign_ins(two, email)
-    assert (first.over, second.over) == (False, False)
-    assert "left to run out" in done.stderr
+    assert (first.over, second.over) == (old == "one", False)
+    left = f"replaces was not ended at {two.tenants[old].issuer}, "
+    assert (left in done.stderr) == (old == "all"), done.stderr
     assert_still_renews(cli, email)
-
-
-def test_a_new_login_ends_the_one_it_replaces(two: MockIdp, backing: Backing, tmp_path: Path):
-    """Where every provider ends one sign-in alone, as slauth does."""
-    only_one = {**TRUSTED, "AUTH_PROVIDERS": "one"}
-    server = _start_server(two, backing.database_url, backing.bucket, tmp_path, only_one)
-    try:
-        cli = Cli(server=server, home=tmp_path)
-        email = unique_email("Rolf Replaced")
-        ok(cli.login(email))
-        done = ok(cli.login(email))
-        first, second = sign_ins(two, email)
-        assert (first.over, second.over) == (True, False)
-        assert "left to run out" not in done.stderr
-        assert_still_renews(cli, email)
-    finally:
-        _stop(server)
 
 
 def test_a_server_that_leaves_the_resource_out_gets_no_token(

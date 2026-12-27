@@ -3,15 +3,15 @@
 use std::io::{IsTerminal, Write};
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use parcel_types::slugs::normalize_handle;
 use parcel_types::{CliSignIn, Me, ServerInfo, UpdateMeRequest};
 use reqwest::Url;
 use serde::Serialize;
 use stridelabs_login::cli::{
     begin_device, begin_pasted, local_browser, sign_in, Account, BrowserOpener, CallbackError,
-    ClientConfig, DeviceError, ListenerOptions, LoginDetails, Pages, Replaced, SignInError,
-    SignedIn, SystemOpener,
+    ClientConfig, DeviceError, ListenerOptions, NotRevoked, Pages, Replaced, SignInError, SignedIn,
+    SystemOpener,
 };
 
 use super::{ask, authed_api, confirm};
@@ -52,13 +52,8 @@ pub fn login(mut settings: Settings, args: &LoginArgs) -> Result<()> {
 
     let here = SignIn::of(&settings)?;
     let signed_in = way.sign_in(&here, &config, args, &place)?;
-    // From here on, whatever goes wrong has to end the new sign-in: dropped, it
-    // would live on at the provider with nobody holding it.
-    let new = New {
-        here: &here,
-        issuer: config.issuer(),
-        revokes_one: offer.revokes_one,
-    };
+    // From here on, whatever goes wrong has to give the new sign-in up: dropped,
+    // it would live on at the provider with nobody holding it.
     let account = describe(&signed_in.account);
     if args.yes {
         say(&format!("Signed in at {} as {account}.", config.issuer()));
@@ -69,7 +64,7 @@ pub fn login(mut settings: Settings, args: &LoginArgs) -> Result<()> {
     // An answer that can't be read is no yes.
     .unwrap_or(false)
     {
-        new.give_up(signed_in);
+        give_up(&here, info, config.issuer(), signed_in);
         return Err(error::auth("the login was cancelled; nothing was changed"));
     }
 
@@ -79,17 +74,17 @@ pub fn login(mut settings: Settings, args: &LoginArgs) -> Result<()> {
     let me = match asked {
         Ok(me) => me.value,
         Err(err) => {
-            new.give_up(signed_in);
+            give_up(&here, info, config.issuer(), signed_in);
             return Err(not_taken(&server, err));
         }
     };
 
-    let replaced = here.details().ok().flatten();
-    new.adopt(signed_in, replaced, info)?;
-    settings.update_profile(|profile| {
+    keep(&here, info, config.issuer(), signed_in)?;
+    let saved = settings.update_profile(|profile| {
         profile.server = Some(server.clone());
         profile.token = None;
-    })?;
+    });
+    saved.with_context(|| format!("signed in to {server}, but the settings could not be saved"))?;
     output::print(&format!("Logged in to {server} as {}\n", inline(&me.email)))
 }
 
@@ -216,19 +211,26 @@ impl Way {
         let issuer = config.issuer();
         if self == Way::Browser {
             let opener = |url: &str| {
-                SystemOpener.open(url)?;
+                // First, since the opener watches the browser start for a moment.
                 // One that was started can still show nothing.
                 eprintln!(
                     "Opening your browser to sign in at {issuer}. If none opens, open this \
-                     address on this machine:\n\n  {url}\n\nWaiting for you to sign in (Ctrl-C \
-                     to cancel; for a browser elsewhere, use --no-browser)…"
+                     address on this machine:\n\n  {url}\n"
+                );
+                SystemOpener.open(url)?;
+                eprintln!(
+                    "Waiting for you to sign in (Ctrl-C to cancel; for a browser elsewhere, use \
+                     --no-browser)…"
                 );
                 Ok(())
             };
             let options = ListenerOptions::new(Pages::new("Parcel"));
             match here.run(sign_in(here.http(), config, &opener, &options)) {
                 Err(SignInError::Opener(why)) => {
-                    eprintln!("note: could not open a browser ({why})");
+                    eprintln!(
+                        "note: could not open a browser ({why}), and the address above no longer \
+                         works"
+                    );
                 }
                 done => return done.map_err(|e| here.sign_in_error(config, e)),
             }
@@ -303,74 +305,65 @@ fn paste(here: &SignIn, config: &ClientConfig) -> Result<SignedIn> {
     here.run(pending.exchange(code)).map_err(failed)
 }
 
-/// A sign-in that isn't stored yet, and what may be done with it.
-struct New<'a> {
-    here: &'a SignIn,
-    issuer: &'a str,
-    /// Where revoking one ends others too (Keycloak), nothing is revoked but
-    /// by `logout`: ending this one could end the login that is to stay.
-    revokes_one: bool,
+/// Give up a new sign-in. Where ending one ends others too (Keycloak), only
+/// `logout` ends any: this one could take the login that is to stay with it.
+fn give_up(here: &SignIn, info: &ServerInfo, issuer: &str, signed_in: SignedIn) {
+    let ended = match ending(info, issuer) {
+        Replaced::Revoke => here.discard(signed_in),
+        Replaced::Leave => {
+            signed_in.leave();
+            Err(NotRevoked::Left)
+        }
+    };
+    if let Err(why) = ended {
+        say_it_lives_on("the new sign-in", issuer, &why);
+    }
 }
 
-impl New<'_> {
-    fn give_up(&self, signed_in: SignedIn) {
-        if !self.revokes_one {
-            say(&format!(
-                "note: the new sign-in was not kept. Ending it at {} could end your others there, \
-                 so it is left to run out",
-                self.issuer
-            ));
-        } else if let Err(why) = self.here.discard(signed_in) {
-            say(&format!(
-                "note: the new sign-in was not kept, and could not be ended at {} ({why}); it runs \
-                 out by itself",
-                self.issuer
-            ));
-        }
-    }
-
-    /// Store it in the place of `replaced`.
-    fn adopt(
-        &self,
-        signed_in: SignedIn,
-        replaced: Option<LoginDetails>,
-        info: &ServerInfo,
-    ) -> Result<()> {
-        let revoke = may_end_the_replaced(info, replaced.as_ref().map(|old| old.config.issuer()));
-        let how = if revoke {
-            Replaced::Revoke
-        } else {
-            Replaced::Leave
-        };
-        if let Err(why) = self.here.adopt(signed_in, how) {
-            if !revoke {
-                say(&format!(
-                    "note: the new sign-in was not ended at {}; it is left to run out",
-                    self.issuer
-                ));
+/// Store a new sign-in in the place of the login that is there, if any.
+fn keep(here: &SignIn, info: &ServerInfo, issuer: &str, signed_in: SignedIn) -> Result<()> {
+    match here.adopt(signed_in, |made| ending(info, made.issuer())) {
+        Ok(done) => {
+            if let Some(why) = done.not_revoked {
+                let old = done.replaced.as_ref();
+                let at = old.map_or("its provider", |old| old.config.issuer());
+                say_it_lives_on("the login this one replaces", at, &why);
             }
-            return Err(why);
+            Ok(())
         }
-        if let Some(old) = replaced.filter(|_| !revoke) {
-            say(&format!(
-                "note: the login this one replaces was not ended at {}, since that could end \
-                 others; it is left to run out",
-                old.config.issuer()
-            ));
+        Err(failed) => {
+            if let Some(why) = failed.not_revoked {
+                say_it_lives_on("the new sign-in", issuer, &why);
+            }
+            Err(here.error(failed.why.into()))
         }
-        Ok(())
     }
 }
 
-/// Whether the login that a new one replaces may be ended at its provider.
-/// `replaced` is the issuer of the one seen here, but another `parcel login`
-/// may store its own before this one does, and that one is then replaced. It
-/// can be from any provider the server offers, so all of them must be ones
-/// where ending a sign-in ends nothing else.
-fn may_end_the_replaced(info: &ServerInfo, replaced: Option<&str>) -> bool {
-    let offers = || info.auth.providers.iter().filter_map(|p| p.cli.as_ref());
-    offers().all(|cli| cli.revokes_one)
-        && replaced.is_none_or(|issuer| offers().any(|cli| cli.issuer == issuer))
+/// What may be done with a sign-in made at `issuer` that nobody holds any more:
+/// it is ended only where the server says that this ends no other. A provider
+/// that the server doesn't offer (any more), or of which it says both, may be
+/// one where it does.
+fn ending(info: &ServerInfo, issuer: &str) -> Replaced {
+    let offers = info.auth.providers.iter().filter_map(|p| p.cli.as_ref());
+    let mut offers = offers.filter(|cli| cli.issuer == issuer).peekable();
+    if offers.peek().is_some() && offers.all(|cli| cli.revokes_one) {
+        Replaced::Revoke
+    } else {
+        Replaced::Leave
+    }
+}
+
+fn say_it_lives_on(which: &str, issuer: &str, why: &NotRevoked) {
+    say(&match why {
+        NotRevoked::Left => format!(
+            "note: {which} was not ended at {issuer}, since that could end others; it is left to \
+             run out"
+        ),
+        why => {
+            format!("note: {which} could not be ended at {issuer} ({why}); it runs out by itself")
+        }
+    });
 }
 
 /// The server's reason for not taking a sign-in the provider gave.
@@ -539,6 +532,9 @@ pub fn handle(settings: &Settings, args: HandleArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+
     use super::*;
 
     fn args(argv: &[&str]) -> LoginArgs {
@@ -684,21 +680,120 @@ mod tests {
     }
 
     #[test]
-    fn a_replaced_login_is_ended_only_where_no_provider_ends_more() {
-        let mut offered = info(&[("one", true), ("web-only", false), ("two", true)], true);
-        for (provider, issuer) in offered.auth.providers.iter_mut().zip(["o", "w", "t"]) {
+    fn a_sign_in_is_ended_where_its_own_provider_ends_no_other() {
+        let mut offered = info(&[("one", true), ("web-only", false), ("all", true)], true);
+        for provider in &mut offered.auth.providers {
             if let Some(cli) = &mut provider.cli {
-                cli.issuer = issuer.into();
+                cli.issuer = provider.id.clone();
+                cli.revokes_one = provider.id == "one";
             }
         }
-        assert!(may_end_the_replaced(&offered, None));
-        assert!(may_end_the_replaced(&offered, Some("o")));
-        assert!(!may_end_the_replaced(&offered, Some("no longer offered")));
-        // Whatever is seen here, one from `t` may be there when it is stored.
-        offered.auth.providers[2].cli.as_mut().unwrap().revokes_one = false;
-        for replaced in [None, Some("o"), Some("t")] {
-            assert!(!may_end_the_replaced(&offered, replaced), "{replaced:?}");
+        assert_eq!(ending(&offered, "one"), Replaced::Revoke);
+        for issuer in ["all", "web-only", "no longer offered"] {
+            assert_eq!(ending(&offered, issuer), Replaced::Leave, "{issuer}");
         }
+        // No server of ours offers one twice, but this one is only its word.
+        for provider in &mut offered.auth.providers {
+            if let Some(cli) = &mut provider.cli {
+                cli.issuer = "both".into();
+            }
+        }
+        assert_eq!(ending(&offered, "both"), Replaced::Leave, "true, false");
+        offered.auth.providers.reverse();
+        assert_eq!(ending(&offered, "both"), Replaced::Leave, "false, true");
+    }
+
+    /// The library warns of a sign-in that is dropped with nothing decided about
+    /// it. One given up on purpose isn't that.
+    #[test]
+    fn a_sign_in_left_on_purpose_is_not_one_that_was_dropped() {
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::util::SubscriberInitExt;
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        #[derive(Clone, Default)]
+        struct Log(Arc<Mutex<Vec<u8>>>);
+        impl Write for Log {
+            fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend(line);
+                Ok(line.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone());
+        let _logging = subscriber.set_default();
+        let warnings = || {
+            let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+            log.matches("neither kept nor ended").count()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::config::ConfigStore::new(dir.path());
+        let server = Some("https://parcel.example");
+        let settings = Settings::resolve(server, "default", None, store).unwrap();
+        let here = SignIn::of(&settings).unwrap();
+
+        // A provider where a code is approved at once.
+        let provider = here.run(MockServer::start());
+        let issuer = provider.uri();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = now.unwrap().as_secs();
+        let claims = serde_json::json!({
+            "iss": issuer, "aud": "parcel-cli", "sub": "u-1", "email": "ada@example.com",
+            "iat": now, "exp": now + 300,
+        });
+        let id_token = format!("e30.{}.sig", URL_SAFE_NO_PAD.encode(claims.to_string()));
+        for (at, answer) in [
+            (
+                "/.well-known/openid-configuration",
+                serde_json::json!({
+                    "issuer": issuer,
+                    "authorization_endpoint": format!("{issuer}/authorize"),
+                    "token_endpoint": format!("{issuer}/token"),
+                    "device_authorization_endpoint": format!("{issuer}/device"),
+                    "revocation_endpoint": format!("{issuer}/revoke"),
+                }),
+            ),
+            (
+                "/device",
+                serde_json::json!({
+                    "device_code": "d", "user_code": "WDJB-MJHT", "expires_in": 60, "interval": 1,
+                    "verification_uri": format!("{issuer}/device"),
+                }),
+            ),
+            (
+                "/token",
+                serde_json::json!({
+                    "access_token": "a", "refresh_token": "r", "id_token": id_token,
+                    "token_type": "Bearer", "expires_in": 300,
+                }),
+            ),
+        ] {
+            let answer = ResponseTemplate::new(200).set_body_json(answer);
+            here.run(Mock::given(path(at)).respond_with(answer).mount(&provider));
+        }
+        let mut info = info(&[("all", true)], true);
+        let offer = info.auth.providers[0].cli.as_mut().unwrap();
+        offer.issuer = issuer;
+        offer.client_id = "parcel-cli".into();
+        offer.revokes_one = false;
+        let config = client_config(offer, &settings.server).unwrap();
+        let sign_in = || {
+            let pending = here.run(begin_device(here.http(), &config)).unwrap();
+            here.run(pending.wait()).unwrap()
+        };
+
+        drop(sign_in());
+        assert_eq!(warnings(), 1, "it would be noticed here");
+        give_up(&here, &info, config.issuer(), sign_in());
+        assert_eq!(warnings(), 1);
+        let asked = here.run(provider.received_requests()).unwrap();
+        assert!(asked.iter().all(|r| r.url.path() != "/revoke"));
     }
 
     #[test]

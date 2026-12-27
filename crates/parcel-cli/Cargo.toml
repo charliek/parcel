@@ -75,4 +75,6 @@ base64 = "0.22"
 # A terminal for the tests that need one.
 rustix = { version = "1", features = ["fs", "process", "pty"] }
 tokio = { version = "1", features = ["macros", "rt"] }
+# Whether a sign-in was dropped: `stridelabs-login` says so in its log.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 wiremock = "0.6"

@@ -191,7 +191,9 @@ async fn the_browser_way_stores_nothing_before_the_answer() {
     let screen = login.wait_for(QUESTION);
     // The address too, for a browser that was started and shows nothing.
     let asked = opened(&sandbox).remove(0);
-    assert!(screen.contains(&format!("\n  {asked}\n")), "{screen}");
+    let shown = format!("\n  {asked}\n\nWaiting for you to sign in");
+    assert!(screen.contains(&shown), "{screen}");
+    assert!(!screen.contains("note: "), "{screen}");
     let question = format!("as Ada <{EMAIL}>. {QUESTION} {server}? [y/N]");
     assert!(screen.contains(&question), "{screen}");
     // The server hasn't been asked, and nothing has changed here.
@@ -233,6 +235,40 @@ async fn the_browser_way_stores_nothing_before_the_answer() {
     let out = run(sandbox.parcel(&server).arg("whoami"));
     assert_code(&out, 0);
     assert!(stdout(&out).starts_with(&format!("Ada <{EMAIL}>\n")));
+}
+
+/// The opener is watched for a moment, and the address is there before that. If
+/// it fails, nothing listens at that address any more, and a code takes over.
+#[tokio::test]
+async fn the_address_is_shown_before_a_browser_fails_to_open() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    provider.state().offers_codes = true;
+    // No opener at all. One that fails would have to do so within that moment,
+    // and one that can't be run is passed over for the system's own.
+    let nothing = sandbox.root.join("nothing");
+    fs::create_dir(&nothing).unwrap();
+    let mut cmd = at_the_desk(&sandbox, &server);
+    let mut login = Terminal::run(cmd.env("PATH", nothing).arg("login"));
+    let screen = login.wait_for(QUESTION);
+    let at = |text: &str| {
+        let found = screen.find(text);
+        found.unwrap_or_else(|| panic!("no {text:?} on:\n{screen}"))
+    };
+    let address = at(&format!("\n  {}/authorize?", provider.state().issuer));
+    let note = at("note: could not open a browser (");
+    let code = at("WDJB-MJHT");
+    assert!(address < note && note < code, "{screen}");
+    assert!(
+        screen[note..code].contains("the address above no longer works\n"),
+        "{screen}"
+    );
+    assert!(
+        !screen[..note].contains("Waiting for you to sign in"),
+        "{screen}"
+    );
+    login.type_line("y");
+    assert_eq!(login.finish().0, Some(0));
 }
 
 /// Without a terminal, over SSH, or with nowhere to show one, no browser is
@@ -546,42 +582,152 @@ async fn a_login_that_cannot_be_stored_changes_nothing() {
     let dir = sandbox.config_dir().join("credentials");
     let allow = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
 
+    // Ended; one that the provider doesn't end; one that could take others with
+    // it. The one that stays is never touched.
+    let issuer = provider.state().issuer.clone();
+    let mut one_of_many = provider.info();
+    one_of_many["auth"]["providers"][0]["cli"]["revokes_one"] = json!(false);
+    for (ends, note) in [
+        (true, None),
+        (false, Some(format!("could not be ended at {issuer} ("))),
+        (true, Some(format!("was not ended at {issuer}, since"))),
+    ] {
+        provider.state().ends_sign_ins = ends;
+        if ends && note.is_some() {
+            provider.say(one_of_many.clone()).await;
+        }
+        allow(0o500);
+        let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
+        allow(0o700);
+        assert_code(&out, 1);
+        assert_eq!(stdout(&out), "");
+        let said = stderr(&out);
+        assert!(said.contains("\nerror: "), "{said}");
+        let notes: Vec<_> = said.lines().filter(|l| l.starts_with("note: ")).collect();
+        assert_eq!(notes.len(), usize::from(note.is_some()), "{said}");
+        if let Some(note) = note {
+            let note = format!("note: the new sign-in {note}");
+            assert!(notes[0].starts_with(&note), "{said}");
+        }
+        let after = (
+            fs::read(&file).unwrap(),
+            fs::read(sandbox.config_path()).unwrap(),
+        );
+        assert!(before == after, "a file changed");
+        let revoked = provider.state().revoked.clone();
+        assert_eq!(revoked.len(), 1, "the first new one, and it alone");
+        assert!(!String::from_utf8_lossy(&before.0).contains(&revoked[0]));
+    }
+    assert_code(&run(sandbox.parcel(&server).arg("whoami")), 0);
+}
+
+/// Once it is stored, the login is good, whatever becomes of the settings.
+#[tokio::test]
+async fn a_login_whose_settings_cannot_be_saved_says_that_it_is_one() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    log_in(&provider, &sandbox, &[]);
+    let old = stored(&sandbox, "refresh_token");
+    let allow = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(sandbox.config_dir(), mode).unwrap();
+    };
     allow(0o500);
     let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
     allow(0o700);
     assert_code(&out, 1);
-    assert_eq!(stdout(&out), "");
-    let after = (
-        fs::read(&file).unwrap(),
-        fs::read(sandbox.config_path()).unwrap(),
+    let said = stderr(&out);
+    let why = format!(
+        "\nerror: signed in to {server}, but the settings could not be saved: writing {}",
+        sandbox.config_path().display()
     );
-    assert!(before == after, "a file changed");
-    let revoked = provider.state().revoked.clone();
-    assert_eq!(revoked.len(), 1, "the new one, and it alone");
-    assert!(!String::from_utf8(before.0).unwrap().contains(&revoked[0]));
+    assert!(said.contains(&why), "{said}");
+    assert_ne!(stored(&sandbox, "refresh_token"), old);
     assert_code(&run(sandbox.parcel(&server).arg("whoami")), 0);
 }
 
-/// The login that is replaced is ended, unless some provider of this server
-/// ends more than one: a login from there can be stored while this one runs.
+/// The login that is replaced is ended where the server says that this ends no
+/// other, whatever it says of its other providers. One from anywhere else is
+/// left, and its provider isn't even asked.
 #[tokio::test]
-async fn a_replaced_login_is_ended_where_that_ends_no_other() {
+async fn the_replaced_logins_own_provider_decides_whether_it_is_ended() {
     let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let elsewhere = Provider::start().await;
+    let elsewhere_issuer = elsewhere.state().issuer.clone();
+    // Log in over one from `elsewhere`, or over the one there is.
+    let replace = |from_elsewhere: bool| {
+        let file = the_login(&sandbox);
+        let mut login: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        if from_elsewhere {
+            login["issuer"] = json!(elsewhere_issuer);
+            fs::write(&file, login.to_string()).unwrap();
+        }
+        let mut cmd = unattended(&sandbox, &provider.parcel().uri());
+        let out = pasting(&provider, cmd.args(["--provider", "test"]), |a| vec![a]);
+        assert_code(&out, 0);
+        let old = login["refresh_token"].as_str().unwrap().to_string();
+        (old, stderr(&out))
+    };
+    let left = format!("note: the login this one replaces was not ended at {elsewhere_issuer}, ");
     log_in(&provider, &sandbox, &[]);
-    let first = [stored(&sandbox, "refresh_token")];
-    log_in(&provider, &sandbox, &[]);
-    assert_eq!(provider.state().revoked, first);
+
+    let (first, said) = replace(false);
+    let mut ended = vec![first];
+    assert_eq!(provider.state().revoked, ended);
+    assert!(!said.contains("note: "), "{said}");
+    let (_, said) = replace(true);
+    assert!(said.contains(&left), "not offered: {said}");
 
     let mut info = provider.info();
     let mut other = info["auth"]["providers"][0].clone();
     other["id"] = json!("other");
-    other["cli"]["issuer"] = json!("https://other.example");
+    other["cli"]["issuer"] = json!(elsewhere_issuer);
     other["cli"]["revokes_one"] = json!(false);
     let offered = info["auth"]["providers"].as_array_mut().unwrap();
     offered.push(other);
     provider.say(info).await;
-    log_in(&provider, &sandbox, &["--provider", "test"]);
-    assert_eq!(provider.state().revoked, first);
+    let (third, said) = replace(false);
+    ended.push(third);
+    assert_eq!(provider.state().revoked, ended);
+    assert!(!said.contains("note: "), "{said}");
+    let (_, said) = replace(true);
+    assert!(said.contains(&left), "ends others: {said}");
+    assert_eq!(provider.state().revoked, ended);
+    assert_eq!(elsewhere.state().asked, [""; 0]);
+}
+
+/// One that lives on is no reason not to sign in, and it is said once.
+#[tokio::test]
+async fn a_replaced_login_that_cannot_be_ended_is_told() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    let issuer = provider.state().issuer.clone();
+    log_in(&provider, &sandbox, &[]);
+    provider.state().ends_sign_ins = false;
+    for (breaks, at) in [
+        (false, format!("at {issuer} (")),
+        (
+            true,
+            "at its provider (the login file could not be read".into(),
+        ),
+    ] {
+        let file = the_login(&sandbox);
+        let old = stored(&sandbox, "refresh_token");
+        if breaks {
+            fs::write(&file, "no login").unwrap();
+        }
+        let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
+        assert_code(&out, 0);
+        assert_eq!(stdout(&out), format!("Logged in to {server} as {EMAIL}\n"));
+        let said = stderr(&out);
+        let note = format!("note: the login this one replaces could not be ended {at}");
+        assert!(said.contains(&note), "{said}");
+        assert_eq!(said.matches("ended").count(), 1, "{said}");
+        provider.assert_silent(&said);
+        assert_ne!(stored(&sandbox, "refresh_token"), old);
+    }
+    assert_eq!(provider.state().revoked, [""; 0]);
+    assert_code(&run(sandbox.parcel(&server).arg("whoami")), 0);
 }
 
 // ---------------------------------------------------------------- using it

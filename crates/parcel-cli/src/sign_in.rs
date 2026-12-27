@@ -9,8 +9,8 @@ use std::future::Future;
 
 use anyhow::{anyhow, Context, Result};
 use stridelabs_login::cli::{
-    CallbackError, ClientConfig, DeviceError, LoginDetails, NotRevoked, Replaced, Session,
-    SessionError, SignInError, SignedIn, SignedOut, StoreError,
+    Adopted, CallbackError, ClientConfig, DeviceError, LoginDetails, NotAdopted, NotRevoked,
+    Replaced, Session, SessionError, SignInError, SignedIn, SignedOut, StoreError,
 };
 use stridelabs_login::{Secret, TokenError};
 use tokio::runtime::Runtime;
@@ -89,10 +89,15 @@ impl SignIn {
             .map_err(|e| self.error(e))
     }
 
-    /// Store a new sign-in in the place of the one that is there.
-    pub fn adopt(&self, new: SignedIn, replaced: Replaced) -> Result<()> {
-        self.run(self.session.adopt(new, replaced))
-            .map_err(|e| self.error(e))
+    /// Store a new sign-in in the place of the one that is there. `ending` is
+    /// asked about the one to be given up: that one, or the new one if it
+    /// can't be stored.
+    pub fn adopt(
+        &self,
+        new: SignedIn,
+        ending: impl Fn(&ClientConfig) -> Replaced,
+    ) -> Result<Adopted, NotAdopted> {
+        self.run(self.session.adopt_with(new, ending))
     }
 
     /// End a new sign-in that is not to be stored.
@@ -114,7 +119,7 @@ impl SignIn {
 
     /// Exit 3 when the sign-in is over; for anything else it is kept, and the
     /// message says what is in the way.
-    fn error(&self, err: SessionError) -> anyhow::Error {
+    pub fn error(&self, err: SessionError) -> anyhow::Error {
         let (server, login) = (&self.server, &self.login_command);
         match err {
             SessionError::NotSignedIn => {

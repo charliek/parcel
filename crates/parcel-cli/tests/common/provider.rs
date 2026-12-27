@@ -37,6 +37,8 @@ pub struct State {
     /// Whether it knows the server as a `resource`. If not, it refuses one that
     /// is named, and like slauth gives a token when none is.
     pub knows_resource: bool,
+    /// Whether it ends a sign-in when asked to. If not, it is an outage there.
+    pub ends_sign_ins: bool,
     /// How long an access token says it lives. Below a minute, every command
     /// finds it due for a refresh.
     pub life: u64,
@@ -147,6 +149,7 @@ impl Provider {
             refuses_codes: false,
             holds_codes: false,
             knows_resource: true,
+            ends_sign_ins: true,
             life: 900,
             token_answer: None,
             me_answer: None,
@@ -184,6 +187,9 @@ impl Provider {
             }),
             answer("POST", "/revoke", |state, request| {
                 state.asked.push("revoke".into());
+                if !state.ends_sign_ins {
+                    return ResponseTemplate::new(503);
+                }
                 // Any other token is a 200 too, and nothing ends (RFC 7009).
                 let token = &form(request)["token"];
                 if let Some(at) = state.refresh.iter().position(|t| t == token) {

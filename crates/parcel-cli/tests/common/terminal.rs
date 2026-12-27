@@ -110,10 +110,17 @@ impl Terminal {
                 return (status.code(), self.screen());
             }
             if Instant::now() > deadline {
-                let _ = self.child.kill();
                 panic!("still running, with:\n{}", self.screen());
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+}
+
+/// A test that fails leaves no command waiting for its answer.
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
