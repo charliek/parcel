@@ -60,7 +60,9 @@ PARCEL_E2E_BASE_URL=http://localhost:18110 make e2e   # Playwright
    CSP; the viewer iframe repeats the sandbox. The web app's own answers
    (`http/spa.rs`), and no others, have `Cross-Origin-Opener-Policy:
    same-origin-allow-popups`, so no other site keeps hold of a window with the
-   viewer in it. Don't weaken any of these.
+   viewer in it. (Only in a secure context: PLAN.md, "Content isolation". A
+   document from before the release keeps the holds there are until a navigation or
+   a reload: the header's entry in CHANGELOG.md.) Don't weaken any of these.
 2. **Host dispatch happens before routing** (`http::server::HostDispatch`): no
    API route on the content host, no file on the app host.
 3. **Parcels are 404 to anyone without access** (never 403), so ids can't be
