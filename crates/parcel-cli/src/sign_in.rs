@@ -155,9 +155,9 @@ impl SignIn {
     pub fn sign_in_error(&self, config: &ClientConfig, err: SignInError) -> anyhow::Error {
         let (issuer, server) = (config.issuer(), self.server.as_str());
         match err {
-            SignInError::Callback(why @ (CallbackError::Denied | CallbackError::Timeout(_))) => {
-                error::auth(why.to_string())
-            }
+            SignInError::Callback(
+                why @ (CallbackError::Denied { .. } | CallbackError::Timeout(_)),
+            ) => error::auth(why.to_string()),
             SignInError::Callback(CallbackError::Authorization { error, .. })
                 if about_the_client(Some(&error)) =>
             {
@@ -180,7 +180,7 @@ impl SignIn {
     pub fn device_error(&self, config: &ClientConfig, err: DeviceError) -> anyhow::Error {
         let (issuer, server) = (config.issuer(), self.server.as_str());
         match err {
-            DeviceError::Denied | DeviceError::Expired => error::auth(err.to_string()),
+            DeviceError::Denied { .. } | DeviceError::Expired => error::auth(err.to_string()),
             DeviceError::Refused(why) if about_the_resource(why.oauth_error()) => {
                 resource_refused(config, server, why.oauth_error().unwrap_or_default())
             }
