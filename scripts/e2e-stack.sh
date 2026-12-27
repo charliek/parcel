@@ -35,6 +35,7 @@ env -i PATH="$PATH" HOME="$HOME" \
   PARCEL_APP_ORIGIN="http://localhost:${port}" \
   PARCEL_CONTENT_ORIGIN="http://127.0.0.1:${port}" \
   PARCEL_CONTENT_SIGNING_KEY="e2e-signing-key-0123456789abcdef0123456789" \
+  PARCEL_EMBED_ORIGINS="http://localhost:$((port + 1))" \
   PARCEL_STATIC_DIR="$root/frontend/dist" \
   AUTH_MODE=dev DEV_AUTH_EMAIL=e2e@example.com DEV_AUTH_NAME="E2E User" \
   BLOB_BACKEND=fs BLOB_FS_ROOT="$blobs" \

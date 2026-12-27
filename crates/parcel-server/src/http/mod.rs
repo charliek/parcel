@@ -6,6 +6,7 @@ pub mod auth;
 pub mod comments;
 pub mod data;
 pub mod device;
+pub mod embed;
 pub mod health;
 pub mod openapi;
 pub mod parcels;

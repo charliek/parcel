@@ -45,6 +45,11 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   `smoke-users.toml` is unused.
 
 ### Added
+- Other apps can show parcels in a frame. `PARCEL_EMBED_ORIGINS` names them by
+  their exact origins; unset, as it is after upgrading, nothing changes. A named app
+  on the same site frames `/embed` and the parcel's own address, and the person sees
+  what they may see in Parcel, a page that saves its data included. Comments stay in
+  Parcel's own viewer. See deploy/README.md, "Parcels in another app".
 - `parcel login` signs in at the server's sign-in provider: in the browser on
   this machine, with a short code (`--device`, where the provider offers it), or by
   pasting back the address a browser elsewhere ended on (`--no-browser`). It shows

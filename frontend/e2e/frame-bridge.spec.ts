@@ -1,5 +1,11 @@
-import { expect, test } from '@playwright/test';
-import { createParcelViaApi, deleteParcelViaApi, parcelFrame, uniq } from './helpers';
+import { expect, type Page, test } from '@playwright/test';
+import {
+  createParcelViaApi,
+  deleteParcelViaApi,
+  parcelFrame,
+  publishViaApi,
+  uniq,
+} from './helpers';
 
 const ids: string[] = [];
 
@@ -98,4 +104,96 @@ test('the viewer talks only to the parcel page it loaded', async ({
   const panel = viewer.getByRole('complementary', { name: 'Comments' });
   await expect(panel.getByRole('textbox', { name: 'Add a comment' })).toBeVisible();
   await expect(panel.getByRole('textbox', { name: 'Comment on this spot' })).toHaveCount(0);
+});
+
+/** The types of the messages the helper sent to this viewer, in order. */
+async function recordMessages(page: Page): Promise<() => Promise<string[]>> {
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    Object.assign(window, { seenFromHelper: seen });
+    window.addEventListener('message', (e) => {
+      if (e.data?.source === 'parcel-helper') seen.push(e.data.type);
+    });
+  });
+  return () =>
+    page.evaluate(() => (window as unknown as { seenFromHelper: string[] }).seenFromHelper);
+}
+
+test('the page says when it leaves, and the history brings it back', async ({ page, request }) => {
+  const marker = uniq('leaving');
+  const result = await publishViaApi(request, {
+    metadata: { title: marker },
+    files: [
+      { path: 'index.html', body: `<!doctype html><h1>${marker}</h1><a href="two.html">Two</a>` },
+      { path: 'two.html', body: '<!doctype html><h1>Page two</h1>' },
+    ],
+  });
+  ids.push(result.parcel.id);
+  const messages = await recordMessages(page);
+  await page.goto(`/p/${result.parcel.id}`);
+  const frame = parcelFrame(page);
+  await expect(frame.getByRole('heading', { name: marker })).toBeVisible();
+  await expect.poll(messages).toContain('ready');
+  expect(await messages()).not.toContain('bye');
+
+  await frame.getByRole('link', { name: 'Two' }).click();
+  await expect(frame.getByRole('heading', { name: 'Page two' })).toBeVisible();
+  await expect.poll(messages).toContain('bye');
+  await expect(page).toHaveURL(/page=two\.html$/);
+
+  await page.goBack();
+  await expect(frame.getByRole('heading', { name: marker })).toBeVisible();
+  // And the two talk again: a click in comment mode arrives as an anchor.
+  await page
+    .getByRole('banner')
+    .getByRole('button', { name: /^Comment/ })
+    .click();
+  await expect(page.getByText('Pick a spot on the page to comment on it.')).toBeVisible();
+  await frame.getByRole('heading', { name: marker }).click();
+  await expect(page.getByRole('textbox', { name: 'Comment on this spot' })).toBeVisible();
+});
+
+test('the helper is quiet only when it can see that another app frames it', async ({
+  page,
+  request,
+  baseURL,
+}) => {
+  const marker = uniq('ancestors');
+  const id = await createParcelViaApi(request, { title: marker, marker });
+  ids.push(id);
+  // What browsers show the page of who frames it (PLAN.md, "Page helper"). The
+  // real thing can't be replaced from outside, so the script gets it rewritten.
+  let ancestors = '';
+  await page.route('**/_parcel/helper.*.js', async (route) => {
+    const response = await route.fetch();
+    const script = await response.text();
+    expect(script.split('location.ancestorOrigins')).toHaveLength(2);
+    await route.fulfill({
+      response,
+      headers: { ...response.headers(), 'cache-control': 'no-store' },
+      body: script.replace('location.ancestorOrigins', `(${ancestors})`),
+    });
+  });
+  const messages = await recordMessages(page);
+  for (const [seen, talks] of [
+    [JSON.stringify([baseURL]), true],
+    [JSON.stringify([baseURL, 'http://other.test']), true],
+    ['["null"]', true],
+    ['[]', true],
+    ['undefined', true],
+    ['(() => { throw new Error("no") })()', true],
+    ['["http://other.test"]', false],
+    [JSON.stringify(['http://other.test', baseURL]), false],
+  ] as const) {
+    ancestors = seen;
+    await page.goto(`/p/${id}`);
+    const frame = parcelFrame(page);
+    await expect(frame.getByRole('heading', { name: marker })).toBeVisible();
+    if (talks) {
+      await expect.poll(messages, seen).toContain('ready');
+    } else {
+      await page.waitForTimeout(1_000);
+      expect(await messages(), seen).toEqual([]);
+    }
+  }
 });

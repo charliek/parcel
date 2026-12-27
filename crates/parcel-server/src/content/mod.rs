@@ -1,13 +1,16 @@
 //! The content origin: serves parcel files to the sandboxed viewer.
 //!
 //! This router only ever answers on `PARCEL_CONTENT_ORIGIN`'s host (see
-//! `http::server`'s host dispatch), and every response it produces carries
-//! the sandbox headers, so user HTML can never run with a real origin:
+//! `http::server`'s host dispatch). Every file it serves, a 304 for one, and
+//! its HTML error pages carry the sandbox headers, so user HTML can never run
+//! with a real origin. (Redirects, the helper, `/health/live` and the page
+//! data, which is JSON, have no policy: none of them is a page.)
 //!
 //! * `Content-Security-Policy: sandbox …` — an opaque origin even when the
 //!   URL is opened top-level, so a parcel cannot read or set cookies/storage
 //!   for this host or its parent domain;
-//! * `frame-ancestors` — only the app may frame it;
+//! * `frame-ancestors` — only the app may frame it, and the other apps the
+//!   operator names (`PARCEL_EMBED_ORIGINS`);
 //! * `Referrer-Policy: no-referrer` — the capability token in the URL never
 //!   leaks to sites a parcel links to;
 //! * `Access-Control-Allow-Origin: *` — module scripts, fonts and `fetch()`
@@ -406,7 +409,7 @@ fn apply_file_headers(state: &AppState, headers: &mut HeaderMap, etag: &str, has
 fn apply_sandbox_headers(state: &AppState, headers: &mut HeaderMap) {
     let csp = format!(
         "sandbox {SANDBOX_FLAGS}; frame-ancestors {}",
-        state.config.app_origin_str()
+        state.config.frame_ancestors()
     );
     if let Ok(v) = HeaderValue::from_str(&csp) {
         headers.insert(CONTENT_SECURITY_POLICY, v);
