@@ -52,8 +52,9 @@ interface Published {
 
 /**
  * A careless parcel: it takes a message from anybody, and shows what it was
- * told. `#hold` opens a page of the stranger's that posts to its opener, and
- * `links` are plain links to other tabs, by id.
+ * told. `data-listens` is there once it has heard a message of its own. `#hold`
+ * opens a page of the stranger's that posts to its opener, and `links` are plain
+ * links to other tabs, by id.
  */
 async function publish(
   request: APIRequestContext,
@@ -69,10 +70,13 @@ async function publish(
 <body><h1>${marker}</h1><p id="told"></p>
 <a id="hold" href="${speaks}" target="_blank" rel="opener">a window of my own</a>${anchors.join('')}
 <script>
+  const told = document.getElementById('told');
   addEventListener('message', (e) => {
     if (e.source === parent) return; // the viewer, or the app around it
-    document.getElementById('told').textContent += '[' + e.data + ']';
+    if (e.source === window) told.dataset.listens = 'yes';
+    else told.textContent += '[' + e.data + ']';
   });
+  postMessage('do I hear this?', '*');
 </script></body></html>`);
   const id = await createParcelViaApi(request, { title: marker, marker, html });
   ids.push(id);
@@ -104,6 +108,9 @@ const TRIES = () => (window as unknown as { tries: number }).tries;
  * tried: `tries` reads the sender's count. Call it when the parcel shows.
  */
 async function wasToldNothing(tab: Page, tries: () => Promise<number>): Promise<void> {
+  // Its heading shows before its listener is there, and what comes in between is
+  // lost. The listener itself says that it is there, so nothing else can.
+  await expect(parcelFrame(tab).locator('#told')).toHaveAttribute('data-listens', 'yes');
   // Counted, not timed: a browser may keep a page's timers waiting for longer than
   // any pause here. Several, so that the first has had the time to arrive.
   const before = await tries();
