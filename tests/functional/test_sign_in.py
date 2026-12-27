@@ -601,6 +601,23 @@ def test_ctrl_c_after_a_lost_answer_tells_what_may_be_left(cli: Cli, two: MockId
     assert not sign_in.over
 
 
+def test_ctrl_c_is_heard_at_a_terminal_that_has_stalled(cli: Cli, two: MockIdp, monkeypatch):
+    """Nothing the command writes arrives, its last words included."""
+    monkeypatch.setattr(two.tenants["one"], "device", "on")
+    terminal = cli.at_a_terminal("login", "--device", "--provider", "one")
+    try:
+        terminal.wait_for(r"Waiting for you to approve it \(Ctrl-C to cancel\)")
+        terminal.stall()
+        presses = 0
+        while terminal.process.poll() is None and presses < 20:
+            terminal.process.send_signal(2)
+            presses += 1
+            time.sleep(0.5)
+        assert terminal.process.poll() == 130, f"after {presses} presses"
+    finally:
+        terminal.close()
+
+
 def test_ctrl_c_that_was_ignored_stays_ignored(cli: Cli, two: MockIdp, monkeypatch):
     """A script's `parcel login … &`: a Ctrl-C there is meant for the script."""
     monkeypatch.setattr(two.tenants["one"], "device", "on")

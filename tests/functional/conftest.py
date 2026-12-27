@@ -38,6 +38,7 @@ import select
 import shutil
 import socket
 import subprocess
+import termios
 import threading
 import time
 import uuid
@@ -1138,6 +1139,7 @@ class Terminal:
 
     def __init__(self, argv: list[str], env: dict[str, str], cwd: Path) -> None:
         self._mine, end = pty.openpty()
+        self._name = os.ttyname(end)
         self.process = subprocess.Popen(argv, env=env, cwd=cwd, stdin=end, stdout=end, stderr=end)
         os.close(end)
         self.screen = ""
@@ -1161,6 +1163,18 @@ class Terminal:
 
     def type(self, line: str) -> None:
         os.write(self._mine, f"{line}\n".encode())
+
+    def stall(self) -> None:
+        """As Ctrl-S does: from here on whatever writes to this terminal waits."""
+        end = os.open(self._name, os.O_RDWR | os.O_NOCTTY)
+        termios.tcflow(end, termios.TCOOFF)
+        os.close(end)
+
+    def close(self) -> None:
+        """End it here, without reading the rest."""
+        self.process.kill()
+        self.process.wait()
+        os.close(self._mine)
 
     def finish(self) -> int:
         deadline = time.time() + 20
