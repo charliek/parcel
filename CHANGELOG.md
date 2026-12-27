@@ -92,6 +92,8 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   a user name.
 - Sign-in: a provider that goes away in the middle of one now gives "The sign-in
   provider is unavailable", not "Sign-in didn't complete".
+- The post-deploy smoke no longer makes or checks a `pcl_` token (`pat.me`). A
+  `token` left in `smoke-users.toml` is unused.
 - The post-deploy smoke is on kit version 6. Its deployment records, locks,
   incidents and summaries are in `~/.local/state/slsmoke/parcel/`, outside every
   checkout, so a worktree session can record a deploy. `/deploy_app` records a

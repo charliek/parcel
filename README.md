@@ -57,9 +57,13 @@ Once per machine and server: the login is kept in the CLI's config directory and
 renewed as you use it, and `parcel logout` ends it. Upgrading from 0.2, run
 `parcel login` once on each machine: the API token the older CLI saved is no
 longer used. The server has to offer command-line sign-in
-([deploy/README.md](deploy/README.md#command-line-sign-in)). `PARCEL_TOKEN`, when
-set, is sent as it is in place of the login. There is no long-lived credential
-for CI yet.
+([deploy/README.md](deploy/README.md#command-line-sign-in)). The web app's
+Account page (`/account`) signs out your web sessions; a command-line login ends
+with `parcel logout`, or at the sign-in provider.
+
+`PARCEL_TOKEN`, when set, is an access token from the sign-in provider, sent as
+it is for that run in place of the login, and good for minutes. Nothing gives a
+lasting credential for unattended use: a CI job has no way to sign in yet.
 
 ## Install the agent skill
 
@@ -115,11 +119,9 @@ Without the plugin:
 **Claude.ai:** Settings → Connectors → Add custom connector, the MCP URL above,
 and under Advanced settings the OAuth Client ID `parcel-claude` (no secret).
 
-**Anything that can only send a header:** a Parcel API token (the web app's
-Tokens page), `Authorization: Bearer pcl_…`. These tokens are being retired, so
-use OAuth where the client can. One pauses when its owner hasn't signed in on
-the web for a while; on MCP a paused token just reads as invalid, so sign in on
-the web and it works again.
+**Anything that can only send a fixed header** can't connect: `/mcp` takes only
+access tokens from the sign-in provider, which expire, so the client has to do
+OAuth.
 
 You approve `parcel:read` and `parcel:write` once on the sign-in's consent
 screen, and the agent acts as you (its comments show "via MCP"); disconnect

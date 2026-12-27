@@ -181,7 +181,7 @@ mod tests {
             "parcel unshare <ref>",
             "parcel list --shared",
             "public links are turned off",
-            "this token is paused",
+            "no lasting credential",
         ] {
             assert!(
                 md.contains(needle),
