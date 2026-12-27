@@ -26,6 +26,9 @@ const servers: Server[] = [];
 const ran: string[] = [];
 const ids: string[] = [];
 
+/** How often this parcel's script has run. */
+const runs = (marker: string) => ran.filter((m) => m === marker).length;
+
 const escapeHtml = (html: string) =>
   html.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
 
@@ -140,13 +143,13 @@ test('a named app shows a parcel, which works as in Parcel', async ({ page, requ
     await moved;
   });
 
-  // and not when the tab leaves and comes back by history.
-  const before = ran.filter((m) => m === marker).length;
+  // and not when the tab leaves and comes back by history. (Once its report is
+  // here: a page that is left at once may never send it.)
+  await expect.poll(() => runs(marker)).toBe(1);
   await page.goto(`${app}/other`);
   await page.goBack();
   await expect(frame.getByRole('heading', { name: marker })).toBeVisible();
   await expect(frame.locator('#data')).toHaveText('saved');
-  expect(before).toBe(1);
 
   // Nor when the app puts something else in its frame. (Of a message sent while
   // the whole tab is left, as above, browsers say nothing.)
@@ -243,11 +246,12 @@ for (const { who, body } of [
       expect(await showing(page, marker)).toEqual([]);
       expect(ran).not.toContain(marker);
     }
-    // The same parcel, by the same two ways, in the named app's own page.
-    for (const src of [`${baseURL}/embed/p/${id}`, grant.content_url as string]) {
+    // The same parcel, by the same two ways, in the named app's own page. Its
+    // report is waited for each time, before the page is left.
+    for (const [i, src] of [`${baseURL}/embed/p/${id}`, grant.content_url as string].entries()) {
       await page.goto(pageAt(app, framed(src)));
       await expect.poll(() => showing(page, marker)).toHaveLength(1);
+      await expect.poll(() => runs(marker)).toBe(i + 1);
     }
-    expect(ran.filter((m) => m === marker)).toHaveLength(2);
   });
 }
