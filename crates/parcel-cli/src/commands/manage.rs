@@ -1,13 +1,13 @@
 //! `update`, `tag`, `archive`/`unarchive`, `restore`, `delete`.
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::IsTerminal;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use parcel_types::slugs::normalize_slug;
 use parcel_types::{ParcelSummary, PublishResult, UpdateParcelRequest};
 
 use super::tags::{normalize_each, normalize_list, split_tag_list};
-use super::{authed_api, fetch_detail, parse_ref, resolve, resolve_id, shown_url};
+use super::{authed_api, confirm, fetch_detail, parse_ref, resolve, resolve_id, shown_url};
 use crate::cli::{DeleteArgs, RefJsonArgs, RestoreArgs, TagArgs, UpdateArgs};
 use crate::client::{Api, Fetched};
 use crate::config::Settings;
@@ -201,18 +201,11 @@ pub fn delete(settings: &Settings, args: DeleteArgs) -> Result<()> {
         }
         let detail = fetch_detail(&api, &id, target.detail)?.value;
         let versions = detail.versions.len();
-        eprint!(
-            "Delete {:?} ({id}) and all {versions} version{}? This cannot be undone. [y/N] ",
+        if !confirm(&format!(
+            "Delete {:?} ({id}) and all {versions} version{}? This cannot be undone.",
             detail.parcel.title,
             if versions == 1 { "" } else { "s" }
-        );
-        std::io::stderr().flush()?;
-        let mut answer = String::new();
-        std::io::stdin()
-            .lock()
-            .read_line(&mut answer)
-            .context("reading confirmation")?;
-        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        ))? {
             anyhow::bail!("aborted; nothing was deleted");
         }
     }

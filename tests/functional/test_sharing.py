@@ -275,10 +275,7 @@ def test_a_paused_token_from_the_cli(cli: Cli, server: Server, people, tmp_path:
     )
     paused = cli.run("list", token=token, check=False)
     assert paused.returncode == 3
-    # The server's instruction, as written, and not a contradicting hint.
-    assert paused.stderr.startswith(
-        f"error: this token is paused: sign in to Parcel on the web ({server.app_url})"
-    ), paused.stderr
-    assert "parcel login" not in paused.stderr
+    # What to do now, not what would bring the old token back.
+    assert paused.stderr == "error: PARCEL_TOKEN was refused: unset it and run `parcel login`\n"
     server.sign_in(person.email, browser=person)
     assert cli.run("list", token=token).returncode == 0

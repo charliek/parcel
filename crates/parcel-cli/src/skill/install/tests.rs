@@ -240,12 +240,13 @@ fn verification_failure_restores_both_slots_and_reports_failed_restore() {
 
 #[test]
 fn named_pipes_in_settings_or_foreign_targets_do_not_block() {
-    use rustix::fs::{mkfifoat, Mode, CWD};
     let temp = tempdir().unwrap();
     let root = temp.path();
     let link = install_at(root, false, true, false).unwrap().link.unwrap();
     let pipe = root.join(".claude/settings.json");
-    mkfifoat(CWD, &pipe, Mode::RUSR | Mode::WUSR).unwrap();
+    // The program, since rustix has no call for it on macOS.
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
     fs::remove_file(&link).unwrap();
     symlink(&pipe, &link).unwrap();
     assert!(install_at(root, false, true, false).is_err());

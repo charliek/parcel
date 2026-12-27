@@ -6,7 +6,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use common::*;
-use parcel_server::config::{Config, McpConfig};
+use parcel_server::config::{CliConfig, Config, McpConfig};
 use parcel_types::CreatedToken;
 use serde_json::{json, Value};
 use stridelabs_auth::test_support::{TestClaims, TestKey};
@@ -845,6 +845,152 @@ async fn the_rest_api_refuses_mcp_tokens() {
     );
     let r = app.get("/api/v1/parcels", Some(&token)).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// The test provider's command line, and one of another provider's.
+fn with_command_lines(config: &mut Config) {
+    let cli = |client_id: &str| {
+        Some(CliConfig {
+            client_id: client_id.into(),
+            audience: API_RESOURCE.into(),
+            scopes: "openid".into(),
+            revokes_one: true,
+        })
+    };
+    config.providers[0].cli = cli("parcel-cli");
+    sign_in::add_other_provider(config, "https://other.example".into());
+    config.providers[1].cli = cli("other-cli");
+}
+
+/// The command line's tokens carry the same scopes as a connector's, so its
+/// client is what tells them apart: also when a token has both audiences.
+#[tokio::test(flavor = "current_thread")]
+async fn a_command_lines_token_is_refused_by_its_client() {
+    let app = mcp_app(with_command_lines).await;
+    known_user(&app, "sub-c", "c@example.com").await;
+    let both = json!([API_RESOURCE, RESOURCE]);
+    let token = |claims: &[(&str, Value)]| {
+        let token = access(&app).subject("sub-c").scopes(["parcel:read"]);
+        claims
+            .iter()
+            .fold(token, |t, (name, value)| t.claim(*name, value.clone()))
+            .mint()
+    };
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let ask = |token: String| {
+        let (app, list) = (&app, list.clone());
+        async move { post_mcp(app, "parcel.test", Some(&token), list).await }
+    };
+
+    for claims in [
+        vec![("aud", both.clone()), ("client_id", json!("parcel-cli"))],
+        vec![("client_id", json!("parcel-cli"))],
+        vec![("aud", both.clone()), ("client_id", json!("other-cli"))],
+        vec![("aud", both.clone()), ("azp", json!("parcel-cli"))],
+        vec![("aud", both.clone()), ("cid", json!("parcel-cli"))],
+        // Named as a connector and as the command line.
+        vec![
+            ("client_id", json!("parcel-claude")),
+            ("cid", json!("parcel-cli")),
+        ],
+    ] {
+        let logs = Captured::default();
+        let guard = logs.install();
+        let raw = token(&claims);
+        let (status, body, challenge) = ask(raw.clone()).await;
+        drop(guard);
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{claims:?}: {body}");
+        // The auth layer's own answer to a token it refuses.
+        assert!(challenge.unwrap().contains(r#"error="invalid_token""#));
+        let logs = logs.text();
+        assert!(
+            logs.contains("it is a command line's"),
+            "{claims:?}: {logs}"
+        );
+        assert!(!logs.contains(&raw), "{claims:?}");
+    }
+
+    // The same tokens as a connector's are let in, both audiences too.
+    for claims in [
+        vec![("aud", both), ("client_id", json!("parcel-claude"))],
+        vec![("client_id", json!("parcel-claude"))],
+        vec![],
+    ] {
+        let (status, body, _) = ask(token(&claims)).await;
+        assert_eq!(status, StatusCode::OK, "{claims:?}: {body}");
+    }
+
+    // With no credential the answer is still to sign in.
+    let (status, _, challenge) = post_mcp(&app, "parcel.test", None, list.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(!challenge.unwrap().contains("invalid_token"));
+}
+
+/// The same person at two providers: the allowed domains of the one that
+/// issued the token are held to the address it gave, not to the other's.
+#[tokio::test]
+async fn another_providers_address_does_not_decide_the_domain() {
+    let app = mcp_app(|c| {
+        c.providers[0].allowed_domains = vec!["example.com".into()];
+        sign_in::add_other_provider(c, "https://other.example".into());
+    })
+    .await;
+    for (sub, own, others, let_in) in [
+        ("sub-t", "t@example.com", "t@elsewhere.org", true),
+        ("sub-v", "v@elsewhere.org", "v@example.com", false),
+    ] {
+        // One person by the same address, then another one at the other provider.
+        for (provider, email) in [(PROVIDER, own), ("other", own), ("other", others)] {
+            parcel_server::db::users::sign_in(&app.pool, provider, sub, email, "T")
+                .await
+                .unwrap();
+        }
+        let (users_email, _, own_email) = stored_identity(&app, sub).await.unwrap();
+        assert_eq!((users_email.as_str(), own_email.as_str()), (others, own));
+
+        let token = mcp_token_without_email(&app, sub, &["parcel:read"]);
+        let (refused, answer) = call(&app, &token, "whoami", json!({})).await;
+        assert_eq!(refused, !let_in, "{own}: {answer}");
+        if let_in {
+            assert_eq!(answer["email"], others);
+        } else {
+            assert!(answer.as_str().unwrap().contains("domain"), "{answer}");
+        }
+    }
+}
+
+/// Which client still brings a `pcl_` token here is in the log too.
+#[tokio::test(flavor = "current_thread")]
+async fn an_old_tokens_use_is_logged_with_its_client() {
+    let app = mcp_app(|_| {}).await;
+    let created: CreatedToken = json(
+        app.post_json("/api/v1/tokens", Some(&user_token()), &json!({"name": "a"}))
+            .await,
+    )
+    .await;
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header(header::HOST, "parcel.test")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::USER_AGENT, "cursor/1.2")
+        .header(header::AUTHORIZATION, format!("Bearer {}", created.secret))
+        .body(Body::from(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string(),
+        ))
+        .unwrap();
+    let logs = Captured::default();
+    let guard = logs.install();
+    let r = app.send(request).await;
+    drop(guard);
+    assert_eq!(r.status(), StatusCode::OK);
+    let logs = logs.text();
+    let line = logs.lines().find(|l| l.contains("old token used"));
+    let line = line.unwrap_or_else(|| panic!("{logs}"));
+    assert!(line.contains(&created.token.id.to_string()), "{line}");
+    assert!(line.contains(r#"user_agent="cursor/1.2""#), "{line}");
+    assert!(!logs.contains(&created.secret));
 }
 
 #[tokio::test]

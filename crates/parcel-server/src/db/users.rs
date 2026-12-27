@@ -29,14 +29,25 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<User>> {
     .db_context("finding user by id")
 }
 
+/// A user found by one of their identities.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Identified {
+    #[sqlx(flatten)]
+    pub user: User,
+    /// The address this identity last signed in with. `user.email` is the last
+    /// one any of the person's identities did, perhaps at another provider.
+    pub identity_email: String,
+}
+
 pub async fn find_by_identity(
     pool: &PgPool,
     provider: &str,
     subject: &str,
-) -> Result<Option<User>> {
-    sqlx::query_as::<_, User>(AssertSqlSafe(format!(
-        "SELECT {USER_COLUMNS} FROM users
-         WHERE id = (SELECT user_id FROM user_identities WHERE provider = $1 AND subject = $2)"
+) -> Result<Option<Identified>> {
+    sqlx::query_as::<_, Identified>(AssertSqlSafe(format!(
+        "SELECT {USER_COLUMNS}, identity_email FROM users
+         JOIN (SELECT user_id, email AS identity_email FROM user_identities
+               WHERE provider = $1 AND subject = $2) i ON i.user_id = users.id"
     )))
     .bind(provider)
     .bind(subject)

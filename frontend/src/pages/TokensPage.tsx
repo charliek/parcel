@@ -96,12 +96,12 @@ export function TokensPage() {
         title="Tokens"
         description={
           <>
-            Tokens let the <code className="font-mono text-xs">parcel</code> CLI, scripts and CI
-            publish as you.{' '}
+            Tokens let scripts and older <code className="font-mono text-xs">parcel</code> CLIs
+            publish as you. From 0.3 the CLI needs none: see{' '}
             <Link className="text-primary hover:underline" to="/cli">
-              CLI logins
-            </Link>{' '}
-            create one automatically.
+              CLI setup
+            </Link>
+            .
           </>
         }
         actions={createButton}
@@ -128,7 +128,7 @@ export function TokensPage() {
         <EmptyState
           icon={KeyRound}
           title="No tokens yet"
-          description="Create a token for a script or CI job, or run parcel login to connect the CLI from your terminal."
+          description="You don't have to create one for the parcel CLI: run parcel login in your terminal. A token is for a script that sends its own."
           action={createButton}
         />
       ) : (

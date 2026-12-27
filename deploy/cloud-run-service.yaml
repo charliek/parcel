@@ -61,6 +61,14 @@ spec:
             # doesn't know is a raw JSON 400 at sign-in (tests/resource_values.rs).
             - name: AUTH_SLAUTH_RESOURCE
               value: https://${APP_DOMAIN}/api
+            # Command-line sign-in: parcel's own client at slauth (never the web
+            # app's) and the `aud` slauth gives its access tokens. Scopes and
+            # AUTH_SLAUTH_CLI_REVOKES_ONE take their defaults. Unsetting both
+            # turns it off.
+            - name: AUTH_SLAUTH_CLI_CLIENT_ID
+              value: parcel-cli
+            - name: AUTH_SLAUTH_CLI_AUDIENCE
+              value: parcel
             # Signs the code exchange (deploy/README.md, "The slauth client
             # key"). Cloud Run fails a deploy that references a secret it can't
             # read, so the secret and its binding come before the deploy. A

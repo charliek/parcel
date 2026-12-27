@@ -1,0 +1,30 @@
+{
+  "about": "Made by parcel v2026.12.25, before the web sign-in moved to stridelabs-login, and never to be made again: tests/cookie_formats.rs holds today's code to them. The key and every value are test-only.",
+  "signing_key": "fixture-only-signing-key-0123456789abcdef",
+  "session": {
+    "cookie": "eyJ1IjoiMGI3ZTRjMWEtNTJkNi00ZjBlLTlhM2ItNmM4ZDJlMWY3YTkwIiwiZSI6MywiaSI6MTc2NjcwMDAwMCwieCI6NDEwMjQ0NDgwMCwicCI6InRlc3QifQ.X1xftxaIAnO6XTZy63aIgDPKs1FLgbAbMwXKMTytlJs",
+    "value": {
+      "e": 3,
+      "i": 1766700000,
+      "p": "test",
+      "u": "0b7e4c1a-52d6-4f0e-9a3b-6c8d2e1f7a90",
+      "x": 4102444800
+    }
+  },
+  "sign_in": {
+    "cookie": "eyJwIjoidGVzdCIsInMiOiJjM1JoZEdVdFptbDRkSFZ5WlMwd01USXpORFUyTnpnNVlXSmpaR1ZtWjJnIiwibiI6ImJtOXVZMlV0Wm1sNGRIVnlaUzB3TVRJek5EVTJOemc1WVdKalpHVm1aMmciLCJ2IjoiZG1WeWFXWnBaWEl0Wm1sNGRIVnlaUzB3TVRJek5EVTJOemc1WVdKalpHVSIsInIiOiIvcC9hYmM_dj0yI3giLCJ4Ijo0MTAyNDQ0ODAwfQ.MKhmtwjlEaxCkV_4kyTse1CtxwwLpaMZinTKsKAhYBs",
+    "value": {
+      "n": "bm9uY2UtZml4dHVyZS0wMTIzNDU2Nzg5YWJjZGVmZ2g",
+      "p": "test",
+      "r": "/p/abc?v=2#x",
+      "s": "c3RhdGUtZml4dHVyZS0wMTIzNDU2Nzg5YWJjZGVmZ2g",
+      "v": "dmVyaWZpZXItZml4dHVyZS0wMTIzNDU2Nzg5YWJjZGU",
+      "x": 4102444800
+    }
+  },
+  "authorize": {
+    "issuer": "http://127.0.0.1:18997",
+    "login_hint": "ada@example.com",
+    "url": "http://127.0.0.1:18997/authorize?response_type=code&client_id=parcel&redirect_uri=https%3A%2F%2Fparcel.test%2Fauth%2Fcallback&scope=openid+email+profile&state=c3RhdGUtZml4dHVyZS0wMTIzNDU2Nzg5YWJjZGVmZ2g&nonce=bm9uY2UtZml4dHVyZS0wMTIzNDU2Nzg5YWJjZGVmZ2g&code_challenge=KqaKGOi4vtZlCWc8fdWoES64jBJS7uzgzG9wKkcwvB4&code_challenge_method=S256&login_hint=ada%40example.com&resource=https%3A%2F%2Fparcel.test%2Fapi"
+  }
+}

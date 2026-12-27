@@ -116,6 +116,21 @@ pub fn printable(text: &str) -> String {
     out
 }
 
+/// [`printable`], for a name or an address inside a line of ours: no line
+/// break either, and none of the marks that reorder the text around them.
+pub fn inline(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let reorders = matches!(c, '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if c.is_control() || reorders {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Pretty-print a JSON body exactly as the server sent it (same keys, same
 /// order), followed by a newline.
 pub fn print_json(raw: &[u8]) -> Result<()> {
@@ -183,6 +198,14 @@ mod tests {
         assert_eq!(
             printable("hi\u{1b}]52;c;SGVsbG8=\u{7}\r\n\tok\u{9b}2J"),
             "hi\\u{1b}]52;c;SGVsbG8=\\u{7}\\u{d}\n\tok\\u{9b}2J"
+        );
+    }
+
+    #[test]
+    fn a_name_stays_on_its_line() {
+        assert_eq!(
+            inline("Zoë\n\terror: \u{1b}[2J\u{202e}x"),
+            "Zoë\\u{a}\\u{9}error: \\u{1b}[2J\\u{202e}x"
         );
     }
 

@@ -8,10 +8,12 @@ mod cli;
 mod client;
 mod commands;
 mod config;
+mod credential;
 mod error;
 mod files;
 mod git;
 mod output;
+mod sign_in;
 mod skill;
 
 use std::process::ExitCode;

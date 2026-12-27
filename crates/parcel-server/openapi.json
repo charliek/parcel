@@ -70,6 +70,17 @@
       "AuthProvider": {
         "description": "A sign-in provider the web app can offer.",
         "properties": {
+          "cli": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CliSignIn",
+                "description": "How `parcel login` signs in here; absent when this provider has no\ncommand-line sign-in."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "description": "Pass as `/auth/login?provider=<id>`.",
             "type": "string"
@@ -82,6 +93,40 @@
         "required": [
           "id",
           "label"
+        ],
+        "type": "object"
+      },
+      "CliSignIn": {
+        "description": "What a command line needs to sign in at a provider itself. The access\ntoken it gets there is its bearer token here.",
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "issuer": {
+            "description": "The provider's issuer; its discovery document says the rest.",
+            "type": "string"
+          },
+          "resource": {
+            "description": "RFC 8707 `resource` to ask for a token with, at this server's own\norigin; absent: `<app origin>/api`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revokes_one": {
+            "description": "Whether revoking one sign-in at this provider ends only that one. When\nfalse it may end the same person's others too.",
+            "type": "boolean"
+          },
+          "scopes": {
+            "description": "Space-separated, as the `scope` parameter takes them.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "client_id",
+          "scopes",
+          "revokes_one"
         ],
         "type": "object"
       },
@@ -1728,7 +1773,7 @@
     },
     "securitySchemes": {
       "bearer": {
-        "description": "A `pcl_` API token. (The web app sends its session cookie instead.)",
+        "description": "An access token from a sign-in provider that has `cli` in `/info`, issued to that client, with the scope `parcel:read` for GET and HEAD and `parcel:write` for everything else (403 without it; 503 when the provider can't be asked about the token: keep it and try again). Or a `pcl_` API token. (The web app sends its session cookie instead.)",
         "scheme": "bearer",
         "type": "http"
       }
@@ -1740,7 +1785,7 @@
       "name": "Charlie Knudsen",
       "url": "https://github.com/charliek/parcel"
     },
-    "description": "Publish HTML pages (with optional supporting files) to private, sandboxed URLs, manage their versions, visibility and sharing, and read them back. Authenticate with a `pcl_` API token (the CLI and agents); the web app uses the session cookie its server-side sign-in (`/auth/login`) sets. Health probes, sign-in, the sandboxed content origin (`/v/{token}/…`) and the web app itself are deliberately not part of this document.",
+    "description": "Publish HTML pages (with optional supporting files) to private, sandboxed URLs, manage their versions, visibility and sharing, and read them back. Authenticate with a bearer token: an access token a sign-in provider issued to the command-line client that `/info` names for it, or a `pcl_` API token. The web app uses the session cookie its server-side sign-in (`/auth/login`) sets. Health probes, sign-in, the sandboxed content origin (`/v/{token}/…`) and the web app itself are deliberately not part of this document.",
     "license": {
       "identifier": "MIT",
       "name": "MIT"
@@ -1888,6 +1933,16 @@
           "204": {
             "description": "Approved"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Signed in on the command line, through a provider"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -1951,7 +2006,7 @@
     },
     "/api/v1/info": {
       "get": {
-        "description": "Unauthenticated description of this server: origins, the sign-in providers the web app offers, whether public links are allowed, limits, and allowed file extensions.",
+        "description": "Unauthenticated description of this server: origins, the sign-in providers the web app offers (and how a command line signs in at each), whether public links are allowed, limits, and allowed file extensions.",
         "operationId": "get_info",
         "responses": {
           "200": {
@@ -4396,6 +4451,16 @@
               }
             },
             "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Signed in on the command line, through a provider"
           }
         },
         "security": [
@@ -4410,7 +4475,7 @@
     },
     "/api/v1/tokens/current": {
       "delete": {
-        "description": "Revoke the API token this request is authenticated with (`parcel logout`).",
+        "description": "Revoke the API token this request is authenticated with (an older `parcel logout`).",
         "operationId": "revoke_current_token",
         "responses": {
           "204": {
@@ -4524,11 +4589,11 @@
       "name": "data"
     },
     {
-      "description": "API tokens for the CLI and agents.",
+      "description": "API tokens, for older CLIs and scripts.",
       "name": "tokens"
     },
     {
-      "description": "The CLI's device login flow.",
+      "description": "The device login flow of older CLIs.",
       "name": "device"
     }
   ]

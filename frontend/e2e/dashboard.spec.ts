@@ -381,6 +381,19 @@ test('account menu links to tokens, tags and CLI setup', async ({ page }) => {
   await expect(page.getByText('parcel skill install')).toBeVisible();
 });
 
+test('CLI setup says how to sign in, with no token to create', async ({ page, baseURL }) => {
+  await page.goto('/cli');
+  const main = page.getByRole('main');
+  await expect(main.getByText(`parcel login --server ${baseURL}`)).toBeVisible();
+  await expect(main).toContainText('asks before using it');
+  await expect(main).toContainText('paste back the address your browser ended on');
+  await expect(main).toContainText('there is none to give a CI job yet');
+  // The CLI's sign-in is the provider's: nothing here sends people to the old pages.
+  await expect(main).not.toContainText('/device');
+  await expect(main).not.toContainText('pcl_');
+  await expect(main.getByRole('link', { name: 'Tokens' })).toHaveCount(0);
+});
+
 test('unknown routes and parcels show not-found pages', async ({ page }) => {
   await page.goto('/definitely-not-a-page');
   await expect(page.getByRole('heading', { name: "This page doesn't exist" })).toBeVisible();

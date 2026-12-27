@@ -26,7 +26,7 @@ is a self-hosted publishing tool for people and coding agents.
   come as Claude Code plugins.
 
 ```bash
-parcel login                              # opens the browser, approve the code
+parcel login                              # sign in once, in your browser
 parcel publish report.html                # → https://parcel.stridelabs.ai/p/k3m9x2qtw8ra
 parcel publish ./site --parcel k3m9x2qtw8ra --label "v2 copy"
 parcel cat k3m9x2qtw8ra                   # read it back
@@ -43,6 +43,23 @@ brew install charliek/tap/parcel            # macOS / Linux (once released)
 sudo apt install parcel                     # via https://apt.stridelabs.ai (once released)
 cargo install --locked --path crates/parcel-cli   # from source, today
 ```
+
+## Sign in from the command line
+
+`parcel login` (parcel 0.3 and later) signs you in at the server's own sign-in
+provider: the browser opens, you sign in, and the CLI shows which account that
+was before using it. On a machine without a browser, over SSH for example, run
+it in a terminal there: it shows an address to open on any device, then a short
+code to type or a prompt to paste back the address your browser ended on. An
+agent can't do this for you; it should ask you to run `parcel login`.
+
+Once per machine and server: the login is kept in the CLI's config directory and
+renewed as you use it, and `parcel logout` ends it. Upgrading from 0.2, run
+`parcel login` once on each machine: the API token the older CLI saved is no
+longer used. The server has to offer command-line sign-in
+([deploy/README.md](deploy/README.md#command-line-sign-in)). `PARCEL_TOKEN`, when
+set, is sent as it is in place of the login. There is no long-lived credential
+for CI yet.
 
 ## Install the agent skill
 
@@ -98,10 +115,11 @@ Without the plugin:
 **Claude.ai:** Settings → Connectors → Add custom connector, the MCP URL above,
 and under Advanced settings the OAuth Client ID `parcel-claude` (no secret).
 
-**Anything that can only send a header:** a Parcel API token,
-`Authorization: Bearer pcl_…`. Such a token pauses after 30 days without a web
-sign-in, like on the CLI; on MCP a paused token just reads as invalid, so sign
-in on the web and it works again.
+**Anything that can only send a header:** a Parcel API token (the web app's
+Tokens page), `Authorization: Bearer pcl_…`. These tokens are being retired, so
+use OAuth where the client can. One pauses when its owner hasn't signed in on
+the web for a while; on MCP a paused token just reads as invalid, so sign in on
+the web and it works again.
 
 You approve `parcel:read` and `parcel:write` once on the sign-in's consent
 screen, and the agent acts as you (its comments show "via MCP"); disconnect

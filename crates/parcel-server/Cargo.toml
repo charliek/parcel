@@ -50,15 +50,13 @@ axum-extra = { version = "0.12", default-features = false, features = ["query"] 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# Outbound HTTP (OIDC discovery/token/userinfo, JWKS via stridelabs-auth,
-# GCS JSON API, Google OAuth). 0.13's `rustls` replaces 0.12's `rustls-tls`
+# Outbound HTTP (OIDC via stridelabs-login, JWKS via stridelabs-auth, GCS JSON
+# API, Google OAuth). 0.13's `rustls` replaces 0.12's `rustls-tls`
 # (bundled roots) and `rustls-tls-native-roots`: rustls on aws-lc-rs with the
 # platform verifier, i.e. the OS trust store, which holds the public roots
-# (the image's CA bundle) and a local mkcert CA (prox) alike. `form` is
-# opt-in since 0.13 (the token-endpoint posts).
+# (the image's CA bundle) and a local mkcert CA (prox) alike.
 reqwest = { version = "0.13", default-features = false, features = [
     "json",
-    "form",
     "rustls",
 ] }
 bytes = "1"
@@ -84,24 +82,12 @@ sqlx = { version = "0.9", default-features = false, features = [
 uuid = { version = "1", features = ["v4", "serde"] }
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 
-# Crypto: content-token HMAC, blob hashing, device codes
+# Crypto: content-token HMAC, cookie keys, blob hashing, device codes
 hmac = "0.13"
 sha2 = "0.11"
-subtle = "2"
 rand = "0.10"
 base64 = "0.22"
 hex = "0.4"
-# Exactly ONE crypto backend, `aws_lc_rs` (what stridelabs-auth turns on):
-# jsonwebtoken 10+ picks it from crate features unified over the whole graph
-# and panics at the first sign or verify with none or two. Never enable
-# `rust_crypto` (it signs through the `rsa` crate, RUSTSEC-2023-0071).
-# Parcel's own use is OIDC (auth/oidc.rs); stridelabs-gcp's
-# `service-account-key` signs through this same backend, with `use_pem` for
-# the key's PEM.
-jsonwebtoken = { version = "11", default-features = false, features = [
-    "aws_lc_rs",
-    "use_pem",
-] }
 
 # Content serving
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
@@ -126,31 +112,37 @@ utoipa-axum = "0.3"
 utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"], optional = true }
 
 # StrideLabs shared crates (public git dep, lockstep-versioned), all at one
-# tag. v0.11.x has `GcsClient::exists`, the empty-key-set fix (an empty
-# JWKS is a failed fetch) and, from v0.11.1, `Content-Length: 0` on an empty
-# upload (Google's front end refuses an HTTP/1.1 POST without one). v0.11.3
-# is the sqlx 0.9.1 release: `require_local_url` refuses a non-loopback
-# `PGHOSTADDR`, and the Neon pooler check reads the SNI host on purpose.
-# v0.13.0 follows slauth's RFC 9068 access tokens (its plan 032): the
-# `typ: at+jwt` check the MCP verifier turns on, and the app name the
-# key fetches send in their `User-Agent`. v0.14.0 has `AssertionSigner`.
-stridelabs-config = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.14.0" }
-stridelabs-observability = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.14.0" }
-stridelabs-http = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.14.0", features = ["openapi"] }
+# commit: a line left behind builds a second copy of the crate. A rev, not a
+# tag, because no release has `stridelabs-login` yet; it is v0.14.2 plus that
+# crate, and parcel-cli names the same one. v0.11.x has `GcsClient::exists`,
+# the empty-key-set fix (an empty JWKS is a failed fetch) and, from v0.11.1,
+# `Content-Length: 0` on an empty upload (Google's front end refuses an
+# HTTP/1.1 POST without one). v0.11.3 is the sqlx 0.9.1 release:
+# `require_local_url` refuses a non-loopback `PGHOSTADDR`, and the Neon pooler
+# check reads the SNI host on purpose. v0.13.0 follows slauth's RFC 9068
+# access tokens (its plan 032): the `typ: at+jwt` check the MCP verifier turns
+# on, and the app name the key fetches send in their `User-Agent`. v0.14.0 has
+# `AssertionSigner`.
+stridelabs-config = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01" }
+stridelabs-observability = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01" }
+stridelabs-http = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01", features = ["openapi"] }
 # `http`: the `AuthError -> AppError` bridge (`bearer_token` in auth/mod.rs).
-# `client-assertion`: `AssertionSigner`, which signs the code exchange when
-# `AUTH_<ID>_CLIENT_KEY` is set (auth/oidc.rs).
-stridelabs-auth = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.14.0", features = ["axum", "client-assertion", "http"] }
-stridelabs-mcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.14.0" }
+# `client-assertion`: `AssertionSigner`, the key that `AUTH_<ID>_CLIENT_KEY`
+# holds (config.rs); stridelabs-login signs the code exchange with it.
+stridelabs-auth = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01", features = ["axum", "client-assertion", "http"] }
+# Signing people in on the web (auth/provider.rs, auth/cookie.rs): the OpenID
+# Connect client and the sealed cookies. It takes parcel's reqwest.
+stridelabs-login = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01", features = ["web"] }
+stridelabs-mcp = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01" }
 # DATABASE_URL checks before sqlx parses it, the lazy pool, Neon pooler
 # detection (migrations refuse it) and the sqlx log targets main.rs caps off.
 # It names no TLS feature: parcel's own sqlx `tls-rustls-aws-lc-rs` unifies in.
-stridelabs-postgres = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.14.0" }
+stridelabs-postgres = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01" }
 # The blob store's GCS client and its access tokens (storage/gcs.rs). It
 # builds no HTTP client: it takes parcel's reqwest (rustls on aws-lc-rs).
 # `service-account-key` signs a `GOOGLE_CREDENTIALS` key's RS256 assertion
 # through jsonwebtoken's `aws_lc_rs` backend, the one parcel already has.
-stridelabs-gcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.14.0", features = ["service-account-key"] }
+stridelabs-gcp = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01", features = ["service-account-key"] }
 # MCP server at /mcp (tools as an rmcp ServerHandler; stridelabs-mcp supplies
 # the auth boundary and the stateless transport). Same major as stridelabs-mcp,
 # whose API is rmcp's types. Never the `local` feature: it compiles the HTTP
@@ -165,9 +157,21 @@ schemars = "1"
 tower = { version = "0.5", features = ["util"] }
 wiremock = "0.6"
 tempfile = "3"
+# Tokens no provider would issue, and the checks of what parcel signs.
+# Exactly ONE crypto backend, `aws_lc_rs` (what stridelabs-auth turns on, for
+# the server too): jsonwebtoken 10+ picks it from crate features unified over
+# the whole graph and panics at the first sign or verify with none or two.
+# Never enable `rust_crypto` (it signs through the `rsa` crate,
+# RUSTSEC-2023-0071). `use_pem` reads the test keys.
+jsonwebtoken = { version = "11", default-features = false, features = [
+    "aws_lc_rs",
+    "use_pem",
+] }
+# An https provider (tests/providers.rs). aws-lc-rs, as everywhere.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 # Capturing log output in tests (tests/search.rs: nothing a failed indexing
 # logs may carry page text).
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
-stridelabs-testing = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.14.0", features = ["postgres"] }
-stridelabs-auth = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.14.0", features = ["test-support"] }
-stridelabs-mcp = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.14.0", features = ["test-support"] }
+stridelabs-testing = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01", features = ["postgres"] }
+stridelabs-auth = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01", features = ["test-support"] }
+stridelabs-mcp = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "a7e7f17f30ee7d6ab7206a27ad5e2ed9ca6cbe01", features = ["test-support"] }

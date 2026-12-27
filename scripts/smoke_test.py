@@ -39,7 +39,8 @@ from slsmoke_fakes import (
     _s256,
 )
 
-TAG = "v2026.12.21"
+TAG = "v2026.12.26"
+BEFORE_CLI = "v2026.12.25"  # a release that takes no command-line token
 EMAIL = "smoke+parcel@example.test"
 PASSWORD = "pw-" + secrets.token_urlsafe(12)
 REVISION = "parcel-00011-abc"
@@ -56,7 +57,8 @@ class FakeParcel(FakeServer):
     serves a view's capability URL. Knobs: `version`, `ready`, `login` (overrides of the
     authorize query, None drops one), `session_other`, `anon_open`, `refuse_pcl`,
     `pause_pcl`, `logout_noop`, `mcp_other`, `mcp_is_error`, `mcp_no_metadata`,
-    `mcp_takes_id_token`, `fail_publish`, `publish_then_500`, `fail_update`, `no_csp`,
+    `mcp_takes_id_token`, `refuse_cli`, `cli_other`, `mcp_takes_cli`,
+    `api_takes_connector`, `cookie_beats_bearer`, `fail_publish`, `publish_then_500`, `fail_update`, `no_csp`,
     `csp`, `delete_noop`, `on_mint`, `refuse_minted`, `fail_token_list`, `spa_asset`."""
 
     def __init__(self, slauth: FakeSlauth, clock: FakeClock):
@@ -79,6 +81,11 @@ class FakeParcel(FakeServer):
         self.mcp_is_error = False
         self.mcp_no_metadata = False
         self.mcp_takes_id_token = False
+        self.refuse_cli = False  # the API answers 401 to a command line's token
+        self.cli_other = False
+        self.mcp_takes_cli = False
+        self.api_takes_connector = False
+        self.cookie_beats_bearer = False  # a session answers for any bearer token
         self.fail_publish = False
         self.publish_then_500 = False  # the row committed, then the answer failed
         self.fail_update = False
@@ -152,8 +159,13 @@ class FakeParcel(FakeServer):
 
     def _who(self, request):
         """(email, refusal): parcel's order: any Authorization header is the bearer path
-        (only `pcl_` tokens), else the session cookie."""
+        (a `pcl_` token, then a command line's access token), else the session cookie."""
+        if self.cookie_beats_bearer and self._session(request):
+            return self._session(request), None
         if request.header("authorization"):
+            claims = self.slauth.token_claims(request.bearer)
+            if claims is not None:
+                return self._api_access(claims)
             entry = self.tokens.get(request.bearer or "")
             if (
                 entry is None
@@ -169,6 +181,24 @@ class FakeParcel(FakeServer):
         if email and self.session_other:
             email = "someone-else@example.test"
         return email, "sign in or pass a bearer token"
+
+    def _api_access(self, claims):
+        """auth/bearer.rs, as far as the smoke reaches it: an `at+jwt` for the API's
+        audience, issued to the command line's client, with `parcel:read`."""
+        taken = (
+            claims["_header"].get("typ") == "at+jwt"
+            and "parcel" in (claims.get("aud") or [])
+            and claims.get("client_id") == "parcel-cli"
+            and "parcel:read" in str(claims.get("scope", "")).split()
+            and not self.refuse_cli
+        ) or (
+            self.api_takes_connector and claims.get("client_id") == smoke.CONNECTOR
+        )
+        if not taken:
+            return None, "this access token is not accepted"
+        if self.cli_other:
+            return "someone-else@example.test", None
+        return (self.slauth.user_by_id(claims["sub"]) or {}).get("email"), None
 
     def _auth(self, request, *, unsafe=False):
         email, why = self._who(request)
@@ -558,6 +588,8 @@ class FakeParcel(FakeServer):
         if not bearer:
             return None
         claims = self.slauth.token_claims(bearer)
+        if claims and self.mcp_takes_cli and claims.get("client_id") == "parcel-cli":
+            return (self.slauth.user_by_id(claims["sub"]) or {}).get("email")
         if (
             claims
             and claims["_header"].get("typ") == "at+jwt"
@@ -651,6 +683,13 @@ class SmokeTest(unittest.TestCase):
         self.slauth.add_client("parcel", callbacks, app="parcel", audience="parcel")
         self.slauth.add_client(
             "another-client", callbacks, app="parcel", audience="parcel"
+        )
+        self.slauth.add_client(
+            "parcel-cli",
+            ["http://127.0.0.1/callback"],
+            app="parcel",
+            audience="parcel",
+            scopes=smoke.CLI_SCOPE.split(),
         )
         self.slauth.add_resource(app + "/api", app="parcel", audience="parcel")
         self.slauth.add_resource(app + "/elsewhere", app="parcel", audience="parcel")
@@ -809,6 +848,9 @@ class SmokeTest(unittest.TestCase):
             "signin.slauth",
             "signin.not-admin",
             "signin.session",
+            "signin.cli",
+            "signin.control.cli-mcp",
+            "signin.control.connector-api",
             "mcp.whoami",
             "mcp.control.id-token",
             "pat.me",
@@ -816,6 +858,7 @@ class SmokeTest(unittest.TestCase):
             "logs.errors",
             "cleanup.page",
             "cleanup.session",
+            "cleanup.revoke",
             "cleanup.disconnect",
             "cleanup.signout",
         )
@@ -908,6 +951,96 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(ran.code, 1)
         self.assertEqual(ran.status("mcp.whoami"), "PASS")
         self.assertEqual(ran.status("mcp.control.id-token"), "FAIL")
+
+    # The command line's sign-in.
+
+    def test_cli_sign_in_is_parcel_clis_and_is_revoked(self):
+        asked = []
+        authorize = slsmoke.Slauth.authorize
+
+        def recorded(slauth, client, redirect, **kwargs):
+            if client == "parcel-cli":
+                asked.append((urllib.parse.urlsplit(redirect), kwargs))
+            return authorize(slauth, client, redirect, **kwargs)
+
+        with mock.patch.object(slsmoke.Slauth, "authorize", recorded):
+            ran = self.production("--only", "signin")
+        self.assertEqual(ran.status("signin.cli"), "PASS", ran.out)
+        ((redirect, sent),) = asked
+        self.assertEqual((redirect.hostname, redirect.path), ("127.0.0.1", "/callback"))
+        self.assertEqual(sent["resource"], self.app.url + "/api")
+        self.assertEqual(sent["scope"], smoke.CLI_SCOPE)
+        self.assertEqual(ran.status("cleanup.revoke"), "PASS")
+        cli = [
+            entry
+            for entry in self.slauth.refresh.values()
+            if entry["grant"]["client_id"] == "parcel-cli"
+        ]
+        self.assertEqual([entry["revoked"] for entry in cli], [True])
+
+    def test_cli_token_refused_by_the_api_fails(self):
+        self.app.refuse_cli = True
+        ran = self.production()
+        self.assertEqual(ran.code, 1)
+        self.assertEqual(ran.status("signin.cli"), "FAIL", ran.out)
+        # No token the API took, so nothing for the /mcp control to say.
+        self.assertEqual(ran.status("signin.control.cli-mcp"), "NOTRUN")
+        self.assertEqual(ran.status("cleanup.revoke"), "PASS")
+
+    def test_cli_token_for_another_identity_fails(self):
+        self.app.cli_other = True
+        ran = self.production()
+        self.assertEqual(ran.code, 1)
+        self.assertEqual(ran.status("signin.cli"), "FAIL")
+        self.assertIn("another identity", ran.detail("signin.cli"))
+
+    def test_cli_sign_in_without_the_write_scope_fails(self):
+        self.slauth.clients["parcel-cli"]["scopes"].discard("parcel:write")
+        ran = self.production("--only", "signin")
+        self.assertEqual(ran.status("signin.cli"), "FAIL", ran.out)
+        self.assertIn("parcel:write", ran.detail("signin.cli"))
+
+    def test_cli_sign_in_is_not_answered_by_the_web_session(self):
+        # A server that takes the session for any bearer: only a request without the
+        # jar's cookie finds out that it takes no command-line token at all.
+        self.app.refuse_cli = True
+        self.app.cookie_beats_bearer = True
+        ran = self.production()
+        self.assertEqual(ran.status("signin.cli"), "FAIL", ran.out)
+
+    def test_mcp_taking_the_cli_token_fails_its_control(self):
+        self.app.mcp_takes_cli = True
+        ran = self.production()
+        self.assertEqual(ran.code, 1)
+        self.assertEqual(ran.status("signin.cli"), "PASS")
+        self.assertEqual(ran.status("signin.control.cli-mcp"), "FAIL")
+
+    def test_api_taking_a_connector_token_fails_its_control(self):
+        self.app.api_takes_connector = True
+        ran = self.production()
+        self.assertEqual(ran.code, 1)
+        self.assertEqual(ran.status("signin.control.connector-api"), "FAIL")
+        # The same token, at /mcp, is a good one.
+        self.assertEqual(ran.status("mcp.whoami"), "PASS")
+
+    def test_cli_checks_are_left_out_for_a_release_before_them(self):
+        self.app.version = BEFORE_CLI
+        self.app.refuse_cli = True  # such a release would fail them
+        self.runner.cloud_run(
+            service="parcel",
+            revision=REVISION,
+            digest=DIGEST,
+            tags={DIGEST: [BEFORE_CLI]},
+        )
+        ran = self.run_smoke("production", "--tag", BEFORE_CLI)
+        self.assertEqual(ran.code, 0, ran.out + ran.err)
+        for left_out in (
+            "signin.cli",
+            "signin.control.cli-mcp",
+            "signin.control.connector-api",
+        ):
+            self.assertIn(ran.status(left_out), (None, "SKIP"), left_out)
+        self.assertEqual(ran.status("mcp.whoami"), "PASS")
 
     # 6. The parcel token refused.
 
@@ -1213,6 +1346,8 @@ class SmokeTest(unittest.TestCase):
         for left_out in (
             "mcp.whoami",
             "mcp.control.id-token",
+            "signin.control.cli-mcp",
+            "signin.control.connector-api",
             "anon.mcp",
             "build.digest",
             "logs.errors",
@@ -1226,6 +1361,7 @@ class SmokeTest(unittest.TestCase):
                     "build.version",
                     "health.ready",
                     "signin.session",
+                    "signin.cli",
                     "pat.me",
                     "write.page",
                 ),

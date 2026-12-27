@@ -18,7 +18,7 @@ call that is cheap to revisit.
 - React SPA (`frontend/`): React 19, Vite, Tailwind v4, zustand, react-router v7,
   biome + eslint, bun — the slauth stack. OAuth2 Authorization Code + PKCE against
   slauth, tokens in memory, silent `prompt=none` re-auth (the spendwise pattern).
-- CLI (`crates/parcel-cli`, binary `parcel`): login (device flow), publish, list,
+- CLI (`crates/parcel-cli`, binary `parcel`): login (at the server's sign-in provider), publish, list,
   info, cat, pull, update, delete, versions, open, whoami, skill install.
   Packaged for brew/apt the way strix (a Rust CLI) is: `cargo deb` + formula template
   + a release workflow (written, not run — no GitHub yet).
@@ -42,7 +42,7 @@ databases, per-viewer storage, teams/sharing with named users.
 ```
 browser ──► parcel.<domain>          SPA + /api/v1/* (JSON API, bearer auth)
         └─► parcelcontent.<domain>   /v/{token}/{path}  sandboxed user content
-CLI ──────► parcel.<domain>/api/v1/* (bearer: pcl_… token from device login)
+CLI ──────► parcel.<domain>/api/v1/* (bearer: the sign-in provider's access token)
                        │
                parcel-server (one binary, host-based routing)
                  │                 │
@@ -80,7 +80,7 @@ path, totals) → `version_files` (path → blob sha256, size, content type).
 `blobs` are content-addressed (`blobs/sha256/ab/<hash>`) and deduplicated across
 versions; unreferenced blobs are garbage-collected after a grace period.
 `api_tokens` (`pcl_…`, SHA-256 hashed, revocable) and `device_authorizations`
-(CLI device login) round it out. v0.5 adds tags, archiving, full-text search,
+(the device login of older CLIs) round it out. v0.5 adds tags, archiving, full-text search,
 handles, slugs, version sources and page titles; see "Tags, slugs, archive and
 search (v0.5)".
 
@@ -168,13 +168,15 @@ The GCS backend (`storage/gcs.rs`) is a `BlobStore` adapter over
   client `parcel` by default; Okta, Keycloak… side by side), then a signed session
   cookie. Users are found by `(provider, sub)`, else by email. Since v0.3; the MVP
   had the SPA run slauth's PKCE flow itself. See "Sign-in providers and sharing (v0.3)".
-- **CLI:** **Assumption — device authorization flow** with app-local tokens rather
-  than a loopback OAuth client: it works over SSH/remote boxes, needs no new Hydra
-  client type, and the slauth registry test forbids loopback redirects for
-  first-party clients outside local. `parcel login` → `POST /api/v1/cli/device` →
-  user approves the code at `/device` in the web app → CLI polls and receives a
+- **CLI:** `parcel login` signs in at the provider with the command line's own
+  public client, and the API takes the provider's access tokens as they are. See
+  "A command line's access tokens" and "The command line's sign-in" below.
+- **Older CLIs** (`parcel` 0.2 and before, and any script holding a token): parcel's
+  own device flow and app-local tokens. `POST /api/v1/cli/device` → the person
+  approves the code at `/device` in the web app → the CLI polls and receives a
   `pcl_…` token (only its SHA-256 is stored). Tokens can also be minted and revoked
-  on the web Tokens page and passed via `PARCEL_TOKEN`.
+  on the web Tokens page and passed via `PARCEL_TOKEN`. Each use logs `old token
+  used`, with the token's id and the user agent.
 - **Dev bypass:** `AUTH_MODE=dev` injects a fixed user (for e2e and offline dev). Off
   by default and refused when `APP_ENV=production` (the spendwise guard).
 
@@ -263,7 +265,7 @@ first, so concurrent publishes stay bounded as on the REST API.
 - **Credentials.** The provider's access tokens (`typ: at+jwt`) with `aud` = the resource URL
   (so web-client tokens fail here and MCP tokens fail everywhere else), or a
   `pcl_` token under the REST API's rules (for clients that can only send a
-  header). The token is stripped before any tool runs. A refusal is `401
+  header). A command line's token is refused by its client. The token is stripped before any tool runs. A refusal is `401
   invalid_token` (re-authorize) only when the token itself is bad; when the
   check can't be made it is `503` (retry with the same token): the
   provider's JWKS unreachable or its cached set past its TTL (never served
@@ -271,7 +273,7 @@ first, so concurrent publishes stay bounded as on the REST API.
   (possibly a key rotation not fetched yet; a retired key's `kid` is a 401).
 - **Who the caller is.** A provider identity seen before is that user (its
   allowed domains re-checked against the token's email if the provider is
-  trusted with emails, else the stored one; disabled users refused). Its first use signs
+  trusted with emails, else the one stored for that identity; disabled users refused). Its first use signs
   the person in like the web callback (same email/domain rules); access
   tokens carry no `email_verified`, so that needs the provider's
   `TRUST_EMAIL`, else a web sign-in first. MCP needs no pause rule: the
@@ -323,16 +325,16 @@ storage inside parcels (#12).
 
 App host (`PARCEL_APP_ORIGIN`). JSON unless noted; errors are
 `{"error": {"message", "type"}}`. Auth is the web session cookie or
-`Authorization: Bearer <pcl_ token>`. "Viewers" below means whoever the
+`Authorization: Bearer`, with a command line's access token or a `pcl_` token. "Viewers" below means whoever the
 parcel is open to (the access table in "Sign-in providers and sharing").
 Types are in `crates/parcel-types/src/api.rs`.
 
 | Method | Path | Auth | Body → Response |
 |---|---|---|---|
 | GET | `/health/live`, `/health/ready` | — | plain, not in spec |
-| GET | `/auth/login`, `/auth/callback`; POST `/auth/logout` | — | browser sign-in redirects, not in spec (see v0.3) |
+| GET | `/auth/login`, `/auth/callback[/<id>]`; POST `/auth/logout` | — | browser sign-in redirects, not in spec (see v0.3) |
 | GET | `/openapi.json`; `/docs` (non-prod) | — | spec / Swagger UI |
-| GET | `/api/v1/info` | — | `ServerInfo` (with `features`: optional API features such as `tags`, `search`, `archive`, `slugs`) |
+| GET | `/api/v1/info` | — | `ServerInfo` (with `features`: optional API features such as `tags`, `search`, `archive`, `slugs`; and on a provider in `auth`, `cli`: how a command line signs in there) |
 | GET | `/api/v1/me` | required | `Me` (with `handle`) |
 | PATCH | `/api/v1/me` | required | `UpdateMeRequest` `{handle}` → `Me`; 400 malformed, 409 taken (by anyone, current or retired); the old handle stays yours and keeps resolving |
 | GET | `/api/v1/parcels?scope=&tag=&tag=&archived=&q=&limit=&offset=` | required | `ParcelList` of `ParcelListItem` (summary fields flattened, plus `match` snippet segments and `shared`); `scope` = `mine` (default) / `shared` / `all`, tags AND, `archived` = `exclude` (default) / `include` / `only`, `q` = substring or full text, ranked (all words; else any word, with `relaxed: true`) |
@@ -349,8 +351,8 @@ Types are in `crates/parcel-types/src/api.rs`.
 | GET | `/api/v1/parcels/{id}/versions/{version}/files/{path}` | viewers | raw bytes, `Content-Disposition: attachment` |
 | GET/POST | `/api/v1/tokens` | required | `TokenList` / `CreateTokenRequest` → 201 `CreatedToken` |
 | DELETE | `/api/v1/tokens/{id}` | required | 204 |
-| DELETE | `/api/v1/tokens/current` | pcl token | 204 (revokes the calling token: `parcel logout`) |
-| POST | `/api/v1/cli/device` | — | `DeviceStartRequest` → `DeviceStartResponse` |
+| DELETE | `/api/v1/tokens/current` | pcl token | 204 (revokes the calling token: `parcel logout` in 0.2 and before) |
+| POST | `/api/v1/cli/device` | — | `DeviceStartRequest` → `DeviceStartResponse` (the device routes serve `parcel` 0.2 and before) |
 | POST | `/api/v1/cli/device/token` | — | `DevicePollRequest` → `DevicePollResponse` |
 | GET | `/api/v1/cli/device/{user_code}` | required | `DeviceInfo` (pending codes only) |
 | POST | `/api/v1/cli/device/{user_code}/approve` and `/deny` | required | 204 |
@@ -633,7 +635,7 @@ element, its text (to re-find it after edits), and the click position inside
 its box. Who may: read/write — the owner, plus any signed-in user when the
 parcel is public (anonymous viewers see none); edit — the author; resolve or
 reopen a thread — the owner or the thread's author; delete — the author or
-the owner. `via` is `web` or `cli` (a `pcl_` token). A parcel holds at most
+the owner. `via` is `web`, `mcp` or `cli` (any bearer token on the API). A parcel holds at most
 2000 comments.
 
 **Page helper.** Every HTML response on the content origin (HTML files and
@@ -697,17 +699,21 @@ with everyone signed in. Keep server state minimal: low volume is assumed.
 code + PKCE + nonce; `private_key_jwt` when a client key is set,
 `client_secret_basic`/`_post` when a secret is, public client otherwise). It reads the provider's discovery document
 (`{issuer}/.well-known/openid-configuration`, whose `issuer` must match
-exactly), verifies the **ID token** (signature via the provider's JWKS,
-`iss`, `aud` ∋ client id, `azp` when several audiences, `exp`, `nonce`), and
-falls back to `userinfo` (same `sub`) when the ID token has no email. ID
+exactly), verifies the **ID token** (RS256 signature via the provider's JWKS,
+`iss`, `aud` ∋ client id, `azp` when present or several audiences, `exp`,
+`iat`, `nbf` when present, `nonce`), and falls back to `userinfo` (same `sub`) when the ID token
+has no email. ID
 tokens are the standardized part of OIDC, so no provider needs custom
 access-token setup (Okta's org server works; Keycloak needs no audience
-mapper). The browser never holds a provider token, and none are stored.
+mapper). The browser never holds a provider token, and none are stored. All of
+that is `stridelabs-login` (feature `web`), shared with the other apps; who may
+sign in, the cookies' contents and the messages are parcel's
+(`auth/provider.rs`, `auth/cookie.rs`, `http/auth.rs`).
 
 | Endpoint (app host, outside `/api/v1`) | What |
 |---|---|
-| `GET /auth/login?provider=&return_to=&login_hint=` | 303 to the provider, with RFC 8707 `resource` when the provider has one configured (`AUTH_<ID>_RESOURCE`; slauth's name for Parcel's API, never the older `audience`). Sets a signed, 10-minute `__Host-parcel_login` cookie (`parcel_login` on http dev origins; `SameSite=Lax`; `__Host-` so a sibling subdomain can't plant one) holding provider, state, nonce, PKCE verifier and `return_to` (a same-site path). `provider` may be omitted when only one is configured. |
-| `GET /auth/callback?code=&state=&iss=` | Checks the cookie and state, then `iss` (RFC 9207: when present it must be the issuer this sign-in went to, on a success or an error answer, before anything else is believed), redeems the code, applies the provider's policy, signs the user in, 303 to `return_to`. Failures 303 to `/signin?error=<code>` (`denied`, `expired`, `issuer` — answered by another issuer, `domain`, `unverified`, `failed`, `unavailable` — provider unreachable, `disabled`). |
+| `GET /auth/login?provider=&return_to=&login_hint=` | 303 to the provider, with RFC 8707 `resource` when the provider has one configured (`AUTH_<ID>_RESOURCE`; slauth's name for Parcel's API, never the older `audience`). Sets a signed, 10-minute `__Host-parcel_login` cookie (`parcel_login` on http dev origins; `SameSite=Lax`; `__Host-` so a sibling subdomain can't plant one) holding provider, issuer, state, nonce, PKCE verifier and `return_to` (a same-site path; `/` instead of one too long for a cookie). `provider` may be omitted when only one is configured. |
+| `GET /auth/callback?code=&state=&iss=` for the first provider in `AUTH_PROVIDERS`, `GET /auth/callback/<id>?…` for each further one | A provider's address finishes only sign-ins begun at that provider: with one address for all, a provider that doesn't send `iss` could have another's code sent to itself (RFC 9700 §4.4). Checks the cookie, that provider and the state, then `iss` (RFC 9207: when present, or when the provider announces that it sends it, it must be the issuer this sign-in went to, on a success or an error answer, before anything else is believed), redeems the code, applies the provider's policy, signs the user in, 303 to `return_to`. Failures 303 to `/signin?error=<code>` (`denied`, `expired`, `issuer` — answered by another issuer, `domain`, `unverified`, `failed`, `unavailable` — provider unreachable at any step, `disabled`). |
 | `POST /auth/logout[?everywhere=true]` | Clears the session; `everywhere` also ends every other session of the user. Returns `{"redirect"}`: the provider's `end_session_endpoint` (with the ID token hint, kept in an `HttpOnly` cookie scoped to `Path=/auth/logout`) or `/`. |
 
 **Sessions are a signed cookie, not a table.** `__Host-parcel_session`
@@ -729,19 +735,55 @@ cookie also need `Origin` = `PARCEL_APP_ORIGIN`. Bearer `pcl_` tokens (CLI,
 agents) are unaffected. The content origin is sandboxed (opaque origin), so
 its requests never carry the app's cookie.
 
+**A command line's access tokens** (`auth/bearer.rs`). A provider with
+`AUTH_<ID>_CLI_CLIENT_ID` and `_CLI_AUDIENCE` set issues tokens `/api/v1` takes
+as `Authorization: Bearer`. The unverified `iss` only picks among such
+providers. Then: RS256 by that provider's keys, `typ: at+jwt`, the exact issuer
+and audience, `exp`; the client is the command line's (of `client_id`, `azp` and
+`cid` at least one is there, and each that is names it); no `gty` (a machine's
+token); a `sub`. `GET` and `HEAD` need the scope `parcel:read` and everything
+else `parcel:write` (403 without). The person is found as for a connector's
+token (see "MCP server", "Who the caller is"). A refusal is a 401 whose reason is
+only logged; a provider that can't be asked (discovery or keys unreachable or
+unreadable, an unusable key, a `kid` not seen yet inside the refetch floor) is a
+503, so an outage signs nobody out.
+
+Such a token lasts minutes, so nothing made with it may last longer or do more:
+it can't mint a `pcl_` token or approve a device login (403), a page link made
+with it ends when it does, and without `parcel:write` its owner gets a link that
+only reads. `/mcp` refuses it by its client, also when its audiences include
+`/mcp`'s.
+
+**The command line's sign-in** (`parcel login`, `stridelabs-login`, feature
+`cli`). `/info` names, per provider, the client, scopes and `resource` to use.
+The browser on this machine (loopback redirect); without one, a short code where
+the provider offers the device grant, else pasting back the address the browser
+ended on; never without a terminal unless asked for by flag. The account is
+shown, then `GET /me` is asked with the new token, and only then is the sign-in
+stored: one file per profile and server under `credentials/` in the config
+directory, readable by its owner. Every command takes its token from there and
+renews it under a lock all `parcel` processes share. A 401 from parcel never
+deletes it; only the provider ends it. `PARCEL_TOKEN` comes before it and is sent
+as it is. A token an older `parcel` left in `config.toml` is never sent, and is
+removed once a new sign-in is stored. `parcel logout` ends the sign-in at the
+provider.
+
 **Providers and policy (config).**
 
 | Var | Meaning |
 |---|---|
 | `AUTH_MODE` | `oidc` (default; `slauth` is accepted as an alias) or `dev` |
-| `AUTH_PROVIDERS` | comma list of ids (`[a-z][a-z0-9]{0,31}`), e.g. `okta,keycloak`; each reads `AUTH_<ID>_*` below |
-| `AUTH_<ID>_ISSUER`, `AUTH_<ID>_CLIENT_ID` | required |
+| `AUTH_PROVIDERS` | comma list of ids (`[a-z][a-z0-9]{0,31}`), e.g. `okta,keycloak`; each reads `AUTH_<ID>_*` below. The first one's callback address is `/auth/callback`, each further one's `/auth/callback/<id>`, so changing which is first changes what is registered at the providers |
+| `AUTH_<ID>_ISSUER`, `AUTH_<ID>_CLIENT_ID` | required. The issuer is https; in development also plain http at `localhost` or a loopback address |
 | `AUTH_<ID>_CLIENT_SECRET` | optional (absent, with no `CLIENT_KEY` either = public client + PKCE) |
 | `AUTH_<ID>_CLIENT_KEY` | optional, instead of a secret: an unencrypted PKCS#8 PEM (Ed25519 or P-256). Parcel signs each code exchange with it (RFC 7523 client assertion: `iss` = `sub` = the client id, `aud` = the issuer, 60 s, a new `jti` every time) and still sends `client_id`, so a provider that registers Parcel as public ignores it. The boot log has its `kid` (RFC 7638 thumbprint). An unusable key, or the committed local one under `APP_ENV=production`, stops the boot |
 | `AUTH_<ID>_LABEL` | button text (default: the id) |
 | `AUTH_<ID>_ALLOWED_DOMAINS` | comma list of email domains this provider may sign in; empty = any |
 | `AUTH_<ID>_TRUST_EMAIL` | `true` accepts emails the provider doesn't mark `email_verified` (default `false`) |
-| `AUTH_<ID>_SCOPES` | default `openid email profile` |
+| `AUTH_<ID>_SCOPES` | default `openid email profile`; needs `openid` |
+| `AUTH_<ID>_CLI_CLIENT_ID`, `AUTH_<ID>_CLI_AUDIENCE` | both or neither: command-line sign-in at this provider, with a public client of its own (never the web app's) and the `aud` its access tokens carry (never `<app>/mcp`). One provider per issuer; not with `AUTH_MODE=dev`; an `AUTH_<ID>_RESOURCE` at another address than `PARCEL_APP_ORIGIN` stops the start. The command line always sends `resource`: `AUTH_<ID>_RESOURCE`, or `<app origin>/api` when that is unset. Its origin must be the address the person signs in to. A provider that holds to it (slauth does) then issues no token for one server to another; with one that ignores it (Keycloak), people have to trust the server they sign in to. One that refuses the parameter can't serve the command line |
+| `AUTH_<ID>_CLI_SCOPES` | what the command line asks for (default `openid offline_access email profile parcel:read parcel:write`; needs `openid` and `parcel:read`, with which `parcel login` checks the account; without `parcel:write` a login only reads) |
+| `AUTH_<ID>_CLI_REVOKES_ONE` | whether revoking a sign-in at this provider ends that one alone (default `true` for `slauth`, else `false`) |
 | `PARCEL_SESSION_TTL_SECS` | default 604800 (7 days) |
 | `PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS` | a `pcl_` token stops working when its owner hasn't signed in on the web for this long (default 30; 0 = never) — offboarding at the provider then reaches CLI tokens too |
 | `PARCEL_ALLOW_PUBLIC` | `false` turns off public links: setting `public` is refused and existing public parcels behave (and report) as `internal` until it's turned back on |
@@ -883,8 +925,9 @@ columns another trigger sets), and tags are indexed with the `english`
 configuration the query uses.
 
 Deviations from the original brief, by design:
-- CLI auth is a device flow + app-local `pcl_` tokens rather than slauth PATs or
-  a loopback OAuth client (see "Auth"). Accepting slauth PATs too is tracked in #22.
+- CLI auth was a device flow + app-local `pcl_` tokens rather than slauth PATs or
+  a loopback OAuth client; the CLI has since moved to a loopback client at the
+  provider (see "Auth").
 - Nothing is deployed: Cloud Run/Neon/GCS/DNS setup is scripted and documented in
   `deploy/README.md` but not executed; GitHub workflows are written but not run.
 - slauth registration lives on slauth's local `feature/add-parcel-app` branch

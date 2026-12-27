@@ -461,6 +461,9 @@ async fn view_parcel(
         .await?
         .ok_or_else(|| AppError::NotFound(format!("version {version} not found")))?;
     let scope = match (access, &caller) {
+        // An owner's link can write page data. A read-only credential gets
+        // the one that only reads, which works for an owner as well.
+        (ParcelAccess::Owner, Some(c)) if !c.may_write() => Scope::Member(c.user.id),
         (ParcelAccess::Owner, _) => Scope::Owner,
         (ParcelAccess::Viewer | ParcelAccess::Commenter, Some(c)) => Scope::Member(c.user.id),
         _ => Scope::Public,
@@ -485,7 +488,8 @@ async fn view_parcel(
             }
         }
     };
-    let (content_url, expires_at) = content::grant_url(&state, &id, version, &page, scope);
+    let ends_at = caller.as_ref().and_then(AuthUser::ends_at);
+    let (content_url, expires_at) = content::grant_url(&state, &id, version, &page, scope, ends_at);
     Ok(Json(ViewGrant {
         parcel: views::summary(&state.config, &row, Audience::of(caller.as_ref())),
         version: views::version_summary(&v, access),

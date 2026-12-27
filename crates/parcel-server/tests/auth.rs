@@ -5,149 +5,13 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use axum::response::Response;
+use common::sign_in::*;
 use common::*;
+use parcel_server::auth::cookie::{self, Session};
 use serde_json::{json, Value};
 use stridelabs_auth::test_support::TestKey;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-/// A sign-in started at `/auth/login`.
-struct Login {
-    /// `name=value` of the login cookie.
-    cookie: String,
-    state: String,
-    nonce: String,
-    challenge: String,
-    authorize: url::Url,
-}
-
-fn set_cookies(response: &Response) -> Vec<String> {
-    response
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .map(|v| v.to_str().unwrap().to_string())
-        .collect()
-}
-
-/// `name=value` of the cookie `name` this response sets (with a value).
-fn cookie_named(response: &Response, name: &str) -> Option<String> {
-    set_cookies(response)
-        .into_iter()
-        .filter_map(|c| c.split(';').next().map(str::to_string))
-        .find(|pair| pair.starts_with(&format!("{name}=")) && pair.len() > name.len() + 1)
-}
-
-fn location(response: &Response) -> String {
-    response
-        .headers()
-        .get(header::LOCATION)
-        .expect("a redirect")
-        .to_str()
-        .unwrap()
-        .to_string()
-}
-
-async fn get_with(app: &TestApp, uri: &str, cookie: Option<&str>) -> Response {
-    let mut req = Request::builder()
-        .uri(uri)
-        .header(header::HOST, "parcel.test");
-    if let Some(c) = cookie {
-        req = req.header(header::COOKIE, c);
-    }
-    app.send(req.body(Body::empty()).unwrap()).await
-}
-
-async fn start_login(app: &TestApp, query: &str) -> Login {
-    let r = get_with(app, &format!("/auth/login{query}"), None).await;
-    assert_eq!(r.status(), StatusCode::SEE_OTHER);
-    let authorize = url::Url::parse(&location(&r)).unwrap();
-    let q: std::collections::HashMap<String, String> =
-        authorize.query_pairs().into_owned().collect();
-    assert_eq!(q["response_type"], "code");
-    assert_eq!(q["client_id"], CLIENT_ID);
-    assert_eq!(q["redirect_uri"], format!("{APP_ORIGIN}/auth/callback"));
-    assert_eq!(q["code_challenge_method"], "S256");
-    // The API is named the RFC 8707 way only (slauth logs `audience` as a
-    // shape it will retire).
-    assert_eq!(
-        q.get("resource").map(String::as_str),
-        Some(API_RESOURCE),
-        "{authorize}"
-    );
-    assert!(!q.contains_key("audience"), "{authorize}");
-    Login {
-        cookie: cookie_named(&r, "__Host-parcel_login").expect("login cookie"),
-        state: q["state"].clone(),
-        nonce: q["nonce"].clone(),
-        challenge: q["code_challenge"].clone(),
-        authorize,
-    }
-}
-
-fn id_token(issuer: &str, nonce: &str, sub: &str, extra: Value) -> String {
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let mut claims = json!({
-        "iss": issuer, "aud": CLIENT_ID, "sub": sub, "nonce": nonce,
-        "iat": now, "exp": now + 300,
-        "email": format!("{sub}@example.com"), "email_verified": true, "name": "Ada Lovelace",
-    });
-    for (k, v) in extra.as_object().unwrap() {
-        if v.is_null() {
-            claims.as_object_mut().unwrap().remove(k);
-        } else {
-            claims[k] = v.clone();
-        }
-    }
-    TestKey::primary().mint(&claims)
-}
-
-/// Answer the next code exchange (once, so a test can sign in again).
-async fn mount_token(idp: &MockServer, id_token: &str) {
-    Mock::given(method("POST"))
-        .and(path("/token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "access_token": "provider-access-token", "token_type": "Bearer",
-            "id_token": id_token, "expires_in": 300,
-        })))
-        .up_to_n_times(1)
-        .mount(idp)
-        .await;
-}
-
-async fn callback(app: &TestApp, login: &Login, query: &str) -> Response {
-    get_with(app, &format!("/auth/callback{query}"), Some(&login.cookie)).await
-}
-
-/// Sign in with these ID-token claim overrides; the callback's response.
-async fn sign_in_with(app: &TestApp, sub: &str, extra: Value) -> Response {
-    let login = start_login(app, "?provider=test&return_to=/p/abc").await;
-    mount_token(
-        &app.idp,
-        &id_token(&app.idp.uri(), &login.nonce, sub, extra),
-    )
-    .await;
-    callback(app, &login, &format!("?code=c0de&state={}", login.state)).await
-}
-
-/// How many code exchanges `idp` has answered.
-async fn token_requests(idp: &MockServer) -> usize {
-    idp.received_requests()
-        .await
-        .unwrap_or_default()
-        .iter()
-        .filter(|r| r.url.path() == "/token")
-        .count()
-}
-
-fn new_sub() -> String {
-    uuid::Uuid::new_v4().simple().to_string()
-}
-
-async fn me(app: &TestApp, session: &str) -> Response {
-    get_with(app, "/api/v1/me", Some(session)).await
-}
 
 #[tokio::test]
 async fn signs_in_through_the_provider() {
@@ -194,10 +58,7 @@ async fn signs_in_through_the_provider() {
     assert_eq!(form["grant_type"], "authorization_code");
     assert_eq!(form["code"], "c0de");
     assert_eq!(form["client_id"], CLIENT_ID);
-    assert_eq!(
-        parcel_server::auth::oidc::challenge(&form["code_verifier"]),
-        login.challenge
-    );
+    assert_eq!(challenge(&form["code_verifier"]), login.challenge);
 
     let me: parcel_types::Me =
         json(expect_status(me(&app, &session).await, StatusCode::OK).await).await;
@@ -459,14 +320,7 @@ async fn a_second_provider_with_the_same_email_is_the_same_person() {
     let other = MockServer::start().await;
     mount_provider(&other).await;
     let other_issuer = other.uri();
-    let app = TestApp::with_config(|c| {
-        let mut second = c.providers[0].clone();
-        second.id = "other".into();
-        second.label = "Other IdP".into();
-        second.issuer = other_issuer;
-        c.providers.push(second);
-    })
-    .await;
+    let app = TestApp::with_config(|c| add_other_provider(c, other_issuer)).await;
     let email = format!("{}@example.com", new_sub());
 
     let r = sign_in_with(&app, &new_sub(), json!({"email": email})).await;
@@ -565,6 +419,36 @@ async fn broken_or_ended_sessions_are_401_and_cleared() {
     let body: Value = json(r).await;
     assert_eq!(body["redirect"], "/");
     expect_status(me(&app, &session).await, StatusCode::UNAUTHORIZED).await;
+}
+
+/// The seal has no age: the session's own expiry ends it.
+#[tokio::test]
+async fn an_expired_session_is_refused() {
+    let app = TestApp::new().await;
+    let email = format!("{}@example.com", new_sub());
+    let user = parcel_server::db::users::sign_in(&app.pool, PROVIDER, &new_sub(), &email, "Ada")
+        .await
+        .unwrap();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    for (expires_at, status) in [
+        (now + 60, StatusCode::OK),
+        (now - 1, StatusCode::UNAUTHORIZED),
+    ] {
+        let session = Session {
+            user_id: user.id,
+            epoch: user.session_epoch,
+            issued_at: now - 3600,
+            expires_at,
+            provider: PROVIDER.into(),
+        };
+        let sealed = cookie::seal_session(&app.state.config, &session);
+        let r = me(&app, &format!("__Host-parcel_session={sealed}")).await;
+        let r = expect_status(r, status).await;
+        let cleared = set_cookies(&r)
+            .iter()
+            .any(|c| c.starts_with("__Host-parcel_session=;"));
+        assert_eq!(cleared, status != StatusCode::OK);
+    }
 }
 
 #[tokio::test]

@@ -15,8 +15,8 @@ const AFTER_HELP: &str = "\
 Environment:
   PARCEL_SERVER      Server URL (same as --server)
   PARCEL_PROFILE     Profile name (same as --profile)
-  PARCEL_TOKEN       API token; overrides the stored one
-  PARCEL_CONFIG_DIR  Directory holding config.toml
+  PARCEL_TOKEN       Access token to send as it is, for this run; overrides the login
+  PARCEL_CONFIG_DIR  Directory holding config.toml and the logins (credentials/)
   PARCEL_PROJECT     Project for new parcels' project: tag (as publish --project)
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 not logged in / unauthorized, 4 not found.";
@@ -52,9 +52,10 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Sign in (browser device flow, or an existing token)
+    /// Sign in at the server's sign-in provider, once per machine
+    #[command(after_help = LOGIN_HELP)]
     Login(LoginArgs),
-    /// Revoke and forget this profile's token
+    /// Sign out: end this profile's login at the provider and forget it here
     Logout,
     /// Show the signed-in account and storage usage
     Whoami(JsonArg),
@@ -138,16 +139,20 @@ pub struct RefJsonArgs {
 
 #[derive(Debug, Args)]
 pub struct LoginArgs {
-    /// Use an existing API token (pcl_…) instead of the browser flow.
-    /// Prefer --with-token: command-line arguments are visible to other users
-    #[arg(long, value_name = "TOKEN", conflicts_with = "with_token")]
-    pub token: Option<String>,
-    /// Read an API token from stdin
-    #[arg(long)]
-    pub with_token: bool,
-    /// Print the sign-in URL instead of opening a browser
-    #[arg(long)]
+    /// Open no browser: print an address to open anywhere, then paste back the
+    /// address the browser ended on
+    #[arg(long, conflicts_with = "device")]
     pub no_browser: bool,
+    /// Show a short code to type into a browser anywhere (where the provider
+    /// offers it)
+    #[arg(long)]
+    pub device: bool,
+    /// The sign-in provider's id, when the server offers several
+    #[arg(long, value_name = "ID")]
+    pub provider: Option<String>,
+    /// Don't ask whether it is the right account
+    #[arg(long)]
+    pub yes: bool,
 }
 
 /// `--private` / `--internal` / `--public`.
@@ -597,6 +602,16 @@ on an internal or public one, anyone signed in. Only a comment's author can
 edit it; its thread's author or the parcel's owner can resolve it; its
 author or the owner can delete it.";
 
+const LOGIN_HELP: &str = "\
+Opens a browser on this machine. Over SSH, or where there is none, it shows a
+short code to type into a browser elsewhere if the provider offers that, and
+otherwise an address to open there, whose last page's address you paste back.
+Without a terminal nothing starts, unless you pass --yes and either --device or
+--no-browser.
+
+Every command after it uses the login and keeps it fresh; any number may run at
+once. Sign in on each machine: a login file copied to another one ends both.";
+
 const DATA_HELP: &str = "\
 Data is JSON a parcel's pages keep between visits (window.parcel.data),
 grouped into collections of keyed items and shared by every version.
@@ -851,7 +866,7 @@ pub struct SkillInstallArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
-    /// Show the active profile, server and whether a token is set
+    /// Show the active profile, server and login
     Show,
     /// Set the active profile's server URL
     SetServer {

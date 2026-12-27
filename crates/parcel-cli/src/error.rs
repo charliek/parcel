@@ -60,7 +60,8 @@ pub fn auth(message: impl Into<String>) -> anyhow::Error {
 }
 
 /// A non-2xx response from the API, decoded from the
-/// `{"error": {"message", "type"}}` envelope when the body has one.
+/// `{"error": {"message", "type"}}` envelope when the body has one. What to do
+/// about a 401 depends on the credential: `Credential::refused`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
     pub status: u16,
@@ -93,14 +94,7 @@ impl ApiError {
 
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)?;
-        // A 401 that already says how to sign in is its own instruction: a
-        // paused token ("sign in to Parcel on the web …") works again after
-        // a web sign-in, with no new token needed.
-        if self.status == 401 && !self.message.to_ascii_lowercase().contains("sign in") {
-            f.write_str(" (run `parcel login` to sign in)")?;
-        }
-        Ok(())
+        f.write_str(&self.message)
     }
 }
 
@@ -167,34 +161,6 @@ mod tests {
         assert_eq!(err.message, "parcel not found");
         assert_eq!(err.exit_code(), EXIT_NOT_FOUND);
         assert_eq!(err.to_string(), "parcel not found");
-    }
-
-    #[test]
-    fn unauthorized_suggests_login() {
-        let err = ApiError::from_response(
-            401,
-            br#"{"error":{"message":"invalid token","type":"Unauthorized"}}"#,
-        );
-        assert_eq!(err.exit_code(), EXIT_AUTH);
-        assert_eq!(
-            err.to_string(),
-            "invalid token (run `parcel login` to sign in)"
-        );
-    }
-
-    #[test]
-    fn a_paused_token_keeps_the_servers_advice() {
-        let message = "this token is paused: sign in to Parcel on the web \
-                       (https://parcel.example) to keep using it \
-                       (tokens need a web sign-in at least every 30 days)";
-        let err = ApiError::from_response(
-            401,
-            serde_json::json!({"error": {"message": message, "type": "Unauthorized"}})
-                .to_string()
-                .as_bytes(),
-        );
-        assert_eq!(err.exit_code(), EXIT_AUTH);
-        assert_eq!(err.to_string(), message);
     }
 
     #[test]

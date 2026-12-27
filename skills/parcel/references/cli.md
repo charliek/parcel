@@ -9,21 +9,22 @@
 |---|---|---|
 | `--server <URL>` | `PARCEL_SERVER` | Server to talk to. Default: the profile's server, else `https://parcel.stridelabs.ai` |
 | `--profile <NAME>` | `PARCEL_PROFILE` | Config profile (default `default`) |
-| — | `PARCEL_TOKEN` | API token; overrides the saved one |
-| — | `PARCEL_CONFIG_DIR` | Directory holding `config.toml` (default `$XDG_CONFIG_HOME/parcel` or the OS config dir) |
+| — | `PARCEL_TOKEN` | A token to send as it is, instead of the saved login |
+| — | `PARCEL_CONFIG_DIR` | Directory holding `config.toml` and the saved logins (default `$XDG_CONFIG_HOME/parcel` or the OS config dir) |
 | `--project <NAME>` (`publish`) | `PARCEL_PROJECT` | Name for a new parcel's `project:<name>` tag (default: the current directory's git repository) |
 
-The config file is `config.toml`, mode 0600:
+The config file is `config.toml`:
 
 ```toml
 [profiles.default]
 server = "https://parcel.stridelabs.ai"
-token = "pcl_…"
 ```
 
-A saved token is only ever sent to the server it was issued by; with
-`--server` pointing elsewhere the CLI behaves as signed out. The CLI refuses to
-read a token from a config file other users can read (`chmod 600` fixes it).
+The CLI keeps each login in its config directory, readable by its owner alone;
+don't open or copy those files. A login is only ever sent to the server it was
+made for; with `--server` pointing elsewhere the CLI behaves as signed out.
+(`parcel` 0.2 kept an API token in `config.toml` itself; from 0.3 that token is
+not sent, and `parcel login` takes its place.)
 
 ## Refs
 
@@ -49,9 +50,8 @@ id, or `p` or `v`.
 
 | Command | Does |
 |---|---|
-| `parcel login [--no-browser]` | Device login: prints a code and URL, opens the browser, waits for approval, saves the token. Interactive — the user runs it |
-| `parcel login --with-token` | Read a `pcl_…` token (minted on the web app's Tokens page) from stdin, verify it, save it |
-| `parcel logout` | Revoke this profile's token on the server and remove it locally |
+| `parcel login [--no-browser]` | Sign this machine in, once per server and profile. Interactive: **the user runs it**, in their own terminal. `--no-browser` opens no browser here. From 0.3 there are also `--device`, `--provider` and `--yes` (`parcel login --help`) |
+| `parcel logout` | End this profile's login and forget it on this machine |
 | `parcel whoami [--json]` | Signed-in email, storage used and quota |
 | `parcel publish <PATH> [flags]` | Create a parcel, or a new version with `--parcel` (below) |
 | `parcel list [-q T] [--tag T]… [--project P] [--kind K] [--shared\|--all] [--archived\|--archived-only] [--limit N] [--offset N] [--json]` | Your parcels (or shared with you, or both): id, title, visibility or owner and role, version, size, updated, comments, then TAGS and SLUG columns when any row has them. `-q` is full text and prints the matching text under each row; archived rows say `(archived)` |
@@ -205,7 +205,7 @@ Comments come from the web viewer's comment mode (or from `comments add`). Threa
 - `<TEXT>` and `--reply` accept `-` to read the text from stdin (handy for multi-line replies). Text is trimmed; 1–4000 characters.
 - `comments add` comments on the version in a `/v/<n>` URL, else `--version`, else the current one.
 - `comments resolve 1 3 --reply "Fixed in v4: …"` posts the reply to #1, resolves #1, then does #3. It stops at the first failure; threads already handled stay resolved and are listed on stdout.
-- Comments made through the CLI (a `pcl_` token) show as `via cli`.
+- Comments made through the CLI show as `via cli`.
 
 Human output of `comments list`:
 

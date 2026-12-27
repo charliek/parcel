@@ -60,6 +60,6 @@ multiple-versions = "allow"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# The StrideLabs shared crates (public, pinned by tag in
-# crates/parcel-server/Cargo.toml).
+# The StrideLabs shared crates (public; the pin is in
+# crates/parcel-server/Cargo.toml and crates/parcel-cli/Cargo.toml).
 allow-git = ["https://github.com/charliek/stridelabs-rust.git"]

@@ -128,8 +128,7 @@ pub fn publish(settings: &Settings, args: PublishArgs) -> Result<()> {
             format_bytes(total)
         );
     }
-    let form = build_form(&metadata_json, &upload)?;
-    let result = api.upload::<PublishResult>(url, form)?;
+    let result = api.upload::<PublishResult>(url, || build_form(&metadata_json, &upload))?;
 
     if args.json.json {
         output::print_json(&result.raw)?;

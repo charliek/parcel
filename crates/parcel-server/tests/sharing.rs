@@ -428,6 +428,7 @@ async fn turning_public_links_off_makes_public_parcels_internal() {
         1,
         "index.html",
         parcel_server::content::token::Scope::Public,
+        None,
     );
     expect_status(app.get_content(&url, &[]).await, StatusCode::FORBIDDEN).await;
 

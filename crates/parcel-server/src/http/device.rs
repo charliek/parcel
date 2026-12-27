@@ -245,13 +245,19 @@ async fn device_describe(
     description = "Approve a pending CLI login as the signed-in user.",
     params(("user_code" = String, Path, description = "The code shown in the terminal")),
     security(("bearer" = [])),
-    responses((status = 204, description = "Approved"), (status = 404, body = ErrorBody))
+    responses(
+        (status = 204, description = "Approved"),
+        (status = 403, body = ErrorBody, description = "Signed in on the command line, through a provider"),
+        (status = 404, body = ErrorBody),
+    )
 )]
 async fn device_approve(
     State(state): State<AppState>,
     caller: AuthUser,
     Path(user_code): Path<String>,
 ) -> AppResult<StatusCode> {
+    // It ends in a token as lasting as one made on the web.
+    caller.may_make_tokens()?;
     decide(&state, &caller, &user_code, true).await
 }
 

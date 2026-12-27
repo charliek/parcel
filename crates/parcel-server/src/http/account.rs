@@ -3,7 +3,7 @@
 use axum::extract::State;
 use axum::Json;
 use parcel_types::slugs::normalize_handle;
-use parcel_types::{AuthInfo, AuthProvider, ErrorBody, Me, ServerInfo, UpdateMeRequest};
+use parcel_types::{AuthInfo, AuthProvider, CliSignIn, ErrorBody, Me, ServerInfo, UpdateMeRequest};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -24,8 +24,8 @@ pub fn router() -> OpenApiRouter<AppState> {
     path = "/info",
     tag = "account",
     description = "Unauthenticated description of this server: origins, the sign-in \
-        providers the web app offers, whether public links are allowed, limits, and allowed \
-        file extensions.",
+        providers the web app offers (and how a command line signs in at each), whether public \
+        links are allowed, limits, and allowed file extensions.",
     responses((status = 200, body = ServerInfo))
 )]
 async fn get_info(State(state): State<AppState>) -> Json<ServerInfo> {
@@ -44,6 +44,13 @@ async fn get_info(State(state): State<AppState>) -> Json<ServerInfo> {
                     .map(|p| AuthProvider {
                         id: p.id.clone(),
                         label: p.label.clone(),
+                        cli: p.cli.as_ref().map(|cli| CliSignIn {
+                            issuer: p.issuer.clone(),
+                            client_id: cli.client_id.clone(),
+                            scopes: cli.scopes.clone(),
+                            resource: p.resource.clone(),
+                            revokes_one: cli.revokes_one,
+                        }),
                     })
                     .collect(),
                 AuthMode::Dev => Vec::new(),
