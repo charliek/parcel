@@ -300,17 +300,21 @@ What the app does:
   words links in the frame go nowhere.
 - Allow **both** Parcel hosts in its `frame-src`: the address leads on to the
   content host.
-- Have a plain link to the parcel beside the frame. The app can't find out whether
-  the parcel showed; somebody signed out sees a page that says so, with a link.
+- Have a plain link to the parcel beside the frame. Parcel doesn't tell the app
+  whether the parcel showed; somebody signed out sees a page that says so, with a
+  link.
 - Treat any message from the frame as a stranger's.
 - Send `frame-ancestors 'none'` (or only itself) on its own pages, so that nobody
   can use one of them to ask for a parcel.
 
 What the app can do: show any parcel whose address it knows to a person who may
-see it, cover it, and send it messages. It can't read it. A parcel that does what
-any message says can be made to give away its content, its data and its own link,
-or to change its owner's data, so a page that listens to `message` events should
-check `event.origin`. That is good advice in Parcel's own viewer too.
+see it, cover it, and send it messages. It can't read it, but it can work out
+whether that person can open that address, and so which versions and pages there
+are, from how long the frame takes, the frames inside it and the messages it sends.
+A parcel that does what any message says can be made to give away its content, its
+data and its own link, or to change its owner's data, so a page that listens to
+`message` events should check `event.origin`. That is good advice in Parcel's own
+viewer too.
 
 An app on **another site** can be named, but a browser sends it no session: it can
 show public parcels only.
