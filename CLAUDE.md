@@ -88,7 +88,10 @@ PARCEL_E2E_BASE_URL=http://localhost:18110 make e2e   # Playwright
    and the viewer accepts its messages only from its own iframe, as
    untrusted input. Only anchors and comment numbers cross, never comment
    text, authors or tokens; anonymous viewers never see comments. Protocol:
-   PLAN.md, "Comments, live updates and page data".
+   PLAN.md, "Comments, live updates and page data". Framed by another app the
+   helper tries to send nothing (best effort: where the browser hides the parent
+   it still tries, and the target origin stops it), and there are no comments
+   there.
 10. **Sign-in state lives in signed cookies, not tables.** The session is
    `HMAC(user, epoch, expiry, provider)`; the server stores no provider
    tokens. Cookie writes need `Origin` = the app origin, and a cookie only

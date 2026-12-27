@@ -683,6 +683,14 @@ iframe `load` (then `hello`), `bye` or remount; until then the viewer sends
 only `hello` and acts on nothing but `ready`/`bye`. Framed, the helper opens
 links to other origins in a new tab.
 
+In another app's frame (see "Parcels in other apps' frames") the helper sends
+nothing when the first of `location.ancestorOrigins` is a real origin and not
+Parcel's. Firefox says `"null"` when the framing page withholds its referrer, as
+Parcel's own viewer does, and older browsers have no list: then the helper still
+sends. In a stranger's frame the browser then drops the message for its target
+origin, and logs that. Storage, data and links work there as everywhere;
+comments don't.
+
 **Page data.** Collections of keyed JSON items per parcel, shared by every
 version, deleted with the parcel. Readable by anyone who can view the parcel;
 writable only by its owner — through the API (CLI, agents) or from the page

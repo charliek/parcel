@@ -79,12 +79,14 @@ iframe, pages within a parcel (the Pages menu, `?page=` and the fragment
 following links inside the page, comments on other pages), tags and slugs
 (the details dialog, the Tags page, clean `/@handle/slug` URLs and the
 handle), visibility, sharing, versions and restore, editing, deletion,
-comments, live updates, page data, tokens, and device-login approve/deny. Sign-in, the viewer as a
+comments, live updates, page data, tokens, and device-login approve/deny. What a
+parcel does inside a frame, Parcel's own or another app's, runs in Chromium,
+Firefox and WebKit; the rest in Chromium. Sign-in, the viewer as a
 viewer or commenter, and public links turned off are covered by rewriting
 `/api/v1/info`, `/api/v1/me` and view grants with Playwright routing.
 
 ```bash
-bunx playwright install chromium   # once
+bunx playwright install chromium firefox webkit   # once
 bun run e2e                        # starts or reuses Vite on :5178 (backend on :8106)
 PARCEL_E2E_BASE_URL=https://parcel.local.stridelabs.ai bun run e2e   # an already-running stack
 ```
@@ -92,6 +94,10 @@ PARCEL_E2E_BASE_URL=https://parcel.local.stridelabs.ai bun run e2e   # an alread
 The backend's `PARCEL_APP_ORIGIN` must match the origin the tests load (for
 example `http://localhost:5178`). Otherwise the content host's
 `frame-ancestors` policy blocks the viewer iframe.
+
+`embed.spec.ts` serves another app's pages at the port after the base URL's, so
+the backend has to name it (`PARCEL_EMBED_ORIGINS`), as `scripts/e2e-stack.sh`
+does. Without that it fails, and doesn't skip.
 
 ## Layout
 
