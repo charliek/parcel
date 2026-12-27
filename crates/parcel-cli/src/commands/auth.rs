@@ -11,7 +11,7 @@ use serde::Serialize;
 use stridelabs_login::cli::{
     begin_device, begin_pasted, sign_in, Account, BrowserOpener, CallbackError, ClientConfig,
     DeviceError, Kept, ListenerOptions, LocalNames, NobodyHere, NotKept, NotRevoked, Pages, Place,
-    Replaced, ResourceError, SignedIn, SystemOpener, Way, Wishes,
+    Replaced, ResourceError, SignInError, SignedIn, SystemOpener, Way, Wishes,
 };
 
 use super::{ask, authed_api, confirm};
@@ -47,6 +47,7 @@ pub fn login(mut settings: Settings, args: &LoginArgs) -> Result<()> {
     }
     let offer = offer(info, args.provider.as_deref())?;
     let config = client_config(offer, &settings.server)?;
+    let config = config.with_ending(ending(info, &offer.issuer));
     let place = Place::look();
     let way = choose(args, &place)?;
 
@@ -54,7 +55,7 @@ pub fn login(mut settings: Settings, args: &LoginArgs) -> Result<()> {
     let signed_in = sign_in_by(way, &here, &config, args, &place)?;
     // This only borrows the sign-in: dropped on the way, it would live on at the
     // provider with nobody holding it.
-    let agreed = agree(&settings, args, &config, &signed_in);
+    let agreed = agree(&here, &settings, args, &config, &signed_in);
     let settled = here.settle(signed_in, |made| ending(info, made.issuer()), agreed);
     let me = say_what_became(&here, config.issuer(), settled)?;
     let saved = settings.update_profile(|profile| {
@@ -67,6 +68,7 @@ pub fn login(mut settings: Settings, args: &LoginArgs) -> Result<()> {
 
 /// Is it the right account, and does the server take it?
 fn agree(
+    here: &SignIn,
     settings: &Settings,
     args: &LoginArgs,
     config: &ClientConfig,
@@ -76,17 +78,24 @@ fn agree(
     let account = describe(&signed_in.account);
     if args.yes {
         say(&format!("Signed in at {issuer} as {account}."));
-    } else if !confirm(&format!(
-        "Signed in at {issuer} as {account}. Use this account at {server}?"
-    ))
-    // An answer that can't be read is no yes.
-    .unwrap_or(false)
-    {
-        return Err(error::auth("the login was cancelled; nothing was changed"));
+    } else {
+        let question = format!("Signed in at {issuer} as {account}. Use this account at {server}?");
+        // An answer that can't be read is no yes, and nor is Ctrl-C.
+        let answer = here.unless_ctrl_c(move || confirm(&question).unwrap_or(false));
+        if answer != Some(true) {
+            return Err(cancelled());
+        }
     }
     let trial = Credential::trial(signed_in.access_token().clone())?;
-    let me = Api::new(&settings.server, trial).and_then(|api| api.get::<Me>(api.endpoint(["me"])));
+    let api = Api::new(&settings.server, trial)?;
+    // The last moment for Ctrl-C: a login that the server takes is stored.
+    let me = here.unless_ctrl_c(move || api.get::<Me>(api.endpoint(["me"])));
+    let me = me.ok_or_else(cancelled)?;
     Ok(me.map_err(|err| not_taken(&server, err))?.value)
+}
+
+fn cancelled() -> anyhow::Error {
+    error::auth("the login was cancelled; nothing was changed")
 }
 
 /// Tell the person something while a new sign-in is in hand. `eprintln!` would
@@ -199,7 +208,7 @@ fn sign_in_by(
                 match here.run(sign_in(here.http(), config, &opener, &options)) {
                     Ok(done) => return Ok(done),
                     Err(why) => match why.instead() {
-                        None => return Err(here.sign_in_error(config, why)),
+                        None => return Err(no_sign_in(here, config, why)),
                         Some(next) => {
                             eprintln!("note: {why}, and the address above no longer works");
                             next
@@ -210,6 +219,7 @@ fn sign_in_by(
             Way::Code => {
                 let done = here.run(async {
                     let pending = begin_device(here.http(), config).await?;
+                    here.listen_for_ctrl_c().await;
                     eprintln!(
                         "To sign in, open this address in any browser and type the code:\n\n  \
                          {}\n  {}\n\nThe code is good for {}. Waiting for you to approve it \
@@ -218,12 +228,17 @@ fn sign_in_by(
                         pending.user_code(),
                         minutes(pending.expires_in())
                     );
-                    pending.wait().await
+                    pending.wait_or_stop(here.ctrl_c()).await
                 });
                 match done {
                     Ok(done) => return Ok(done),
                     Err(why) => match why.instead(place) {
-                        Ok(None) => return Err(here.device_error(config, why)),
+                        Ok(None) => {
+                            if let Some(why) = why.not_revoked() {
+                                say_it_lives_on("the new sign-in", issuer, why);
+                            }
+                            return Err(here.device_error(config, why));
+                        }
                         Ok(Some(next)) => {
                             // Nobody asked for a code, so nobody misses it.
                             if args.device || !matches!(why, DeviceError::NotOffered) {
@@ -250,8 +265,16 @@ fn sign_in_by(
     }
 }
 
+/// How a new sign-in failed, once it is said if the provider still has one.
+fn no_sign_in(here: &SignIn, config: &ClientConfig, why: SignInError) -> anyhow::Error {
+    if let Some(why) = why.not_revoked() {
+        say_it_lives_on("the new sign-in", config.issuer(), why);
+    }
+    here.sign_in_error(config, why)
+}
+
 fn paste(here: &SignIn, config: &ClientConfig) -> Result<SignedIn> {
-    let failed = |e| here.sign_in_error(config, e);
+    let failed = |e| no_sign_in(here, config, e);
     let pending = here
         .run(begin_pasted(here.http(), config))
         .map_err(failed)?;
@@ -261,7 +284,12 @@ fn paste(here: &SignIn, config: &ClientConfig) -> Result<SignedIn> {
         pending.authorize_url().expose()
     );
     let code = loop {
-        let Some(address) = ask("Address: ")? else {
+        // From here on Ctrl-C ends the login, and no longer the command: it may
+        // come while the code is exchanged.
+        let Some(address) = here.unless_ctrl_c(|| ask("Address: ")) else {
+            return Err(cancelled());
+        };
+        let Some(address) = address? else {
             return Err(error::auth("no address was pasted; nothing was changed"));
         };
         if address.is_empty() {

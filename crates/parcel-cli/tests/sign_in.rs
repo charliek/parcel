@@ -507,6 +507,115 @@ async fn servers_that_have_no_sign_in_say_so() {
     assert_eq!(provider.state().asked, [""; 0]);
 }
 
+/// Ctrl-C ends a login wherever it is, as a "no" does, and leaves no sign-in at
+/// the provider.
+#[tokio::test]
+async fn ctrl_c_is_a_no_wherever_a_login_waits() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    let me = Mock::given(method("GET")).and(path("/api/v1/me"));
+    let late = ResponseTemplate::new(200).set_delay(Duration::from_secs(60));
+    let me = me.respond_with(late).with_priority(1);
+    me.mount(provider.parcel()).await;
+    let ends_in_a_no = |login: Terminal| {
+        login.interrupt();
+        let (code, screen) = login.finish();
+        assert_eq!(code, Some(3), "{screen}");
+        assert!(screen.contains("the login was cancelled"), "{screen}");
+        assert!(!screen.contains("note: the new"), "{screen}");
+    };
+    let pasted = |more: &[&str]| {
+        let mut cmd = sandbox.parcel(&server);
+        let mut login = Terminal::run(cmd.args(["login", "--no-browser"]).args(more));
+        let screen = login.wait_for("Address: ");
+        let authorize = screen.lines().find(|l| l.contains("/authorize?")).unwrap();
+        login.type_line(&provider.browse(authorize.trim()));
+        login
+    };
+    let to_the_question = || {
+        let login = pasted(&[]);
+        login.wait_for(QUESTION);
+        login
+    };
+
+    ends_in_a_no(to_the_question());
+    assert_eq!(provider.state().revoked.len(), 1);
+    assert_eq!(asked_of_parcel(&provider).await, []);
+
+    // While the server is asked whether it takes this person.
+    let mut login = to_the_question();
+    login.type_line("y");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while asked_of_parcel(&provider).await.is_empty() {
+        assert!(Instant::now() < deadline, "{}", login.screen());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ends_in_a_no(login);
+    assert_eq!(provider.state().revoked.len(), 2);
+
+    // While the code is exchanged, which is heard out: nobody is asked after that.
+    provider.state().token_delay = Duration::from_secs(1);
+    provider.state().asked.clear();
+    let login = pasted(&["--yes"]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !provider
+        .state()
+        .asked
+        .iter()
+        .any(|a| a.starts_with("token"))
+    {
+        assert!(Instant::now() < deadline, "{}", login.screen());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ends_in_a_no(login);
+    assert_eq!(provider.state().revoked.len(), 3);
+    assert_eq!(asked_of_parcel(&provider).await.len(), 1);
+
+    // A provider that refuses the code only when it is waited for: the login
+    // goes on to pasting, and has listened for Ctrl-C by then.
+    provider.state().offers_codes = true;
+    provider.state().token_answer = Some((400, json!({"error": "unauthorized_client"})));
+    let login = Terminal::run(sandbox.parcel(&server).args(["login", "--device"]));
+    login.wait_for("Address: ");
+    ends_in_a_no(login);
+    assert!(credentials(&sandbox).is_empty());
+}
+
+/// A provider that let an earlier sign-in of the browser through: the new one is
+/// refused before anybody holds it, ended, and told of when it can't be.
+#[tokio::test]
+async fn a_password_given_too_long_ago_is_no_sign_in() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    provider.state().password_age = 3600;
+    for ends in [true, false] {
+        provider.state().ends_sign_ins = ends;
+        let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
+        assert_code(&out, 3);
+        let said = stderr(&out);
+        assert!(said.contains("given too long ago"), "{said}");
+        let told = said.contains("note: the new sign-in could not be ended");
+        assert_eq!(told, !ends, "{said}");
+        assert_eq!(provider.state().revoked.len(), 1);
+    }
+
+    // Where ending one would end others, it isn't asked to.
+    let mut info = provider.info();
+    info["auth"]["providers"][0]["cli"]["revokes_one"] = json!(false);
+    provider.say(info).await;
+    provider.state().ends_sign_ins = true;
+    provider.state().asked.clear();
+    let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
+    assert_code(&out, 3);
+    let said = stderr(&out);
+    assert!(
+        said.contains("note: the new sign-in was not ended"),
+        "{said}"
+    );
+    assert!(!provider.state().asked.contains(&"revoke".to_string()));
+    assert_eq!(asked_of_parcel(&provider).await, []);
+}
+
 /// Whatever stops a login after the provider has said yes, the new sign-in is
 /// ended there: nobody holds it any more.
 #[tokio::test]

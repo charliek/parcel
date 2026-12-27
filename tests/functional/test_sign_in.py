@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import time
 from collections.abc import Iterator
@@ -200,19 +201,17 @@ def test_a_login_that_is_not_finished_changes_nothing(
         terminal.wait_for(QUESTION)
         if how == "no":
             terminal.type("n")
-            assert terminal.finish() == 3, terminal.screen
         else:
             terminal.process.send_signal(2)
-            assert terminal.finish() != 0
+        assert terminal.finish() == 3, terminal.screen
         said = terminal.screen
 
     assert (file.read_bytes(), config.read_bytes()) == before
     first, second = sign_ins(two, email)
     assert not first.over
-    if how != "ctrl-c":
-        # The new one is ended where that ends nothing else.
-        assert second.over == (provider == "one")
-        assert ("left to run out" in said) == (provider == "all"), said
+    # The new one is ended where that ends nothing else.
+    assert second.over == (provider == "one")
+    assert ("left to run out" in said) == (provider == "all"), said
     assert_still_renews(cli, email)
 
     ok(cli.login(email, *named))
@@ -550,3 +549,48 @@ def test_the_mock_provider_is_strict_with_a_command_line(two: MockIdp, at_two: S
     assert exchange(code(), code_verifier="w" * 43) == "PKCE verifier does not match the challenge"
     moved = exchange(code(), redirect_uri="http://127.0.0.1:50124/callback")
     assert moved == "redirect_uri differs from /authorize"
+
+
+@pytest.mark.parametrize("when", ["waiting", "answer lost", "asked"])
+def test_ctrl_c_leaves_no_sign_in(cli: Cli, two: MockIdp, monkeypatch, when: str):
+    monkeypatch.setattr(two.tenants["one"], "device", "on")
+    before = len(two.cli_sign_ins)
+    terminal = cli.at_a_terminal("login", "--device", "--provider", "one")
+    code = terminal.wait_for(r"\b[A-Z]{4}-[A-Z]{4}\b")[0]
+    if when == "answer lost":
+        two.lose_the_answer = True
+    if when != "waiting":
+        two.approve_code(code, unique_email("Cee"))
+    if when == "asked":
+        terminal.wait_for(QUESTION)
+    if when == "answer lost":
+        deadline = time.time() + 20
+        while two.lose_the_answer:
+            assert time.time() < deadline, terminal.screen
+            time.sleep(0.02)
+    terminal.process.send_signal(2)
+    assert terminal.finish() == 3, terminal.screen
+    # And by that, not by what the wait would have come to.
+    ended_by = "the login was cancelled" if when == "asked" else "the sign-in was stopped"
+    assert ended_by in terminal.screen
+    begun = two.cli_sign_ins[before:]
+    assert len(begun) == (when != "waiting")
+    assert all(sign_in.over for sign_in in begun)
+    assert "lives on" not in terminal.screen and "could not be ended" not in terminal.screen
+    assert cli.credentials() == []
+
+
+def test_a_lost_answer_is_told(cli: Cli, two: MockIdp, monkeypatch):
+    """The code was good only once: signing in again is all that helps."""
+    monkeypatch.setattr(two.tenants["one"], "device", "on")
+    email = unique_email("Lost Lea")
+    terminal = cli.at_a_terminal("login", "--device", "--provider", "one")
+    code = terminal.wait_for(r"\b[A-Z]{4}-[A-Z]{4}\b")[0]
+    two.lose_the_answer = True
+    two.approve_code(code, email)
+    assert terminal.finish() == 3, terminal.screen
+    assert "an answer of the provider's was lost" in terminal.screen
+    assert re.search(r"run `parcel login.*` again", terminal.screen), terminal.screen
+    [sign_in] = sign_ins(two, email)
+    assert sign_in.over
+    assert cli.credentials() == []

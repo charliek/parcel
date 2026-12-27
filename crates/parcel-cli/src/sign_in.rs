@@ -5,7 +5,10 @@
 //! its end on a runtime of this module's own, between requests and never
 //! inside one: a refresh cut off half-way can cost the sign-in.
 
-use std::future::Future;
+use std::cell::RefCell;
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
+use std::task::{ready, Poll};
 
 use anyhow::{anyhow, Context, Result};
 use stridelabs_login::cli::{
@@ -27,6 +30,8 @@ pub struct SignIn {
     session: Session,
     credential: Credential,
     runtime: Runtime,
+    /// Waits for Ctrl-C, once something has begun to; `None` when it has come.
+    ctrl_c: RefCell<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
 }
 
 impl SignIn {
@@ -53,12 +58,59 @@ impl SignIn {
             session,
             http,
             runtime: runtime()?,
+            ctrl_c: RefCell::new(Some(Box::pin(pressed_ctrl_c()))),
         })
     }
 
     /// Run one of the crate's calls to its end.
     pub fn run<F: Future>(&self, call: F) -> F::Output {
         self.runtime.block_on(call)
+    }
+
+    /// `ask`, or `None` when Ctrl-C comes before the answer, or came before.
+    pub fn unless_ctrl_c<T: Send + 'static>(
+        &self,
+        ask: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let answer = async {
+            let (tell, told) = tokio::sync::oneshot::channel();
+            // Not one of the runtime's, which would wait for it at the end.
+            std::thread::spawn(move || tell.send(ask()));
+            told.await.ok()
+        };
+        self.run(async {
+            tokio::select! {
+                // Listen first: one that comes with the question counts too.
+                biased;
+                () = self.ctrl_c() => None,
+                answer = answer => answer,
+            }
+        })
+    }
+
+    /// Ready once the person has pressed Ctrl-C, since this was first waited for:
+    /// from then on that doesn't end the command by itself. It is one listener
+    /// all along, so one that comes between two waits, as while a code is
+    /// exchanged, is there for the next.
+    pub async fn ctrl_c(&self) {
+        poll_fn(|cx| {
+            let mut listening = self.ctrl_c.borrow_mut();
+            if let Some(pressed) = listening.as_mut() {
+                ready!(pressed.as_mut().poll(cx));
+                *listening = None;
+            }
+            Poll::Ready(())
+        })
+        .await
+    }
+
+    /// Listen for Ctrl-C from here on, before the person is told of it.
+    pub async fn listen_for_ctrl_c(&self) {
+        tokio::select! {
+            biased;
+            () = self.ctrl_c() => {}
+            () = std::future::ready(()) => {}
+        }
     }
 
     pub fn http(&self) -> &reqwest::Client {
@@ -165,6 +217,7 @@ impl SignIn {
             SignInError::Discovery(why) if why.is_transient() => {
                 unavailable(issuer, &why.to_string())
             }
+            SignInError::PasswordTooOld { .. } => error::auth(err.to_string()),
             SignInError::Exchange(why) => token_error(issuer, server, why),
             other => anyhow!("could not sign in at {issuer}: {other}"),
         }
@@ -174,7 +227,12 @@ impl SignIn {
     pub fn device_error(&self, config: &ClientConfig, err: DeviceError) -> anyhow::Error {
         let (issuer, server) = (config.issuer(), self.server.as_str());
         match err {
-            DeviceError::Denied { .. } | DeviceError::Expired => error::auth(err.to_string()),
+            DeviceError::Denied { .. } | DeviceError::Expired | DeviceError::Stopped { .. } => {
+                error::auth(err.to_string())
+            }
+            DeviceError::AnswerLost { .. } => {
+                error::auth(format!("{err}: run `{}` again", self.login_command))
+            }
             DeviceError::Refused(why) if about_the_resource(why.oauth_error()) => {
                 resource_refused(config, server, why.oauth_error().unwrap_or_default())
             }
@@ -226,6 +284,12 @@ fn client_refused(issuer: &str, server: &str, oauth_error: Option<&str>) -> anyh
 /// an outage.
 fn unavailable(issuer: &str, why: &str) -> anyhow::Error {
     anyhow!("the sign-in provider {issuer} can't be reached ({why}); try again later")
+}
+
+async fn pressed_ctrl_c() {
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending().await
+    }
 }
 
 /// What the crate's calls run on.

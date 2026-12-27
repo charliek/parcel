@@ -217,6 +217,10 @@ class MockIdp:
         #: Every code and token a command line was given.
         self.cli_secrets: list[str] = []
         self._device_codes: dict[str, dict] = {}
+        #: The sign-in each code was used for, and whether the next one's answer
+        #: is lost on the way.
+        self._used_codes: dict[str, CliSignIn] = {}
+        self.lose_the_answer = False
         self.authorize_requests: list[dict[str, str]] = []
         self.token_requests: list[dict] = []
         self.token_errors: list[str] = []
@@ -530,6 +534,8 @@ class MockIdp:
         elif grant_type == "urn:ietf:params:oauth:grant-type:device_code":
             with self._lock:
                 grant = self._device_codes.get(form.get("device_code", ""))
+                if used := self._used_codes.get(form.get("device_code", "")):
+                    used.over = True  # as slauth
                 if grant is None or grant["tenant"] != tenant.id:
                     return refuse("invalid_grant", "unknown or used device code")
                 if not _proves(form, grant):
@@ -544,6 +550,8 @@ class MockIdp:
         sign_in = CliSignIn(tenant.id, grant["email"], grant["scope"])
         with self._lock:
             self.cli_sign_ins.append(sign_in)
+            if "device_code" in form:
+                self._used_codes[form["device_code"]] = sign_in
         return self._cli_tokens(tenant, sign_in, nonce)
 
     def _cli_refresh(
@@ -700,7 +708,12 @@ class MockIdp:
                     return self._send(*idp._revoke(tenant, form))
                 if rest == "device":
                     return self._send(*idp._begin_device(tenant, form))
-                return self._send(*idp._token(tenant, form, self.headers.get("Authorization")))
+                answer = idp._token(tenant, form, self.headers.get("Authorization"))
+                if idp.lose_the_answer and answer[0] == 200:
+                    idp.lose_the_answer = False
+                    self.close_connection = True
+                    return None
+                return self._send(*answer)
 
             def log_message(self, *_args):
                 pass
@@ -1150,8 +1163,15 @@ class Terminal:
         os.write(self._mine, f"{line}\n".encode())
 
     def finish(self) -> int:
-        while self._read():
-            pass
+        deadline = time.time() + 20
+        while True:
+            ready, _, _ = select.select([self._mine], [], [], 0.2)
+            if ready and not self._read():
+                break
+            if time.time() > deadline:
+                self.process.kill()
+                self.process.wait()
+                pytest.fail(f"still running, with:\n{self.screen}")
         os.close(self._mine)
         return self.process.wait(timeout=20)
 
