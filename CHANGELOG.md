@@ -60,9 +60,10 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   browser now shows an error page in the new tab. Before, Parcel opened there, and
   worked if the sandbox had `allow-scripts allow-same-origin`. Parcel's own viewer
   and the frame that deploy/README.md describes have it.
-  A page of Parcel that a browser had before the upgrade, open in a tab or kept, gets
-  the protection when it is next reloaded or asked for again. Moving about inside the
-  web app doesn't reload it. Browsers enforce the header only over https or at a
+  A page of Parcel that a browser had before the upgrade, open in a tab or kept, isn't
+  protected until a navigation or a reload brings an answer with the header; an old
+  one that something in between still holds doesn't count. Moving about inside the
+  web app loads no page. Browsers enforce the header only over https or at a
   loopback address: an install at plain `http://` elsewhere doesn't get it.
 - An address under `/assets/` with no file is answered with the web app's page, as
   any unknown address is, but no longer to be kept for a year. An asset that was

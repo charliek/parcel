@@ -26,7 +26,9 @@ change to `CONTENT_DOMAIN`.
 The web app's pages carry `Cross-Origin-Opener-Policy: same-origin-allow-popups`, so
 that no other site keeps hold of a window with Parcel in it. Browsers enforce it only
 in a secure context: an install at a plain `http://` address that isn't loopback runs
-without that protection.
+without that protection. A page that a browser has from before the header was
+released isn't protected at once either: CHANGELOG.md, at the header's entry, says
+until when.
 
 ## One-time setup (per environment)
 
