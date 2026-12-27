@@ -119,18 +119,6 @@ export function formatDateTime(
   }).format(date);
 }
 
-/** Token / grant expiry: `Never`, `Expired`, or `in 30 days`. */
-export function formatExpiry(
-  value: string | Date | null | undefined,
-  now: Date = new Date(),
-): string {
-  if (!value) return 'Never';
-  const date = toDate(value);
-  if (!date) return 'Never';
-  if (date.getTime() <= now.getTime()) return 'Expired';
-  return formatRelativeTime(date, now);
-}
-
 /** Whether `expiresAt` is in the past or within `withinMs` of `now`. */
 export function isExpiringSoon(
   expiresAt: string | Date | null | undefined,

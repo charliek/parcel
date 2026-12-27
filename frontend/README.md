@@ -1,8 +1,8 @@
 # Parcel web app
 
 The React SPA for Parcel: the "My parcels" dashboard, the sandboxed viewer
-(`/p/:id`), uploads (`/new`), API tokens, CLI setup and CLI device-login
-approval. Built with React 19, Vite 7, Tailwind CSS v4, zustand, React Query,
+(`/p/:id`), uploads (`/new`), the account page and CLI setup. Built with
+React 19, Vite 7, Tailwind CSS v4, zustand, React Query,
 react-router v7 and Radix UI, the same stack as slauth.
 
 ## Commands
@@ -47,7 +47,7 @@ and uses it for:
   `/signin`, which has one button per provider (the last one used first,
   remembered in `localStorage`). The server also sends failed sign-ins there
   (`/signin?error=<code>&return_to=<path>`), and the page explains each code.
-- Sign-out is `POST /auth/logout` (or `?everywhere=true`, on the Tokens page),
+- Sign-out is `POST /auth/logout` (or `?everywhere=true`, on the Account page),
   then the browser follows the returned `redirect`: the provider's logout page,
   or `/`. Other tabs are told through `localStorage` and drop the user too.
 - A 401 from the API means the session ended (the server clears the cookie in
@@ -58,11 +58,12 @@ and uses it for:
   public parcels render for anonymous visitors, and drives its UI from the
   grant's `access`: `owner`, `commenter` (comment mode and composer), `viewer`
   (comments read-only) or `public` (signed out: no comments, a sign-in offer).
-- `/new`, `/tokens`, `/cli` and `/device` need an account. Signed out, they
+- `/new`, `/tags`, `/account` and `/cli` need an account. Signed out, they
   show the sign-in options. A browser that has signed in before (and didn't
   sign out) goes straight to a single provider instead, at most once every two
   minutes per tab, so a session cookie that doesn't stick can't loop. The
-  return path, including `?code=` on `/device`, is kept.
+  return path is kept. The old `/tokens` and `/device` addresses redirect to
+  `/account` and `/cli`, dropping any query.
 - Browser storage keys all start with `parcel_`, and every storage access is
   wrapped in try/catch.
 
@@ -79,8 +80,9 @@ iframe, pages within a parcel (the Pages menu, `?page=` and the fragment
 following links inside the page, comments on other pages), tags and slugs
 (the details dialog, the Tags page, clean `/@handle/slug` URLs and the
 handle), visibility, sharing, versions and restore, editing, deletion,
-comments, live updates, page data, tokens, and device-login approve/deny. Sign-in, the viewer as a
-viewer or commenter, and public links turned off are covered by rewriting
+comments, live updates, page data, and the account page with its old links.
+Sign-in, the viewer as a viewer or commenter, and public links turned off are
+covered by rewriting
 `/api/v1/info`, `/api/v1/me` and view grants with Playwright routing.
 
 ```bash
@@ -103,7 +105,7 @@ src/
                 navigation (+ *.test.ts)
   stores/       zustand: server info, session, theme
   hooks/        React Query hooks, session hooks
-  components/   ui/ (shadcn-style primitives), layout/, viewer/, upload/, tokens/, auth/,
+  components/   ui/ (shadcn-style primitives), layout/, viewer/, upload/, auth/,
                 parcels/ (cards and rows), common/ (badges), dashboard/ (facets,
                 search box), tags/ (chips, chip input, slug field), account/ (handle)
   pages/        one component per route

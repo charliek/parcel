@@ -30,16 +30,14 @@ export function SessionError({ message }: { message: string | null }) {
  * Gate for account-only pages. Resolves `/api/v1/me`; when signed out, a
  * returning browser with one provider goes straight to it (at most once per
  * cooldown, so a session that won't stick can't loop), and everyone else
- * gets the sign-in screen. Either way the return path, including `?code=`
- * on /device, survives the round trip.
+ * gets the sign-in screen. Either way the return path survives the round
+ * trip.
  */
 export function RequireAuth({
   children,
-  signInTitle,
   signInDescription,
 }: {
   children: ReactNode;
-  signInTitle?: string;
   signInDescription?: string;
 }) {
   const { status, error } = useSession();
@@ -81,5 +79,5 @@ export function RequireAuth({
   if (status === 'error') return <SessionError message={error} />;
   if (auto === 'going') return <Splash message="Signing you in…" />;
   if (auto === 'undecided') return <Splash />;
-  return <SignInScreen title={signInTitle} description={signInDescription} />;
+  return <SignInScreen description={signInDescription} />;
 }

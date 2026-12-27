@@ -45,6 +45,9 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   `docker compose rm -sf keycloak`.
 
 ### Changes
+- The web app's Tokens page is now the Account page (`/account`): who is signed
+  in, and "Sign out everywhere". The device approval page is gone; old links to it
+  and to `/tokens` go to `/cli` and `/account`.
 - The command line refuses a server address with a user name or password in it, and
   its "run `parcel login`" advice names the server where a plain one would sign in
   somewhere else.

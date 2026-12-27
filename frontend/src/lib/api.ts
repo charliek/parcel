@@ -4,9 +4,9 @@
  * The SPA talks to the backend over relative URLs, proxied to the Rust server
  * by Vite in dev and served from the same origin in production. Sign-in is a
  * server-side session: the HttpOnly cookie rides along on every same-origin
- * request, so nothing here holds or sends a token (a non-`pcl_` bearer would
- * be refused). In dev auth mode the backend treats every request as the dev
- * user. Public parcels are readable signed out.
+ * request, so nothing here holds or sends a token. In dev auth mode the
+ * backend treats every request as the dev user. Public parcels are readable
+ * signed out.
  */
 
 import { ApiError, errorFromBody, parseResponse } from './http';
@@ -15,10 +15,7 @@ import type {
   Comment,
   CommentList,
   CommentStatus,
-  CreatedToken,
-  CreateTokenRequest,
   DataSummary,
-  DeviceInfo,
   ListScope,
   Me,
   NewComment,
@@ -33,7 +30,6 @@ import type {
   TagList,
   TagsMode,
   TagsUpdated,
-  TokenList,
   UpdateComment,
   UpdateParcelRequest,
   VersionDetail,
@@ -265,21 +261,4 @@ export const api = {
 
   deleteShare: (id: string, email: string) =>
     apiFetch<void>(`/api/v1/parcels/${enc(id)}/shares/${enc(email)}`, { method: 'DELETE' }),
-
-  /** Parcels other people shared with the caller by email. */
-
-  listTokens: () => apiFetch<TokenList>('/api/v1/tokens'),
-
-  createToken: (body: CreateTokenRequest) =>
-    apiFetch<CreatedToken>('/api/v1/tokens', { method: 'POST', json: body }),
-
-  revokeToken: (id: string) => apiFetch<void>(`/api/v1/tokens/${enc(id)}`, { method: 'DELETE' }),
-
-  getDevice: (userCode: string) => apiFetch<DeviceInfo>(`/api/v1/cli/device/${enc(userCode)}`),
-
-  approveDevice: (userCode: string) =>
-    apiFetch<void>(`/api/v1/cli/device/${enc(userCode)}/approve`, { method: 'POST' }),
-
-  denyDevice: (userCode: string) =>
-    apiFetch<void>(`/api/v1/cli/device/${enc(userCode)}/deny`, { method: 'POST' }),
 };

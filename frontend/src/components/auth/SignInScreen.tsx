@@ -18,7 +18,7 @@ interface SignInScreenProps {
 /** The sign-in options, centered: account-only pages when signed out, and `/signin`. */
 export function SignInScreen({
   title = 'Sign in to Parcel',
-  description = 'Sign in to publish parcels, manage tokens and approve CLI logins.',
+  description = 'Sign in to publish and share parcels.',
   returnTo,
   notice,
   footer,

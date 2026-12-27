@@ -84,8 +84,7 @@ export function CliPage() {
           <Prose>
             Your browser opens so you can sign in. The CLI then shows which account that was and
             asks before using it. Do this once on each machine: the login renews itself as you use
-            it, and <Code>parcel logout</Code> ends it. Versions before 0.3 open a page here
-            instead, where you approve a short code.
+            it, and <Code>parcel logout</Code> ends it.
           </Prose>
           <Prose>
             On a machine without a browser, over SSH for example, run the same command in a terminal

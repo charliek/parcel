@@ -29,6 +29,4 @@ export const queryKeys = {
   /** Tag counts for one set of filters (every page of `GET /tags`). */
   tags: (filters: TagFilters) => ['tags', filters] as const,
   allTags: ['tags'] as const,
-  tokens: ['tokens'] as const,
-  device: (code: string) => ['device', code] as const,
 };

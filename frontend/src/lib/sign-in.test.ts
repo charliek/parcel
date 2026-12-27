@@ -32,13 +32,13 @@ describe('loginHref', () => {
     expect(loginHref('/p/abcdefghijkm', 'okta')).toBe(
       '/auth/login?provider=okta&return_to=%2Fp%2Fabcdefghijkm',
     );
-    expect(loginHref('/device?code=BCDF-GHJK', 'okta')).toBe(
-      '/auth/login?provider=okta&return_to=%2Fdevice%3Fcode%3DBCDF-GHJK',
+    expect(loginHref('/?tag=a&q=b', 'okta')).toBe(
+      '/auth/login?provider=okta&return_to=%2F%3Ftag%3Da%26q%3Db',
     );
   });
 
   it('leaves the provider out when the server has only one', () => {
-    expect(loginHref('/tokens')).toBe('/auth/login?return_to=%2Ftokens');
+    expect(loginHref('/account')).toBe('/auth/login?return_to=%2Faccount');
   });
 
   it('never asks to return off-site or into sign-in', () => {

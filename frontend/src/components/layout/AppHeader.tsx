@@ -10,7 +10,7 @@ import { UserMenu } from './UserMenu';
 
 const NAV = [
   { to: '/', label: 'Parcels', end: true },
-  { to: '/tokens', label: 'Tokens', end: false },
+  { to: '/account', label: 'Account', end: false },
   { to: '/cli', label: 'CLI', end: false },
 ];
 

@@ -370,11 +370,14 @@ test('at phone width the facets fold behind a Filters button', async ({ page, re
   expect(overflow).toBeLessThanOrEqual(0);
 });
 
-test('account menu links to tokens, tags and CLI setup', async ({ page }) => {
+test('account menu links to tags, account and CLI setup', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByRole('menuitem', { name: 'Tags' }).click();
   await expect(page.getByRole('heading', { name: 'Tags', level: 1 })).toBeVisible();
+  await page.getByRole('button', { name: 'Account menu' }).click();
+  await page.getByRole('menuitem', { name: 'Account' }).click();
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
   await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByRole('menuitem', { name: 'CLI setup' }).click();
   await expect(page.getByRole('heading', { name: 'CLI setup', level: 1 })).toBeVisible();
@@ -388,10 +391,10 @@ test('CLI setup says how to sign in, with no token to create', async ({ page, ba
   await expect(main).toContainText('asks before using it');
   await expect(main).toContainText('paste back the address your browser ended on');
   await expect(main).toContainText('there is none to give a CI job yet');
-  // The CLI's sign-in is the provider's: nothing here sends people to the old pages.
+  // The CLI's sign-in is the provider's: no code to approve here, no token.
   await expect(main).not.toContainText('/device');
+  await expect(main).not.toContainText('approve');
   await expect(main).not.toContainText('pcl_');
-  await expect(main.getByRole('link', { name: 'Tokens' })).toHaveCount(0);
 });
 
 test('unknown routes and parcels show not-found pages', async ({ page }) => {

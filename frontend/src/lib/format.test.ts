@@ -4,7 +4,6 @@ import {
   formatBytes,
   formatDate,
   formatDateTime,
-  formatExpiry,
   formatNumber,
   formatRelativeTime,
   initials,
@@ -130,12 +129,6 @@ describe('formatDate / formatDateTime', () => {
 
 describe('expiry helpers', () => {
   const now = new Date('2026-10-16T12:00:00Z');
-
-  it('formats token expiry', () => {
-    expect(formatExpiry(null, now)).toBe('Never');
-    expect(formatExpiry('2026-10-15T12:00:00Z', now)).toBe('Expired');
-    expect(formatExpiry('2026-10-19T12:00:00Z', now)).toBe('in 3 days');
-  });
 
   it('detects grants close to expiry', () => {
     const fiveMin = 5 * 60_000;

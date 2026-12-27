@@ -112,26 +112,26 @@ test('an account page offers sign-in, and never loops through the provider', asy
   const seen = await catchSignIn(page);
 
   // A first-time visitor sees the screen, with what the page is for.
-  await page.goto('/device?code=BCDF-GHJK');
-  await expect(page.getByRole('heading', { name: 'Sign in to connect the CLI' })).toBeVisible();
+  await page.goto('/cli');
+  await expect(page.getByText('Sign in to set up the Parcel CLI and agent skill.')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Sign in with slauth' })).toHaveAttribute(
     'href',
-    '/auth/login?provider=slauth&return_to=%2Fdevice%3Fcode%3DBCDF-GHJK',
+    '/auth/login?provider=slauth&return_to=%2Fcli',
   );
   expect(seen).toHaveLength(0);
 
   // A browser that signed in before goes straight back through the provider...
   await page.evaluate(() => localStorage.setItem('parcel_signed_in', '1'));
-  await page.goto('/tokens');
+  await page.goto('/account');
   await expect(page.getByRole('heading', { name: 'At the provider' })).toBeVisible();
   expect(seen.map((u) => `${u.pathname}${u.search}`)).toEqual([
-    '/auth/login?provider=slauth&return_to=%2Ftokens',
+    '/auth/login?provider=slauth&return_to=%2Faccount',
   ]);
 
   // ...but if that didn't stick, the next visit shows the screen instead.
-  await page.goto('/tokens');
+  await page.goto('/account');
   await expect(page.getByRole('heading', { name: 'Sign in to Parcel' })).toBeVisible();
-  await expect(page.getByText('Sign in to manage your API tokens.')).toBeVisible();
+  await expect(page.getByText('Sign in to see your account.')).toBeVisible();
   expect(seen).toHaveLength(1);
 });
 
@@ -152,7 +152,7 @@ test('sign out, and sign out everywhere', async ({ page }) => {
   await expect(page).toHaveURL(/\/\?signed-out=1$/);
   expect(logouts).toEqual(['POST /auth/logout']);
 
-  await page.goto('/tokens');
+  await page.goto('/account');
   const section = page.getByRole('region', { name: 'Web sign-in' });
   await expect(section).toContainText('Signed in as e2e@example.com with Acme Okta');
   await section.getByRole('button', { name: 'Sign out everywhere' }).click();
@@ -169,8 +169,8 @@ test('dev mode has no sign-in or sign-out', async ({ page }) => {
   await page.keyboard.press('Escape');
 
   // The sign-in page just moves on.
-  await page.goto('/signin?return_to=%2Ftokens');
-  await expect(page).toHaveURL(/\/tokens$/);
-  await expect(page.getByRole('heading', { name: 'Tokens', level: 1 })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Web sign-in' })).toHaveCount(0);
+  await page.goto('/signin?return_to=%2Faccount');
+  await expect(page).toHaveURL(/\/account$/);
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toHaveCount(0);
 });
