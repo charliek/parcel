@@ -716,14 +716,12 @@ fn parse_mcp<F: Fn(&str) -> Option<String>>(
         return None;
     }
     // The resource URL is the token audience, which the provider registers
-    // as an exact canonical string: https and no port.
+    // as an exact canonical string: https and no port. The value isn't
+    // repeated: this may be one that `parse_origin` refused, whatever it is.
     if app_origin.scheme() != "https" || app_origin.port().is_some() {
         errs.push(
             "PARCEL_MCP_ENABLED",
-            format!(
-                "the MCP server needs an https PARCEL_APP_ORIGIN without a port, got {}",
-                origin_string(app_origin)
-            ),
+            "the MCP server needs an https PARCEL_APP_ORIGIN without a port",
         );
         return None;
     }
@@ -740,6 +738,8 @@ fn parse_mcp<F: Fn(&str) -> Option<String>>(
         provider.issuer.as_str(),
         ["parcel:read"],
     ) {
+        // A fixed phrase: the error that quotes the address is for one that
+        // isn't written as `Url` writes it, and this one is.
         errs.push(
             "PARCEL_APP_ORIGIN",
             format!("not usable as an MCP resource: {e}"),
@@ -1473,6 +1473,45 @@ mod tests {
                         "{bad:?}: {err}"
                     );
                     assert!(!err.contains(bad) && !err.contains("pw"), "{err}");
+                }
+            }
+        }
+    }
+
+    /// What was refused is in no complaint, those of the settings that are
+    /// compared with it included: something pasted by mistake may be anything.
+    #[test]
+    fn no_complaint_repeats_a_refused_origin() {
+        let canaries = [
+            "http://canary_secret.example",
+            "http://canary_secret.example:8106",
+            "https://canary_secret.example",
+            "https://canary_secret.example:8443/x",
+            "https://canary;secret.example",
+            "https://ada:canary-secret@parcel.example",
+            "https://parcel.example/canary-secret",
+            "https://parcel.example:8443/?key=canary-secret",
+            "canary-secret://parcel.example",
+            "canary-secret",
+        ];
+        let everything_on = [
+            ("PARCEL_MCP_ENABLED", "true"),
+            ("AUTH_SLAUTH_CLI_CLIENT_ID", "parcel-cli"),
+            ("AUTH_SLAUTH_CLI_AUDIENCE", "parcel"),
+            ("AUTH_SLAUTH_RESOURCE", "https://elsewhere.example/api"),
+            ("PARCEL_EMBED_ORIGINS", "https://other.example"),
+        ];
+        for name in ["PARCEL_APP_ORIGIN", "PARCEL_CONTENT_ORIGIN"] {
+            for bad in canaries.iter().chain(NOT_AN_ORIGIN) {
+                let mut vars = everything_on.to_vec();
+                vars.push((name, bad));
+                let err = load(&vars).expect_err(bad).to_string();
+                assert!(err.contains(&format!("{name}: must ")), "{bad:?}: {err}");
+                assert!(!err.contains("canary"), "{bad:?}: {err}");
+                assert!(!err.contains(bad), "{bad:?}: {err}");
+                // Nor what `Url` makes of it.
+                if let Some(host) = Url::parse(bad).ok().as_ref().and_then(Url::host_str) {
+                    assert!(!err.contains(host), "{bad:?}: {err}");
                 }
             }
         }
