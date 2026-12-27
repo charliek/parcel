@@ -3,14 +3,15 @@
 ## Unreleased
 
 **Upgrading a server to the release without `pcl_` tokens:** it takes none of the
-API tokens Parcel made itself, and `parcel` before 0.3 can't sign in to it. Those
-command lines, and scripts with such a token, are told to update and stop with exit
-3; a connector that sent one to `/mcp` has to sign in. Before you deploy it:
+API tokens Parcel made itself, and `parcel` before 0.3 can't sign in to it: it says to
+update and stops with exit 3. `parcel` 0.3 with such a token in `PARCEL_TOKEN` says to
+unset it, with exit 3 too. Any other program that sends one gets a 401, and a connector
+that sent one to `/mcp` has to sign in. Before you deploy it:
 
-- Run the release that has command-line sign-in, with `AUTH_<ID>_CLI_CLIENT_ID` and
-  `AUTH_<ID>_CLI_AUDIENCE` set for each provider. The people of a provider without
-  them have no command line afterwards. If no provider has them, the server warns
-  as it starts.
+- Run v2026.12.27, which has command-line sign-in, with `AUTH_<ID>_CLI_CLIENT_ID`
+  and `AUTH_<ID>_CLI_AUDIENCE` set for each provider. The people of a provider
+  without them have no command line afterwards. If no provider has them, the server
+  warns as it starts.
 - Have everybody update the command line and run `parcel login`, and take `pcl_`
   tokens out of `PARCEL_TOKEN`. `deploy/README.md` says how to find who still uses
   one.
@@ -19,18 +20,6 @@ command lines, and scripts with such a token, are told to update and stop with e
 migration: the tables of the old tokens and logins stay for now, unused. To go back,
 deploy the release before again, and the old tokens work as they did (not once slauth
 signs with ML-DSA-44, below).
-
-**Upgrading a Parcel with more than one sign-in provider:** each provider after
-the first in `AUTH_PROVIDERS` now has a callback address of its own. Before
-upgrading, register `https://<app domain>/auth/callback/<id>` at each of them,
-beside the present address; the first keeps `/auth/callback`. Without it nobody
-can sign in there. The same holds later when you change which provider is first.
-With one provider nothing changes. Somebody who is in the middle of signing in at
-a further provider during the upgrade starts again; nobody is signed out.
-
-**Upgrading the command line: run `parcel login` once on each machine.** Until
-then its commands stop with exit 3 and say so: the API token an older `parcel`
-saved is no longer used. The server has to offer the new sign-in first (below).
 
 ### Removed
 - Parcel's own API tokens (`pcl_…`) and device login: the `/api/v1/tokens` and
@@ -45,9 +34,52 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   `smoke-users.toml` is unused.
 
 ### Added
+- slauth's access tokens may be signed with ML-DSA-44 as well as RS256, at the API
+  and at `/mcp`. slauth must not switch before this release is deployed, nor
+  Parcel go back past it afterwards (`deploy/README.md`).
+
+### Changes
+- `parcel login`: Ctrl-C while it waits for a browser, a short code or an address, at
+  "Use this account?" or while the server is asked stops it with exit 3. As after "n",
+  the new sign-in is ended at the provider where that ends no other, and the login says
+  so if it lives on. Ctrl-C once more, after a second, ends the command at once, with
+  exit 130. When the provider's answer with the tokens is lost, or the password was
+  given too long ago, the login says so and stops with exit 3 too.
+- A `PARCEL_TOKEN` that can't be a token, with a space or a line break inside it, is
+  refused with exit 3 before anything is sent.
+
+### Maintenance
+- stridelabs-rust v0.15.0, which has the ML-DSA-44 check.
+
+## v2026.12.27
+
+### Rollout notes
+- No migration.
+- The frame setting goes live in production: `EMBED_ORIGINS` in
+  `deploy/env.production` names `https://falconer.stridelabs.ai`, the one app
+  besides Parcel that may show a parcel in a frame.
+- Reload every Parcel tab that was open before the deploy.
+- The way back is to move traffic to `parcel-00014-x69` (`v2026.12.25`). Doing
+  so has never been rehearsed in production (deploy/README.md, "Rollback").
+
+**Upgrading a Parcel with more than one sign-in provider:** each provider after
+the first in `AUTH_PROVIDERS` now has a callback address of its own. Before
+upgrading, register `https://<app domain>/auth/callback/<id>` at each of them,
+beside the present address; the first keeps `/auth/callback`. Without it nobody
+can sign in there. The same holds later when you change which provider is first.
+With one provider nothing changes. Somebody who is in the middle of signing in at
+a further provider during the upgrade starts again; nobody is signed out.
+
+**Upgrading the command line: run `parcel login` once on each machine.** Until
+then a command that needs you signed in stops with exit 3 and says so, unless
+`PARCEL_TOKEN` is set: the API token an older `parcel` saved is no longer used.
+The server has to offer the new sign-in first (below).
+
+### Added
 - Other apps can show parcels in a frame. `PARCEL_EMBED_ORIGINS` names them by
-  their exact origins; unset, as it is after upgrading, nothing changes. A named app
-  on the same site frames `/embed` and the parcel's own address, and the person sees
+  their exact origins (https, or in development `http://` at `localhost` or
+  `127.0.0.1`); unset, as it is after upgrading, nothing changes. A named app on the
+  same site frames `/embed` and the parcel's own address, and the person sees
   what they may see in Parcel, a page that saves its data included. Comments stay in
   Parcel's own viewer. See deploy/README.md, "Parcels in another app".
 - `parcel login` signs in at the server's sign-in provider: in the browser on
@@ -59,20 +91,20 @@ saved is no longer used. The server has to offer the new sign-in first (below).
 - The command line can sign in at the sign-in provider itself. Per provider,
   `AUTH_<ID>_CLI_CLIENT_ID` (a public client of its own there) and
   `AUTH_<ID>_CLI_AUDIENCE` turn it on, and the API then takes that client's access
-  tokens beside `pcl_` tokens: `parcel:read` to read, `parcel:write` for the rest.
+  tokens beside `pcl_` tokens: `parcel:read` to read, `parcel:write` to change
+  things. They can't make a `pcl_` token or approve another command line's login.
+  Where a provider's tokens carry no email address, or its addresses aren't trusted
+  (`AUTH_<ID>_TRUST_EMAIL`), somebody new to Parcel signs in on the web once first.
   `AUTH_<ID>_CLI_SCOPES` and `AUTH_<ID>_CLI_REVOKES_ONE` have defaults. Unset, as
   they are after upgrading, nothing changes for command lines released before this
   one, `parcel login` included; they keep working either way. The
   provider must know the server's address, `<app origin>/api` or
   `AUTH_<ID>_RESOURCE`, as an RFC 8707 `resource`, or ignore that parameter: the
   command line always sends it.
-- slauth's access tokens may be signed with ML-DSA-44 as well as RS256, at the API
-  and at `/mcp`. slauth must not switch before this release is deployed, nor
-  Parcel go back past it afterwards (`deploy/README.md`).
 - `GET /api/v1/info` has `cli` on each provider with that set up, and the feature
   `cli-sign-in`.
 - The server logs `old token used`, with the token's id and the caller's user
-  agent, each time a `pcl_` token is used, on the API and at `/mcp`.
+  agent, each time a `pcl_` token is accepted, on the API and at `/mcp`.
 - The production and local service settings turn command-line sign-in on at
   slauth (`parcel-cli`, audience `parcel`).
 - The post-deploy smoke signs in as `parcel-cli` too (`signin.cli`), and in
@@ -83,12 +115,6 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   `docker compose rm -sf keycloak`.
 
 ### Changes
-- `parcel login`: Ctrl-C while it waits for a browser, a short code or an address, at
-  "Use this account?" or while the server is asked stops it with exit 3. As after "n",
-  the new sign-in is ended at the provider where that ends no other, and the login says
-  so if it lives on. Ctrl-C once more, after a second, ends the command at once, with
-  exit 130. When the provider's answer with the tokens is lost, or the password was
-  given too long ago, the login says so and stops with exit 3 too.
 - A page of another site that opens Parcel in a window no longer keeps hold of it
   (`Cross-Origin-Opener-Policy: same-origin-allow-popups` on the web app). It could
   post messages to the parcel in the viewer, and one that does what any message says
@@ -131,13 +157,12 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   it: do that on the web app's Tokens page.
 - `parcel login --token` and `--with-token` are gone. `PARCEL_TOKEN` stays: it is
   sent as it is, before any login, and is never renewed.
-- A `PARCEL_TOKEN` that can't be a token, with a space or a line break inside it, is
-  refused with exit 3 before anything is sent.
 - `parcel login` without a terminal never opens a browser and stops with exit 3,
   unless `--yes` comes with `--device` or `--no-browser`. There, `--device` ends
   the same way where the provider has no codes, and doesn't go on to pasting.
 - `parcel logout` ends the login at the sign-in provider. When that can't be
-  reached it says so and still forgets the login here.
+  reached it says so and still forgets the login here. An API token that an older
+  `parcel` saved is removed but, unlike before, not revoked.
 - `parcel config show` has a `login` line, with the account and where it signed
   in, in the place of `token`.
 - The command line follows a redirect only within the server's own address. With a
@@ -170,7 +195,8 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   rollback the owner orders with `--incident <id> rolling-back`.
 
 ### Maintenance
-- stridelabs-rust v0.15.0, which has `stridelabs-login` and the ML-DSA-44 check.
+- stridelabs-rust at the commit that has `stridelabs-login` (v0.14.2 and that
+  crate; no release has it yet).
 
 ## v2026.12.25
 
