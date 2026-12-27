@@ -84,16 +84,32 @@ async function shows(tab: Page, { marker }: Published): Promise<void> {
   await expect(parcelFrame(tab).getByRole('heading', { name: marker })).toBeVisible();
 }
 
-/** Posts to the frames of a window for as long as its page lives. */
+/**
+ * Posts to the frames of a window for as long as its page lives, and counts in
+ * `tries` how often it tried. One that couldn't, for having no hold of the
+ * window, counts too: that is what these tests are to find.
+ */
 const POST = `
+  var tries = 0;
   const post = (at) => setInterval(() => {
     try { at().frames[0].postMessage('do it', '*'); } catch {}
+    tries += 1;
   }, 50);`;
 
-/** Nobody told the parcel in this tab anything, though it listens. */
-async function wasToldNothing(tab: Page): Promise<void> {
-  // As long as it takes a page that has hold of it to say it many times over.
-  await tab.waitForTimeout(1_000);
+/** `tries`, evaluated where `POST` runs. */
+const TRIES = () => (window as unknown as { tries: number }).tries;
+
+/**
+ * Nobody told the parcel in this tab anything, though it listens and somebody
+ * tried: `tries` reads the sender's count. Call it when the parcel shows.
+ */
+async function wasToldNothing(tab: Page, tries: () => Promise<number>): Promise<void> {
+  // Counted, not timed: a browser may keep a page's timers waiting for longer than
+  // any pause here. Several, so that the first has had the time to arrive.
+  const before = await tries();
+  await expect
+    .poll(tries, { message: 'the sender goes on trying', timeout: 15_000 })
+    .toBeGreaterThanOrEqual(before + 5);
   await expect(parcelFrame(tab).locator('#told')).toHaveText('');
   const popup = tab.waitForEvent('popup');
   await parcelFrame(tab).locator('#hold').click();
@@ -112,7 +128,7 @@ test("a page elsewhere that opens the viewer can't talk to the parcel in it", as
   await page.evaluate(`w = window.open('${baseURL}/p/${parcel.id}'); undefined`);
   const viewer = await popup;
   await shows(viewer, parcel);
-  await wasToldNothing(viewer);
+  await wasToldNothing(viewer, () => page.evaluate(TRIES));
   expect(await page.evaluate('w.closed')).toBe(true);
   expect(await viewer.evaluate(() => window.opener)).toBeNull();
 });
@@ -127,13 +143,14 @@ test('nor can a window it opened, after going to the viewer itself', async ({
   const popup = page.waitForEvent('popup');
   const posts = pageAt(stranger, `<script>${POST} post(() => opener)</script>`);
   await page.evaluate((to) => void window.open(to), posts);
-  await (await popup).waitForLoadState();
+  const sender = await popup;
+  await sender.waitForLoadState();
   // From the page itself: a navigation from outside is a fresh start anyway.
   await page.evaluate((to) => {
     setTimeout(() => location.assign(to), 0);
   }, `${baseURL}/p/${parcel.id}`);
   await shows(page, parcel);
-  await wasToldNothing(page);
+  await wasToldNothing(page, () => sender.evaluate(TRIES));
 });
 
 test('nor can a parcel that opens the viewer on another parcel', async ({
@@ -145,19 +162,18 @@ test('nor can a parcel that opens the viewer on another parcel', async ({
   await page.goto(`/p/${mine.id}`);
   await shows(page, mine);
   const popup = page.waitForEvent('popup');
-  await parcelFrame(page)
-    .locator('h1')
-    .evaluate(
-      (_, [post, to]) => {
-        const script = document.createElement('script');
-        script.textContent = `{ const w = window.open('${to}'); ${post} post(() => w); }`;
-        document.body.append(script);
-      },
-      [POST, `${baseURL}/p/${yours.id}`],
-    );
+  const inMine = parcelFrame(page).locator('h1');
+  await inMine.evaluate(
+    (_, [post, to]) => {
+      const script = document.createElement('script');
+      script.textContent = `{ const w = window.open('${to}'); ${post} post(() => w); }`;
+      document.body.append(script);
+    },
+    [POST, `${baseURL}/p/${yours.id}`],
+  );
   const viewer = await popup;
   await shows(viewer, yours);
-  await wasToldNothing(viewer);
+  await wasToldNothing(viewer, () => inMine.evaluate(TRIES));
 });
 
 test('a parcel and a page it opens talk both ways', async ({ page, request }) => {
