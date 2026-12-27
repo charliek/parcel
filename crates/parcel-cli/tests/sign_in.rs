@@ -567,6 +567,74 @@ async fn a_sign_in_that_is_not_kept_is_ended() {
     assert!(credentials(&sandbox).is_empty());
 }
 
+/// A relay to `provider` that has forgotten a connection by the time a second
+/// request comes on it, as a provider or a proxy does with an idle one. Returns
+/// its address.
+fn forgetful_relay(provider: &str) -> String {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::atomic::AtomicBool;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let provider = provider.strip_prefix("http://").unwrap().to_string();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let (mut client, mut back) = {
+                let client = client.unwrap();
+                (client.try_clone().unwrap(), client)
+            };
+            let mut server = TcpStream::connect(&provider).unwrap();
+            let mut answers = server.try_clone().unwrap();
+            let answered = Arc::new(AtomicBool::new(false));
+            let seen = answered.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0; 4096];
+                while let Ok(n @ 1..) = answers.read(&mut buf) {
+                    seen.store(true, Ordering::SeqCst);
+                    if back.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+            std::thread::spawn(move || {
+                let mut buf = [0; 4096];
+                while let Ok(n @ 1..) = client.read(&mut buf) {
+                    if answered.load(Ordering::SeqCst) || server.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = client.shutdown(Shutdown::Both);
+                let _ = server.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    address
+}
+
+/// A person takes a while, twice: to bring the address back, and to say whether
+/// it is the right account. The provider may have let the connection go.
+#[tokio::test]
+async fn a_pause_costs_no_sign_in() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let issuer = forgetful_relay(&provider.state().issuer);
+    provider.state().issuer = issuer.clone();
+    let mut info = provider.info();
+    info["auth"]["providers"][0]["cli"]["issuer"] = json!(issuer);
+    provider.say(info).await;
+
+    let mut cmd = sandbox.parcel(&provider.parcel().uri());
+    let mut login = Terminal::run(cmd.args(["login", "--no-browser"]));
+    let screen = login.wait_for("Address: ");
+    let authorize = screen.lines().find(|l| l.contains("/authorize?")).unwrap();
+    login.type_line(&provider.browse(authorize.trim()));
+    login.wait_for(QUESTION);
+    login.type_line("n");
+    let (code, screen) = login.finish();
+    assert_eq!(code, Some(3), "{screen}");
+    assert!(!screen.contains("note: "), "{screen}");
+    assert_eq!(provider.state().revoked.len(), 1);
+}
+
 /// `parcel login --device --yes 2>&1 | head`: whoever read the code may have
 /// stopped reading when the sign-in arrives.
 #[tokio::test]

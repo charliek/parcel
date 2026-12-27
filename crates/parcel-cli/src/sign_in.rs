@@ -32,10 +32,15 @@ pub struct SignIn {
 impl SignIn {
     pub fn of(settings: &Settings) -> Result<Self> {
         // As the crate asks: the same roots as the API's client, and a
-        // redirect is an answer, never followed with a code or a token.
+        // redirect is an answer, never followed with a code or a token. No
+        // connection is kept: between two calls the runtime stands still, for as
+        // long as a person takes to answer, and nothing would notice that the
+        // provider let one go. The code, or the end of a sign-in, would be lost
+        // on it.
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(CONNECT_TIMEOUT)
+            .pool_max_idle_per_host(0)
             .redirect(reqwest::redirect::Policy::none())
             .tls_certs_merge(bundled_roots()?)
             .build()
