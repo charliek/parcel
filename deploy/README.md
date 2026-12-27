@@ -229,6 +229,24 @@ tables are still there.
 - **The CLI:** install the older version again and run its `parcel login`. This
   works only while the server still takes `pcl_` tokens.
 
+### ML-DSA-44 access tokens from slauth
+
+slauth can sign its access tokens with ML-DSA-44, a post-quantum signature, in the
+place of RS256. Parcel takes both kinds, at the API and at `/mcp`, from the
+release whose CHANGELOG entry says so; there is no setting. So:
+
+- slauth must not switch Parcel's tokens to ML-DSA-44 before that release is in
+  production;
+- once it has, Parcel must not go back to a release before it, which would refuse
+  the command lines and MCP connections. First slauth has to switch back, for the
+  API and for `/mcp`, and then the last ML-DSA-44 token has to run out: wait an
+  access token's lifetime at slauth, and five minutes more.
+
+Only the provider with the id `slauth` may send them; every other one, slauth
+under another id included, is held to RS256. ID tokens stay RS256, so signing in
+on the web doesn't change. Such an access token is about 4 KiB: a proxy in front
+of Parcel has to allow a request header of that size.
+
 ### The slauth client key
 
 With `AUTH_SLAUTH_CLIENT_KEY` set, Parcel signs its code exchange at slauth
@@ -464,6 +482,9 @@ gcloud run services update-traffic parcel --region us-central1 \
 The previous revision boots without a ledger check (`RUN_MIGRATIONS=false` in
 `cloud-run-service.yaml`), and migrations are additive (CLAUDE.md), so it runs
 on the newer schema.
+
+**Not to a release that can't read slauth's tokens:** once slauth signs them with
+ML-DSA-44, see [that section](#ml-dsa-44-access-tokens-from-slauth) first.
 
 **A redeploy of an older tag is not a rollback.** `deploy.yml` runs that
 tag's `parcel-server migrate` first, and sqlx refuses a ledger holding a

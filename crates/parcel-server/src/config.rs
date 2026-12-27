@@ -166,12 +166,15 @@ impl ProviderConfig {
     }
 
     /// `checks` with the signature types this provider's access tokens may
-    /// have, for the API and `/mcp` alike. RS256, which is all the library
-    /// takes. When it takes ML-DSA-44 as well, that is for the provider `slauth`
-    /// alone and is turned on here: the configured provider decides, never the
-    /// token.
+    /// have, for the API and `/mcp` alike: RS256, and from the provider with
+    /// the id `slauth` ML-DSA-44 as well, which slauth can sign with. The
+    /// configured provider decides, never the token, and there is no setting:
+    /// slauth under another id is held to RS256.
     pub fn with_signature_types(&self, checks: ClaimChecks) -> ClaimChecks {
-        checks
+        match self.id.as_str() {
+            "slauth" => checks.with_slauth_algorithms(),
+            _ => checks,
+        }
     }
 
     pub fn allows_domain(&self, domain: &str) -> bool {
@@ -1553,7 +1556,7 @@ NsudtpACJsGQkwrNEb6vZKa+aGtS0iDhU6Do9jv8fLjlmnpUBDUJa3kI\n\
     fn settings_no_sign_in_could_use_are_refused_by_name() {
         for (setting, value) in [
             ("AUTH_SLAUTH_ISSUER", "https://auth.example/?realm=a"),
-            ("AUTH_SLAUTH_CLIENT_ID", "par cel"),
+            ("AUTH_SLAUTH_CLIENT_ID", "pärcel"),
             ("AUTH_SLAUTH_SCOPES", "email profile"),
         ] {
             let err = load(&[(setting, value), ("LOG_FORMAT", "xml")])
@@ -1654,7 +1657,7 @@ NsudtpACJsGQkwrNEb6vZKa+aGtS0iDhU6Do9jv8fLjlmnpUBDUJa3kI\n\
             api,
             "must not be the MCP server's address",
         );
-        refused(&[(client_id, "par cel"), audience], client_id, "client");
+        refused(&[(client_id, "pärcel"), audience], client_id, "client");
         let no_openid = ("AUTH_SLAUTH_CLI_SCOPES", "parcel:read");
         refused(&[client, audience, no_openid], no_openid.0, "openid");
 

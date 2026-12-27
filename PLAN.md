@@ -262,7 +262,8 @@ Requests are capped at 16 MiB (rmcp parses a whole request before a tool
 runs), and one over 1 MiB, or of unknown length, waits for an upload permit
 first, so concurrent publishes stay bounded as on the REST API.
 
-- **Credentials.** The provider's access tokens (`typ: at+jwt`) with `aud` = the resource URL
+- **Credentials.** The provider's access tokens (`typ: at+jwt`; RS256, or also
+  ML-DSA-44 from the provider `slauth`) with `aud` = the resource URL
   (so web-client tokens fail here and MCP tokens fail everywhere else), or a
   `pcl_` token under the REST API's rules (for clients that can only send a
   header). A command line's token is refused by its client. The token is stripped before any tool runs. A refusal is `401
@@ -738,7 +739,8 @@ its requests never carry the app's cookie.
 **A command line's access tokens** (`auth/bearer.rs`). A provider with
 `AUTH_<ID>_CLI_CLIENT_ID` and `_CLI_AUDIENCE` set issues tokens `/api/v1` takes
 as `Authorization: Bearer`. The unverified `iss` only picks among such
-providers. Then: RS256 by that provider's keys, `typ: at+jwt`, the exact issuer
+providers. Then: RS256, or from the provider with the id `slauth` also ML-DSA-44
+(a post-quantum signature), by that provider's keys; `typ: at+jwt`; the exact issuer
 and audience, `exp`; the client is the command line's (of `client_id`, `azp` and
 `cid` at least one is there, and each that is names it); no `gty` (a machine's
 token); a `sub`. `GET` and `HEAD` need the scope `parcel:read` and everything

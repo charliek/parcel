@@ -48,6 +48,12 @@ impl CliVerifier {
         }
     }
 
+    /// What can be said against `raw` before anybody is asked for a key, by the
+    /// rules the verifier will hold it to.
+    fn screen(&self, raw: &str) -> Result<(), AuthError> {
+        screen::check_with(raw, ScreenPolicy::Strict, self.checks.algorithms())
+    }
+
     /// The verifier for keys at `keys_at`: the one there is, with the keys it
     /// has fetched, unless the provider has moved them.
     fn at(&self, keys_at: &str) -> Verifier {
@@ -156,11 +162,12 @@ pub(super) async fn cli_user(
                 .into(),
         )
     };
-    // What is wrong with the token itself is said before the provider is
-    // needed, so an outage can't turn it into a 503.
-    screen::check(raw, ScreenPolicy::Strict).map_err(|e| refused(&e.to_string()))?;
     let (provider, cli, verifier) =
         issuer(state, raw).ok_or_else(|| refused("no command-line client at its issuer"))?;
+    // What is wrong with the token itself is said before the provider is
+    // needed, so an outage can't turn it into a 503. Only now, because the
+    // signature types are the provider's.
+    verifier.screen(raw).map_err(|e| refused(&e.to_string()))?;
     let unavailable = |error: &dyn std::fmt::Display| {
         tracing::warn!(provider = %provider.config.id, %error, "access token could not be checked");
         AuthRejection::unavailable()

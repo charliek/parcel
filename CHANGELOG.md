@@ -31,6 +31,9 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   provider must know the server's address, `<app origin>/api` or
   `AUTH_<ID>_RESOURCE`, as an RFC 8707 `resource`, or ignore that parameter: the
   command line always sends it.
+- slauth's access tokens may be signed with ML-DSA-44 as well as RS256, at the API
+  and at `/mcp`. slauth must not switch before this release is deployed, nor
+  Parcel go back past it afterwards (`deploy/README.md`).
 - `GET /api/v1/info` has `cli` on each provider with that set up, and the feature
   `cli-sign-in`.
 - The server logs `old token used`, with the token's id and the caller's user
@@ -100,8 +103,8 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   rollback the owner orders with `--incident <id> rolling-back`.
 
 ### Maintenance
-- stridelabs-rust at the commit that has `stridelabs-login` (v0.14.2 and that
-  crate; no release has it yet).
+- stridelabs-rust at a commit that has `stridelabs-login` and the ML-DSA-44 check
+  (v0.14.2 and those two; no release has them yet).
 
 ## v2026.12.25
 

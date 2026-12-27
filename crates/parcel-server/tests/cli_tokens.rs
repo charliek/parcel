@@ -12,13 +12,13 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::response::Response;
 use common::sign_in::*;
 use common::*;
-use parcel_server::config::{CliConfig, Config};
+use parcel_server::config::{CliConfig, Config, McpConfig};
 use parcel_types::{
     Comment, CommentVia, CreatedToken, DataSummary, DevicePollResponse, DeviceStartResponse,
     DeviceStatus, Me, PublishResult, ServerInfo, TokenList, ViewGrant,
 };
 use serde_json::{json, Value};
-use stridelabs_auth::test_support::{TestClaims, TestKey};
+use stridelabs_auth::test_support::{MlDsaTestKey, TestClaims, TestKey};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -248,7 +248,16 @@ async fn any_other_token_is_refused() {
             ),
             "signature is invalid",
         ),
-        ("not a token", "nonsense".into(), "malformed token"),
+        (
+            "not a token",
+            "nonsense".into(),
+            "no command-line client at its issuer",
+        ),
+        (
+            "a signature that isn't base64url",
+            format!("{}=", mint(&base())),
+            "malformed token",
+        ),
         (
             "no issuer",
             without("iss", base()),
@@ -402,6 +411,230 @@ async fn a_token_ruled_out_by_its_header_asks_nobody() {
     }
 }
 
+// --- ML-DSA-44 (from slauth alone) -----------------------------------------
+
+fn mint_ml_dsa(claims: &TestClaims) -> String {
+    MlDsaTestKey::primary().mint(&claims.build())
+}
+
+/// The mock provider under slauth's id, publishing both its keys.
+async fn slauth_app(adjust: impl FnOnce(&mut Config)) -> TestApp {
+    let app = cli_app(|c| {
+        c.providers[0].id = "slauth".into();
+        adjust(c);
+    })
+    .await;
+    publish_both_keys(&app.idp).await;
+    app
+}
+
+#[tokio::test]
+async fn slauths_tokens_may_be_signed_either_way() {
+    let app = slauth_app(|_| {}).await;
+    let claims = claims(&app.idp.uri(), "sub-pq");
+    let rs256: Me = expect_json(get_me(&app, &mint(&claims)).await, StatusCode::OK).await;
+    let ml_dsa: Me = expect_json(get_me(&app, &mint_ml_dsa(&claims)).await, StatusCode::OK).await;
+    assert_eq!(ml_dsa.id, rs256.id);
+    assert_eq!(ml_dsa.email, "sub-pq@example.com");
+    publish(&app, &mint_ml_dsa(&claims), "private").await;
+
+    let reads = mint_ml_dsa(&claims.claim("scope", json!("parcel:read")));
+    expect_status(get_me(&app, &reads).await, StatusCode::OK).await;
+    let r = app
+        .post_multipart("/api/v1/parcels", Some(&reads), &Form::new())
+        .await;
+    let message = expect_error(r, StatusCode::FORBIDDEN).await;
+    assert!(message.contains("scope parcel:write,"), "{message}");
+}
+
+/// Each token here is good in every way but one.
+#[tokio::test(flavor = "current_thread")]
+async fn slauths_ml_dsa_tokens_are_held_to_the_same_rules() {
+    let app = slauth_app(|_| {}).await;
+    let issuer = app.idp.uri();
+    let base = || claims(&issuer, "sub-bad");
+    let (ml_dsa, rsa) = (MlDsaTestKey::primary(), TestKey::primary());
+    let with = |name: &str, value: Value| mint_ml_dsa(&base().claim(name, value));
+    let header = json!({"alg": "ML-DSA-44", "typ": "at+jwt", "kid": ml_dsa.kid(), "crit": ["x"]});
+    let payload = base().build().to_string();
+    for (what, token, reason) in [
+        (
+            "another key",
+            MlDsaTestKey::secondary().mint_with_kid(ml_dsa.kid(), &base().build()),
+            "signature is invalid",
+        ),
+        (
+            "the RSA key named",
+            ml_dsa.mint_with_kid(rsa.kid(), &base().build()),
+            "algorithm is not accepted",
+        ),
+        (
+            "RS256, the ML-DSA key named",
+            rsa.mint_with_kid_and_typ(ml_dsa.kid(), Some("at+jwt"), &base().build()),
+            "algorithm is not accepted",
+        ),
+        (
+            "an ID token",
+            ml_dsa.mint_with_typ(Some("JWT"), &base().build()),
+            "token type is not accepted",
+        ),
+        (
+            "a critical header",
+            ml_dsa.mint_raw(&header.to_string(), payload.as_bytes()),
+            "critical header parameters are not supported",
+        ),
+        (
+            "the web client's",
+            with("client_id", json!(CLIENT_ID)),
+            "issued to another client",
+        ),
+        (
+            "a machine's",
+            with("gty", json!("client_credentials")),
+            "a machine's token",
+        ),
+        (
+            "another audience",
+            with("aud", json!("https://parcel.test/mcp")),
+            "audience is not accepted",
+        ),
+        (
+            "expired",
+            mint_ml_dsa(&base().expires_in(-120)),
+            "token has expired",
+        ),
+    ] {
+        let logs = Captured::default();
+        let guard = logs.install();
+        let r = get_me(&app, &token).await;
+        drop(guard);
+        expect_error(r, StatusCode::UNAUTHORIZED).await;
+        let logs = logs.text();
+        let line = logs.lines().find(|l| l.contains("access token refused"));
+        assert!(
+            line.is_some_and(|l| l.contains(reason)),
+            "{what}: {line:?}\n{logs}"
+        );
+        assert!(!logs.contains(&token), "{what}: the token is logged");
+    }
+    assert_eq!(count(&app, "users").await, 0, "nobody is created");
+}
+
+/// The configured id decides, whatever the token and the published keys say:
+/// another provider's ML-DSA-44 token is refused before anybody is asked.
+#[tokio::test(flavor = "current_thread")]
+async fn no_other_providers_tokens_may_be_ml_dsa() {
+    let other = MockServer::start().await;
+    mount_provider(&other).await;
+    publish_both_keys(&other).await;
+    let issuer = other.uri();
+    let app = slauth_app(|c| add_other_provider(c, issuer)).await;
+    let claims = |issuer: &str| claims(issuer, "sub-other");
+
+    let logs = Captured::default();
+    let guard = logs.install();
+    let r = get_me(&app, &mint_ml_dsa(&claims(&other.uri()))).await;
+    drop(guard);
+    expect_error(r, StatusCode::UNAUTHORIZED).await;
+    let logs = logs.text();
+    let line = logs.lines().find(|l| l.contains("access token refused"));
+    assert!(
+        line.is_some_and(|l| l.contains("malformed token")),
+        "{logs}"
+    );
+    assert!(other.received_requests().await.unwrap().is_empty());
+
+    for good in [
+        mint(&claims(&other.uri())),
+        mint_ml_dsa(&claims(&app.idp.uri())),
+    ] {
+        expect_status(get_me(&app, &good).await, StatusCode::OK).await;
+    }
+}
+
+/// While slauth is away a good token of either kind waits, and a bad one is
+/// still refused.
+#[tokio::test(flavor = "current_thread")]
+async fn an_outage_at_slauth_excuses_no_bad_token() {
+    let app = slauth_app(|_| {}).await;
+    Mock::given(path("/.well-known/openid-configuration"))
+        .respond_with(ResponseTemplate::new(500))
+        .with_priority(1)
+        .mount(&app.idp)
+        .await;
+    let claims = claims(&app.idp.uri(), "sub-out");
+    let ml_dsa = mint_ml_dsa(&claims);
+    for token in [&mint(&claims), &ml_dsa] {
+        let r = get_me(&app, token).await;
+        expect_status(r, StatusCode::SERVICE_UNAVAILABLE).await;
+    }
+    for (token, reason) in [
+        (
+            MlDsaTestKey::primary().mint_with_kid("", &claims.build()),
+            "token is missing a key id",
+        ),
+        (format!("{ml_dsa}="), "malformed token"),
+    ] {
+        let logs = Captured::default();
+        let guard = logs.install();
+        let r = get_me(&app, &token).await;
+        drop(guard);
+        expect_status(r, StatusCode::UNAUTHORIZED).await;
+        let logs = logs.text();
+        let line = logs.lines().find(|l| l.contains("access token refused"));
+        assert!(line.is_some_and(|l| l.contains(reason)), "{logs}");
+    }
+}
+
+/// An ML-DSA-44 token is about 4 KiB, which nothing between the socket and the
+/// routes may find too long.
+#[tokio::test]
+async fn a_token_of_four_kilobytes_gets_through() {
+    let app = slauth_app(|c| {
+        let issuer = c.providers[0].issuer.clone();
+        c.mcp = Some(McpConfig {
+            provider: "slauth".into(),
+            jwks_url: format!("{issuer}/jwks.json"),
+            issuer,
+        });
+    })
+    .await;
+    let addr = app.listen().await;
+    let http = reqwest::Client::new();
+    // Longer than slauth's, to be on the safe side.
+    let claims = claims(&app.idp.uri(), "sub-long").name("n".repeat(600));
+    let api = mint_ml_dsa(&claims);
+    let mcp = mint_ml_dsa(
+        &claims
+            .claim("aud", json!("https://parcel.test/mcp"))
+            .claim("client_id", json!("parcel-claude")),
+    );
+    assert!(api.len() > 4096 && mcp.len() > 4096, "{}", api.len());
+
+    let r = http
+        .get(format!("http://{addr}/api/v1/me"))
+        .header(header::HOST, "parcel.test")
+        .bearer_auth(&api)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let me: Me = r.json().await.unwrap();
+    assert_eq!(me.email, "sub-long@example.com");
+
+    let r = http
+        .post(format!("http://{addr}/mcp"))
+        .header(header::HOST, "parcel.test")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .bearer_auth(&mcp)
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
 /// Two providers, each with its own command line: one's client is nobody at
 /// the other, and neither are its keys' tokens for the other's audience.
 #[tokio::test]
@@ -492,9 +725,13 @@ async fn a_provider_that_cant_be_asked_is_a_503() {
             body["error"]["type"], "Service Unavailable",
             "{what}: {body}"
         );
-        // What is wrong with the token itself is still its own fault.
-        let r = get_me(&app, "nonsense").await;
-        assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{what}");
+        // What is wrong with the token itself is still its own fault: this
+        // provider, unlike slauth, has no ML-DSA-44 tokens.
+        let foreign = mint_ml_dsa(&claims(&app.idp.uri(), "sub-out"));
+        for token in ["nonsense", &foreign] {
+            let r = get_me(&app, token).await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{what}");
+        }
     }
 
     // A document that would do, but for whose it says it is.

@@ -9,7 +9,7 @@ use common::*;
 use parcel_server::config::{CliConfig, Config, McpConfig};
 use parcel_types::CreatedToken;
 use serde_json::{json, Value};
-use stridelabs_auth::test_support::{TestClaims, TestKey};
+use stridelabs_auth::test_support::{MlDsaTestKey, TestClaims, TestKey};
 use stridelabs_mcp::test_support::{access_token, AccessToken};
 use stridelabs_mcp::ProtectedResource;
 use wiremock::matchers::{method, path};
@@ -226,6 +226,112 @@ async fn only_tokens_typed_as_access_tokens_are_accepted() {
         let (status, body, _) = post_mcp(&app, "parcel.test", Some(&token), list.clone()).await;
         assert_eq!(status, StatusCode::OK, "{typ}: {body}");
     }
+}
+
+/// slauth's tokens may be signed with ML-DSA-44 as well as RS256. Each bad one
+/// here is good in every way but one.
+#[tokio::test(flavor = "current_thread")]
+async fn slauths_tokens_may_be_signed_either_way() {
+    let app = mcp_app(|c| {
+        with_command_lines(c);
+        c.providers[0].id = "slauth".into();
+        c.providers[0].trust_email = true;
+        c.mcp.as_mut().unwrap().provider = "slauth".into();
+    })
+    .await;
+    publish_both_keys(&app.idp).await;
+    let base = || connector_claims(&app, "sub-pq");
+    let (ml_dsa, rsa) = (MlDsaTestKey::primary(), TestKey::primary());
+    let at = Some("at+jwt");
+
+    let rs256 = rsa.mint_with_typ(at, &base().build());
+    let good = ml_dsa.mint(&base().build());
+    let mut people = Vec::new();
+    for token in [rs256, good] {
+        let (err, me) = call(&app, &token, "whoami", json!({})).await;
+        assert!(!err, "{me}");
+        assert_eq!(me["email"], "sub-pq@example.com");
+        people.push(me["id"].clone());
+    }
+    assert_eq!(people[0], people[1]);
+
+    for (what, token, reason) in [
+        (
+            "another key",
+            MlDsaTestKey::secondary().mint_with_kid(ml_dsa.kid(), &base().build()),
+            "signature is invalid",
+        ),
+        (
+            "the RSA key named",
+            ml_dsa.mint_with_kid(rsa.kid(), &base().build()),
+            "algorithm is not accepted",
+        ),
+        (
+            "RS256, the ML-DSA key named",
+            rsa.mint_with_kid_and_typ(ml_dsa.kid(), at, &base().build()),
+            "algorithm is not accepted",
+        ),
+        (
+            "an ID token",
+            ml_dsa.mint_with_typ(Some("JWT"), &base().build()),
+            "token type is not accepted",
+        ),
+        (
+            "the API's",
+            ml_dsa.mint(&base().claim("aud", json!(API_RESOURCE)).build()),
+            "audience is not accepted",
+        ),
+        (
+            "expired",
+            ml_dsa.mint(&base().expires_in(-120).build()),
+            "token has expired",
+        ),
+        (
+            "a command line's",
+            ml_dsa.mint(&base().claim("client_id", json!("parcel-cli")).build()),
+            "it is a command line's",
+        ),
+    ] {
+        let (status, logs) = refusal(&app, &token).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{what}");
+        assert!(logs.contains(reason), "{what}: {logs}");
+        assert!(!logs.contains(&token), "{what}: the token is logged");
+    }
+}
+
+/// The configured id decides, whatever the token and the published keys say.
+#[tokio::test(flavor = "current_thread")]
+async fn no_other_providers_tokens_may_be_ml_dsa() {
+    let app = mcp_app(|c| c.providers[0].trust_email = true).await;
+    publish_both_keys(&app.idp).await;
+    let claims = connector_claims(&app, "sub-other").build();
+    let (status, logs) = refusal(&app, &MlDsaTestKey::primary().mint(&claims)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(logs.contains("malformed token"), "{logs}");
+    assert!(jwks_user_agents(&app.idp).await.is_empty());
+
+    let rs256 = TestKey::primary().mint_with_typ(Some("at+jwt"), &claims);
+    let (err, me) = call(&app, &rs256, "whoami", json!({})).await;
+    assert!(!err, "{me}");
+}
+
+/// A good connector token's claims, for either kind of key.
+fn connector_claims(app: &TestApp, sub: &str) -> TestClaims {
+    TestClaims::new(app.idp.uri(), RESOURCE)
+        .subject(sub)
+        .email(format!("{sub}@example.com"))
+        .claim("scope", json!("parcel:read parcel:write"))
+        .claim("client_id", json!("parcel-claude"))
+}
+
+/// The answer to `token`, and what was logged meanwhile. For a test on one
+/// thread.
+async fn refusal(app: &TestApp, token: &str) -> (StatusCode, String) {
+    let logs = Captured::default();
+    let _guard = logs.install();
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let (status, _, _) = post_mcp(app, "parcel.test", Some(token), list).await;
+    (status, logs.text())
 }
 
 /// The key fetches name parcel to the provider, so slauth's log shows which
