@@ -5,12 +5,32 @@ use std::collections::BTreeMap;
 
 use axum::body::Body;
 use axum::http::{header, HeaderValue, Method, Request, Response, StatusCode};
+use parcel_server::config::Config;
 
 use super::*;
 
 /// The app the operator names, and a second one.
 pub const NAMED: &str = "https://falconer.test";
 pub const SECOND: &str = "https://second.test:8443";
+
+/// The body of the shell in [`twice`].
+pub const SHELL: &str = "<!doctype html>shell";
+
+/// The same server twice: without a web app, where a path no route has is a
+/// JSON 404, and with one (the folder is there), whose shell answers it.
+pub async fn twice(change: impl Fn(&mut Config)) -> Vec<(TestApp, Option<tempfile::TempDir>)> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), SHELL).unwrap();
+    std::fs::write(dir.path().join("robots.txt"), "robots").unwrap();
+    let path = dir.path().to_str().unwrap().to_string();
+    let without = TestApp::with_config(&change).await;
+    let with = TestApp::with_config(|c| {
+        change(c);
+        c.static_dir = Some(path);
+    })
+    .await;
+    vec![(without, None), (with, Some(dir))]
+}
 
 /// What a browser sends with a frame's navigation from a page of [`NAMED`],
 /// on the same site as Parcel, with `referrerpolicy="origin"`.

@@ -18,21 +18,17 @@ use serde_json::{json, Value};
 
 struct World {
     app: TestApp,
-    _dir: tempfile::TempDir,
+    /// The built web app's folder, in the server that has one.
+    web_app: Option<tempfile::TempDir>,
     cookie: String,
     owner: Person,
 }
 
-/// A server with everything on that adds routes: named apps, the MCP server
-/// and a built web app.
-async fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("index.html"), "<!doctype html>shell").unwrap();
-    std::fs::write(dir.path().join("robots.txt"), "robots").unwrap();
-    let path = dir.path().to_str().unwrap().to_string();
-    let app = TestApp::with_config(|c| {
+/// A server with everything on that adds routes (named apps and the MCP
+/// server), without a built web app and with one.
+async fn worlds() -> Vec<World> {
+    let apps = twice(|c| {
         c.embed_origins = vec![NAMED.into()];
-        c.static_dir = Some(path);
         let issuer = c.providers[0].issuer.clone();
         c.mcp = Some(McpConfig {
             provider: PROVIDER.into(),
@@ -41,16 +37,20 @@ async fn world() -> World {
         });
     })
     .await;
-    let owner = person("owner");
-    let who = owner.token.strip_prefix("test-user:").unwrap();
-    let (sub, email) = who.split_once(':').unwrap();
-    let cookie = app.session_cookie(sub, email).await;
-    World {
-        app,
-        _dir: dir,
-        cookie,
-        owner,
+    let mut worlds = Vec::new();
+    for (app, web_app) in apps {
+        let owner = person("owner");
+        let who = owner.token.strip_prefix("test-user:").unwrap();
+        let (sub, email) = who.split_once(':').unwrap();
+        let cookie = app.session_cookie(sub, email).await;
+        worlds.push(World {
+            app,
+            web_app,
+            cookie,
+            owner,
+        });
     }
+    worlds
 }
 
 type Upload = Option<(String, Vec<u8>)>;
@@ -178,7 +178,12 @@ async fn device_code(app: &TestApp) -> DeviceStartResponse {
 /// its work.
 #[tokio::test]
 async fn no_api_route_takes_the_session_in_a_frame() {
-    let w = world().await;
+    for w in worlds().await {
+        api_routes_in_a_frame(w).await;
+    }
+}
+
+async fn api_routes_in_a_frame(w: World) {
     let form = Form::new()
         .metadata(json!({"visibility": "private"}))
         .file("index.html", PAGE);
@@ -268,7 +273,12 @@ fn cookies_set(answer: &Answer) -> Vec<&str> {
 /// out with the app's own `Origin`, which reads the session by itself.
 #[tokio::test]
 async fn signing_in_and_out_from_a_frame() {
-    let w = world().await;
+    for w in worlds().await {
+        sign_in_and_out(w).await;
+    }
+}
+
+async fn sign_in_and_out(w: World) {
     let framed = |path: &str| Ask::frame(path).cookie(&w.cookie);
     for (path, status, set) in [
         ("/auth/login", 303, &["__Host-parcel_login"][..]),
@@ -337,16 +347,34 @@ const SIGN_IN_AND_OUT: [&str; 4] = [
 
 #[tokio::test]
 async fn the_rest_never_looks_at_a_session() {
-    let w = world().await;
+    for w in worlds().await {
+        the_rest(w).await;
+    }
+}
+
+async fn the_rest(w: World) {
     for (_, method, path) in NO_SESSION {
         let framed = Ask::frame(path).method(method.parse().unwrap());
         let nobody = ask(&w.app, &framed).await;
         let with = ask(&w.app, &framed.cookie(&w.cookie)).await;
         assert_eq!(with, nobody, "{method} {path}");
         assert!(cookies_set(&with).is_empty(), "{method} {path}");
-        // The list means what it says: the shell is no answer for a route.
-        let shell = path.starts_with("/p/");
-        assert_eq!(with.body.contains("shell"), shell, "{method} {path}");
+        // The list means what it says: the shell is no answer for a route,
+        // and without a web app what that would have served is nothing.
+        let from_web_app = match path {
+            "/robots.txt" => Some("robots"),
+            "/p/abcdefghijkm" => Some(SHELL),
+            _ => None,
+        };
+        match (from_web_app, w.web_app.is_some()) {
+            (Some(body), true) => assert_eq!(with.body, body, "{path}"),
+            (Some(_), false) => {
+                assert_eq!(with.status, StatusCode::NOT_FOUND, "{path}");
+                let error: Value = serde_json::from_str(&with.body).unwrap();
+                assert_eq!(error["error"]["message"], "not found", "{path}");
+            }
+            (None, _) => assert_ne!(with.body, SHELL, "{method} {path}"),
+        }
     }
     // The exception, for comparison.
     let form = Form::new()

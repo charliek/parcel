@@ -8,6 +8,7 @@ mod common;
 
 use std::collections::BTreeMap;
 
+use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use common::frame::*;
@@ -23,8 +24,9 @@ const POLICY_OFF: &str = "sandbox allow-scripts allow-forms allow-popups \
     allow-popups-to-escape-sandbox allow-modals allow-downloads; \
     frame-ancestors https://parcel.test";
 
-async fn embed_app() -> TestApp {
-    TestApp::with_config(|c| c.embed_origins = vec![NAMED.into(), SECOND.into()]).await
+/// A server with the setting on, without a web app and with one.
+async fn both_apps() -> Vec<(TestApp, Option<tempfile::TempDir>)> {
+    twice(|c| c.embed_origins = vec![NAMED.into(), SECOND.into()]).await
 }
 
 /// A parcel with a Markdown entry, a page, a stylesheet and a further
@@ -152,7 +154,12 @@ async fn content_answers(app: &TestApp) -> (Vec<(String, Response)>, Vec<(String
 
 #[tokio::test]
 async fn with_nobody_named_only_the_app_may_frame_content() {
-    let app = TestApp::new().await;
+    for (app, _dir) in twice(|_| ()).await {
+        policies_with_nobody_named(app).await;
+    }
+}
+
+async fn policies_with_nobody_named(app: TestApp) {
     let (documents, others) = content_answers(&app).await;
     for (what, r) in &documents {
         assert_eq!(policy(r.headers()), [POLICY_OFF], "{what}");
@@ -165,7 +172,12 @@ async fn with_nobody_named_only_the_app_may_frame_content() {
 
 #[tokio::test]
 async fn named_apps_may_frame_content_after_the_app_itself() {
-    let app = embed_app().await;
+    for (app, _dir) in both_apps().await {
+        policies_with_two_named(app).await;
+    }
+}
+
+async fn policies_with_two_named(app: TestApp) {
     let expected = format!("{POLICY_OFF} {NAMED} {SECOND}");
     let (documents, others) = content_answers(&app).await;
     for (what, r) in &documents {
@@ -184,20 +196,6 @@ async fn named_apps_may_frame_content_after_the_app_itself() {
 const EMBED_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; \
     form-action 'none'; sandbox allow-popups allow-popups-to-escape-sandbox; \
     frame-ancestors https://parcel.test https://falconer.test https://second.test:8443";
-
-/// A server with the setting on, twice: without a web app, and with one,
-/// whose shell answers whatever no route does.
-async fn both_apps() -> Vec<(TestApp, Option<tempfile::TempDir>)> {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("index.html"), "<!doctype html>shell").unwrap();
-    let path = dir.path().to_str().unwrap().to_string();
-    let with_web_app = TestApp::with_config(|c| {
-        c.embed_origins = vec![NAMED.into(), SECOND.into()];
-        c.static_dir = Some(path);
-    })
-    .await;
-    vec![(embed_app().await, None), (with_web_app, Some(dir))]
-}
 
 /// A person with a session cookie, as a browser holds it.
 struct SignedIn {
@@ -346,7 +344,12 @@ async fn whoever_may_see_the_parcel_gets_the_viewers_link() {
 /// cookie is touched. (`one_refusal_whatever_the_reason` compares the bytes.)
 #[tokio::test]
 async fn a_session_that_is_no_good_is_nobody() {
-    let app = embed_app().await;
+    for (app, _dir) in both_apps().await {
+        sessions_that_are_no_good(app).await;
+    }
+}
+
+async fn sessions_that_are_no_good(app: TestApp) {
     let owner = signed_in(&app, "owner").await;
     let id = publish(&app, &owner.person, "private").await;
     let friend = signed_in(&app, "friend").await;
@@ -403,7 +406,12 @@ async fn a_session_that_is_no_good_is_nobody() {
 /// show an owner of a public parcel a link that doesn't save.
 #[tokio::test]
 async fn a_failed_session_check_is_parcels_own_failure() {
-    let app = embed_app().await;
+    for (app, _dir) in both_apps().await {
+        a_failed_session_check(app).await;
+    }
+}
+
+async fn a_failed_session_check(app: TestApp) {
     let owner = signed_in(&app, "owner").await;
     let id = publish(&app, &owner.person, "public").await;
     let request = Ask::frame(&format!("/embed/p/{id}"));
@@ -665,7 +673,7 @@ async fn neighbouring_paths_are_not_the_embed_route() {
         let answer = ask(&off, &request).await;
         if dir.is_some() {
             assert_eq!(answer.status, StatusCode::OK);
-            assert_eq!(answer.body, "<!doctype html>shell");
+            assert_eq!(answer.body, SHELL);
             let policy = answer.header("content-security-policy").unwrap();
             assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
         } else {
@@ -731,6 +739,17 @@ async fn the_cookie_counts_only_for_a_named_apps_frame() {
             let (answer, reason) = refused(&app, request).await;
             assert_eq!(answer.status, StatusCode::NOT_FOUND, "{what}");
             assert_eq!(reason, "not a frame request", "{what}");
+        }
+        // The cookie doesn't count then; the named app still may show what
+        // anybody may see, and its owner is anybody.
+        let public = publish(&app, &owner.person, "public").await;
+        for (what, request) in &unframed {
+            let mut request = request.clone();
+            request.path = format!("/embed/p/{public}");
+            let answer = ask(&app, &request).await;
+            assert_eq!(answer.status, StatusCode::FOUND, "{what}");
+            let scope = opened(&app, answer.location()).0.scope;
+            assert_eq!(scope, Scope::Public, "{what}");
         }
 
         let mut elsewhere = vec![
@@ -814,11 +833,16 @@ async fn the_cookie_counts_only_for_a_named_apps_frame() {
 /// named app's frame.
 #[tokio::test]
 async fn the_development_user_is_held_to_the_same_rule() {
-    let app = TestApp::with_config(|c| {
+    let apps = twice(|c| {
         c.auth_mode = parcel_server::config::AuthMode::Dev;
         c.embed_origins = vec![NAMED.into()];
-    })
-    .await;
+    });
+    for (app, _dir) in apps.await {
+        the_development_user(app).await;
+    }
+}
+
+async fn the_development_user(app: TestApp) {
     let form = Form::new()
         .metadata(json!({"visibility": "private"}))
         .file("index.html", PAGE);
@@ -970,7 +994,12 @@ async fn every_answer_has_these_headers_and_no_others() {
 /// address that names none, and nothing else that came with the request.
 #[tokio::test]
 async fn the_refusal_links_to_the_parcel_and_echoes_nothing() {
-    let app = embed_app().await;
+    for (app, _dir) in both_apps().await {
+        links_of_the_refusal(app).await;
+    }
+}
+
+async fn links_of_the_refusal(app: TestApp) {
     let id = "abcdefghijkm";
     for (path, link) in [
         (format!("/p/{id}"), format!("/p/{id}")),
@@ -1020,7 +1049,12 @@ async fn the_refusal_links_to_the_parcel_and_echoes_nothing() {
 /// the parcel to whoever has it, is in no log line however much is logged.
 #[tokio::test]
 async fn a_frame_writes_nothing_and_logs_no_link() {
-    let app = embed_app().await;
+    for (app, _dir) in both_apps().await {
+        what_a_frame_leaves_behind(app).await;
+    }
+}
+
+async fn what_a_frame_leaves_behind(app: TestApp) {
     let owner = signed_in(&app, "owner").await;
     let id = publish(&app, &owner.person, "private").await;
     let request = Ask::frame(&format!("/embed/p/{id}")).cookie(&owner.cookie);
@@ -1038,13 +1072,53 @@ async fn a_frame_writes_nothing_and_logs_no_link() {
     for secret in [token, token.split('.').next().unwrap(), sealed] {
         assert!(!log.contains(secret), "a secret in the log");
     }
+    // Nor would it be if somebody logged the headers of the answer.
+    let response = app.send(request.request(Body::empty())).await;
+    let location = &response.headers()[header::LOCATION];
+    assert!(location.is_sensitive());
+    assert_eq!(format!("{location:?}"), "Sensitive");
+    assert!(!format!("{:?}", response.headers()).contains("/v/"));
+}
+
+/// The embed address takes a body of the size the app takes, and no more: the
+/// app's cap follows its setting, and this one follows it.
+#[tokio::test]
+async fn the_body_cap_is_the_apps_own() {
+    let apps = twice(|c| {
+        c.embed_origins = vec![NAMED.into(), SECOND.into()];
+        c.limits.max_upload_bytes = 3_000_000;
+    });
+    for (app, _dir) in apps.await {
+        for (length, over) in [
+            (3_000_000 + 1024 * 1024, false),
+            (3_000_001 + 1024 * 1024, true),
+        ] {
+            for path in ["/embed/p/abcdefghijkm", "/health/live"] {
+                let request = Ask::frame(path)
+                    .method(Method::POST)
+                    .and("content-length", length.to_string());
+                let expected = if over {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::METHOD_NOT_ALLOWED
+                };
+                let answer = ask(&app, &request).await;
+                assert_eq!(answer.status, expected, "{path}, {length} bytes");
+            }
+        }
+    }
 }
 
 /// What taking an app off the list reaches: every answer from then on. A link
 /// it was given goes on answering its own requests.
 #[tokio::test]
 async fn taking_an_app_off_the_list_ends_new_links_and_its_frames() {
-    let app = embed_app().await;
+    for (app, _dir) in both_apps().await {
+        an_app_taken_off(app).await;
+    }
+}
+
+async fn an_app_taken_off(app: TestApp) {
     let owner = signed_in(&app, "owner").await;
     let id = publish(&app, &owner.person, "private").await;
     let request = Ask::frame(&format!("/embed/p/{id}")).cookie(&owner.cookie);
