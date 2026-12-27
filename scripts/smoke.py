@@ -19,6 +19,10 @@ they are `signin` checks. That release's smoke counts only if its report lists
 No feature tier: parcel's core job, publishing a page and serving it from the sandboxed
 content origin, is the `write` tier, and nothing in parcel is billable.
 
+The write tier also shows that page as another app's frame would (`/embed/...`), when the
+page's own policy names another app (`PARCEL_EMBED_ORIGINS`): so on neither a server
+without the setting nor, after a rollback, a release from before it.
+
 Writes: one private one-file page titled `smoke-<run id>` (no slug), published with the
 web session, fetched from the content origin, given a second version, fetched again,
 deleted and confirmed gone (the API answers 404 and the old content URL stops serving).
@@ -100,6 +104,14 @@ SWEEP_MAX = 5
 TOKENS_PAGE = "parcel's /tokens page"  # where a person revokes a `pcl_` token
 JSON_ACCEPT = {"Accept": "application/json"}
 HTML_ACCEPT = {"Accept": "text/html"}
+# What a browser sends for a frame's navigation from another host of the same site; the
+# framing app's `Referer` goes with it (`framed_by`).
+FRAME = {
+    **HTML_ACCEPT,
+    "Sec-Fetch-Site": "same-site",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Dest": "iframe",
+}
 # What tower-http's ServeDir sends for a built asset (mime_guess 2.0.5: text/javascript for
 # .js, text/css for .css); application/javascript is the older name for the first.
 ASSET_TYPES = {
@@ -706,10 +718,10 @@ def sweep(run) -> int:
     return len(old)
 
 
-def view(run, parcel_id: str, version: int, marker: str) -> str:
-    """The owner-scope content URL the web viewer gets (`.../view`), fetched from the
-    content origin: the page holds `marker` and carries the sandbox CSP. The URL is a
-    capability: kept out of every output, and returned for the deleted-page control."""
+def view(run, parcel_id: str, version: int, marker: str) -> tuple:
+    """The owner-scope content URL the web viewer gets (`.../view`), whose page passed
+    `served`. The URL is a capability: kept out of every output, and returned, with the
+    page's policies, for the deleted-page control and the frame."""
     answer = run.call(
         "GET", parcel_path(parcel_id, f"/view?version={version}"), headers=JSON_ACCEPT
     )
@@ -719,46 +731,94 @@ def view(run, parcel_id: str, version: int, marker: str) -> str:
     url = grant.get("content_url")
     if not isinstance(url, str) or not url:
         run.fail("GET /api/v1/parcels/{id}/view: no content_url")
+    return url, served(run, url, f"version {version}", marker)
+
+
+def served(run, url: str, what: str, marker: str) -> str:
+    """GET a content URL (a secret from here on): on the content origin, holding `marker`,
+    with the sandbox CSP. Returns the page's policies."""
     run.secret(url)
     run.secret(urllib.parse.urlsplit(url).path)
     if slsmoke.origin_of(url) != slsmoke.origin_of(content_origin(run)):
-        run.fail("the view's content URL isn't on the content origin")
-    served = run.call("GET", url, headers=HTML_ACCEPT)
-    run.expect(served, 200, what=f"GET the page's version {version} (content origin)")
-    if marker.encode() not in served.body:
-        run.fail(f"the content origin serves another page than version {version}")
-    headers = served.headers
-    policies = ", ".join(
+        run.fail(f"{what}: the content URL isn't on the content origin")
+    answer = run.call("GET", url, headers=HTML_ACCEPT)
+    run.expect(answer, 200, what=f"GET the page's {what} (content origin)")
+    if marker.encode() not in answer.body:
+        run.fail(f"the content origin serves another page than {what}")
+    policies = policies_of(answer)
+    if not sandboxed(policies):
+        run.fail("the content origin serves the page without the sandbox CSP")
+    return policies
+
+
+def policies_of(answer) -> str:
+    """Every Content-Security-Policy header of an answer, joined by commas."""
+    headers = answer.headers
+    return ", ".join(
         (headers.get_all("Content-Security-Policy") or ())
         if headers is not None
         else ()
     )
-    if not sandboxed(policies):
-        run.fail("the content origin serves the page without the sandbox CSP")
-    return url
+
+
+def directives(header: str) -> list:
+    """A Content-Security-Policy value (every such header, joined by commas) parsed as CSP3
+    parses a serialized policy list, one dict of names to values per policy: policies split
+    on `,`, directives on `;`, a directive's name is its first ASCII-whitespace-separated
+    token lowercased and only a name's first occurrence in a policy counts."""
+    policies = []
+    for policy in header.split(","):
+        found = {}
+        for directive in policy.split(";"):
+            tokens = re.split(r"[\t\n\f\r ]+", directive.strip("\t\n\f\r "))
+            if tokens[0]:
+                found.setdefault(tokens[0].lower(), tokens[1:])
+        policies.append(found)
+    return policies
 
 
 def sandboxed(header: str) -> bool:
-    """Whether a Content-Security-Policy value (every such header, joined by commas)
-    sandboxes the page without `allow-same-origin`, parsed as CSP3 parses a serialized
-    policy list: policies split on `,`, directives on `;`, a directive's name is its first
-    ASCII-whitespace-separated token lowercased and only a name's first occurrence in a
-    policy counts, its values compared lowercased. At least one policy must have a
-    `sandbox` directive, and none may let the page keep its origin."""
-    found = False
-    for policy in header.split(","):
-        seen = set()
-        for directive in policy.split(";"):
-            tokens = re.split(r"[\t\n\f\r ]+", directive.strip("\t\n\f\r "))
-            name = tokens[0].lower()
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            if name == "sandbox":
-                found = True
-                if "allow-same-origin" in (t.lower() for t in tokens[1:]):
-                    return False
-    return found
+    """Whether these policies sandbox the page without `allow-same-origin` (compared
+    lowercased): at least one must have a `sandbox` directive, and none may let the page
+    keep its origin."""
+    found = [p["sandbox"] for p in directives(header) if "sandbox" in p]
+    return bool(found) and not any(
+        "allow-same-origin" in (value.lower() for value in values) for values in found
+    )
+
+
+def ancestors(header: str) -> list:
+    """The `frame-ancestors` values of an answer with one policy; [] for any other."""
+    policies = directives(header)
+    return policies[0].get("frame-ancestors", []) if len(policies) == 1 else []
+
+
+def framed_by(origin: str) -> dict:
+    """The headers of the frame an app at `origin` shows a parcel in."""
+    return {**FRAME, "Referer": origin + "/"}
+
+
+def framed(run, parcel_id: str, marker: str, app: str) -> None:
+    """The page in the frame of the app at `app`: the embed address sends the smoke user's
+    session on to the content origin. Two controls: without the app's `Referer` it doesn't,
+    and the same four headers get nothing at an API route."""
+    what = "GET /embed/p/{id}"
+    path = "/embed/p/" + urllib.parse.quote(parcel_id, safe="")
+    headers = framed_by(app)
+    answer = run.call("GET", path, headers=headers)
+    url = answer.header("Location")
+    if url:
+        run.secret(url)
+    run.expect(answer, 302, what=f"{what} (as a named app's frame)")
+    served(run, url, "version in a named app's frame", marker)
+    stranger = {k: v for k, v in headers.items() if k != "Referer"}
+    refused = run.call("GET", path, headers=stranger)
+    run.secret(refused.header("Location"))
+    run.expect(refused, 404, what=f"{what} (no Referer)")
+    if refused.header("Location"):
+        run.fail(f"{what}: a Location without the named app's Referer")
+    me = run.call("GET", "/api/v1/me", headers={**headers, **JSON_ACCEPT})
+    run.expect(me, 401, what="GET /api/v1/me (the session, in a named app's frame)")
 
 
 def delete_page(run, parcel_id: str, *statuses) -> None:
@@ -807,7 +867,7 @@ def write_page(run):
     if not isinstance(found, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", found):
         run.fail("POST /api/v1/parcels: the answer names no parcel id")
     parcel_id = found
-    first = view(run, parcel_id, 1, markers[0])
+    first, _ = view(run, parcel_id, 1, markers[0])
     upload = multipart({}, page(name, markers[1]))
     answer = run.call("POST", parcel_path(parcel_id, "/versions"), **upload)
     added = run.expect(answer, 201, what="POST /api/v1/parcels/{id}/versions").obj(
@@ -815,13 +875,18 @@ def write_page(run):
     )
     if (added.get("version") or {}).get("version") != 2:
         run.fail("POST /api/v1/parcels/{id}/versions: the new version isn't 2")
-    view(run, parcel_id, 2, markers[1])
+    _, policies = view(run, parcel_id, 2, markers[1])
+    own = {slsmoke.origin_of(url) for url in (run.url, run.env.url)}
+    others = [app for app in ancestors(policies) if app not in own]
+    if others:
+        framed(run, parcel_id, markers[1], others[0])
     delete_page(run, parcel_id, 204)
     stale = run.call("GET", first, headers=HTML_ACCEPT)
     run.expect(stale, 403, 404, 410, what="GET the deleted page (content origin)")
     deleted = True  # only once its absence is confirmed
     run.pass_(
-        f"published, served sandboxed, updated, served again, deleted and gone "
+        f"published, served sandboxed, updated, served again, "
+        f"{'shown in another app, ' if others else ''}deleted and gone "
         f"({swept} leftover(s) swept)"
     )
 

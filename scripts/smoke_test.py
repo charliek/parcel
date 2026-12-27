@@ -59,7 +59,8 @@ class FakeParcel(FakeServer):
     `pause_pcl`, `logout_noop`, `mcp_other`, `mcp_is_error`, `mcp_no_metadata`,
     `mcp_takes_id_token`, `refuse_cli`, `cli_other`, `mcp_takes_cli`,
     `api_takes_connector`, `cookie_beats_bearer`, `fail_publish`, `publish_then_500`, `fail_update`, `no_csp`,
-    `csp`, `delete_noop`, `on_mint`, `refuse_minted`, `fail_token_list`, `spa_asset`."""
+    `csp`, `framers`, `embed_takes_anyone`, `embed_shows_another`, `frame_session_everywhere`,
+    `delete_noop`, `on_mint`, `refuse_minted`, `fail_token_list`, `spa_asset`."""
 
     def __init__(self, slauth: FakeSlauth, clock: FakeClock):
         super().__init__(host="localhost")  # 127.0.0.1 redirects are slauth-screened
@@ -91,6 +92,10 @@ class FakeParcel(FakeServer):
         self.fail_update = False
         self.no_csp = False
         self.csp: str | None = None  # the content CSP's value, when not parcel's own
+        self.framers: list = []  # PARCEL_EMBED_ORIGINS
+        self.embed_takes_anyone = False  # no Referer needed
+        self.embed_shows_another = False  # a link to some other page
+        self.frame_session_everywhere = False  # the frame rule on every route
         self.delete_noop = False
         self.on_mint = None
         self.throttle_token_delete = False
@@ -152,6 +157,11 @@ class FakeParcel(FakeServer):
 
     def _session(self, request):
         value = request.cookie("parcel_session")
+        elsewhere = request.header("sec-fetch-site") not in ("", "same-origin", "none")
+        if elsewhere and not (
+            request.path.startswith("/embed/") or self.frame_session_everywhere
+        ):
+            return None
         entry = self.sessions.get(value or "")
         if entry is None or entry[1] != self.epochs.get(entry[0], 0):
             return None
@@ -529,6 +539,24 @@ class FakeParcel(FakeServer):
                 200, {"content_url": self.content.url + path, "is_owner": True}
             )
 
+        @self.route("GET", r"/embed/p/([^/]+)")
+        def embed(request, parcel_id):
+            # http/embed.rs, as far as the smoke reaches it.
+            if not self.framers:
+                return _error(404, "not found", "Not Found")
+            named = request.header("referer") in [f + "/" for f in self.framers]
+            frame = all(request.header(k) == v for k, v in smoke.FRAME.items())
+            p = self._owned(parcel_id, self._session(request) if frame else None)
+            headers = [("Content-Security-Policy", self._ancestors())]
+            if p is None or not (named or self.embed_takes_anyone):
+                return Reply(404, b"<p>This parcel can't be shown here.", headers)
+            token = secrets.token_urlsafe(20)
+            version = 1 if self.embed_shows_another else len(p["versions"])
+            self.grants[token] = (parcel_id, version)
+            path = f"/v/{token}/index.html"
+            self.capabilities.append(path)
+            return Reply.redirect(self.content.url + path, headers)
+
         @self.route("POST", r"/mcp")
         def mcp(request):
             email = self._mcp_identity(request.bearer)
@@ -582,6 +610,9 @@ class FakeParcel(FakeServer):
                 200, {"jsonrpc": "2.0", "id": message.get("id"), "result": result}
             )
 
+    def _ancestors(self) -> str:
+        return " ".join(["frame-ancestors", self.url, *self.framers])
+
     def _mcp_identity(self, bearer):
         """An access token the fake issuer minted for this app's MCP resource; with
         `mcp_takes_id_token`, any JWT it minted (an ID token too)."""
@@ -618,7 +649,7 @@ class FakeParcel(FakeServer):
                 200, p["versions"][grant[1] - 1], [("Content-Type", "text/html")]
             )
             if not self.no_csp:
-                policy = self.csp or f"{SANDBOX}; frame-ancestors {self.url}"
+                policy = self.csp or f"{SANDBOX}; {self._ancestors()}"
                 reply.headers.append(("Content-Security-Policy", policy))
             return reply
 
@@ -1131,6 +1162,40 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(ran.status("write.page"), "FAIL")
         self.assertIn("sandbox", ran.detail("write.page"))
         self.assertEqual(ran.status("cleanup.page"), "PASS")
+
+    def test_a_named_app_is_tried_as_a_frame(self):
+        def embeds():
+            return self.app.requests("GET", "/embed/.*")
+
+        ran = self.production()
+        self.assertEqual(ran.code, 0, ran.out)
+        self.assertEqual(embeds(), [], "nobody is named")
+        self.assertNotIn("another app", ran.detail("write.page"))
+        self.app.framers = ["https://framer.test", "https://second.test"]
+        ran = self.production()
+        self.assertEqual(ran.code, 0, ran.out)
+        self.assertIn("shown in another app", ran.detail("write.page"))
+        asked, control = embeds()
+        self.assertEqual(asked["headers"].get("referer"), "https://framer.test/")
+        self.assertNotIn("referer", control["headers"])
+        for request in (asked, control):
+            self.assertEqual(request["headers"]["sec-fetch-dest"], "iframe")
+
+    def test_a_frame_that_isnt_held_to_the_rule_fails_write(self):
+        self.app.framers = ["https://framer.test"]
+        for knob, detail in {
+            "embed_takes_anyone": "no Referer",
+            "embed_shows_another": "another page",
+            "frame_session_everywhere": "GET /api/v1/me",
+        }.items():
+            with self.subTest(knob=knob):
+                setattr(self.app, knob, True)
+                ran = self.production()
+                setattr(self.app, knob, False)
+                self.assertEqual(ran.code, 1, ran.out)
+                self.assertEqual(ran.status("write.page"), "FAIL")
+                self.assertIn(detail, ran.detail("write.page"))
+                self.assertEqual(ran.status("cleanup.page"), "PASS")
 
     def test_delete_that_leaves_the_page_fails_write(self):
         self.app.delete_noop = True

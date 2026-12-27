@@ -1048,6 +1048,28 @@ def no_public_server(
     _stop(running)
 
 
+#: An app that may show parcels in a frame. Nothing answers there: the tests
+#: send what a browser would, and read what comes back.
+NAMED_APP = "http://localhost:9"
+
+
+@pytest.fixture(scope="session")
+def embed_server(
+    server: Server, idp: MockIdp, backing: Backing, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[Server]:
+    """A second server with ``PARCEL_EMBED_ORIGINS`` set, on the same database
+    and bucket."""
+    running = _start_server(
+        idp,
+        backing.database_url,
+        backing.bucket,
+        tmp_path_factory.mktemp("embed-server"),
+        {"PARCEL_EMBED_ORIGINS": NAMED_APP},
+    )
+    yield running
+    _stop(running)
+
+
 def unique_email(name: str, domain: str = "example.com") -> str:
     slug = "-".join(name.lower().split()) or "person"
     return f"{slug}-{uuid.uuid4().hex[:8]}@{domain}"
