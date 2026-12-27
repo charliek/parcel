@@ -11,7 +11,7 @@ mod read;
 mod sharing;
 mod tags;
 
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{BufRead, Read, Write};
 
 use anyhow::{Context, Result};
 use parcel_types::ids::{ParcelRef, RefTarget};
@@ -232,8 +232,11 @@ fn read_stdin(what: &str) -> Result<String> {
 
 /// Ask on the terminal and read a line; `None` at the end of the input.
 fn ask(question: &str) -> Result<Option<String>> {
-    eprint!("{question}");
-    std::io::stderr().flush()?;
+    // Not `eprint!`, which would end the command when nobody can read it.
+    let mut screen = std::io::stderr();
+    write!(screen, "{question}")
+        .and_then(|()| screen.flush())
+        .context("asking a question")?;
     let mut answer = String::new();
     let read = std::io::stdin().lock().read_line(&mut answer);
     let read = read.context("reading an answer")?;
@@ -251,12 +254,6 @@ fn open_in_browser(url: &str) {
     if let Err(e) = open::that_detached(url) {
         eprintln!("warning: could not open a browser ({e}); open the URL above yourself");
     }
-}
-
-/// Whether to launch a browser for interactive flows: not over SSH and only
-/// when a person is plausibly watching stdout.
-fn can_launch_browser() -> bool {
-    std::env::var_os("SSH_CONNECTION").is_none() && std::io::stdout().is_terminal()
 }
 
 #[cfg(test)]

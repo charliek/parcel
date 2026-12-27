@@ -233,6 +233,16 @@ pub fn parse_server(input: &str) -> Result<Url> {
     Ok(url)
 }
 
+/// A word of a command that people are told to run, and paste into a shell.
+pub fn shell_quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || ":/.-_~%".contains(c);
+    if word.chars().all(plain) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
 /// The display/storage form of a normalized server URL (no trailing slash).
 pub fn server_string(url: &Url) -> String {
     url.as_str().trim_end_matches('/').to_string()
@@ -372,14 +382,8 @@ impl Settings {
     /// [`Settings::login_command`], always with the server: `PARCEL_SERVER`
     /// may be set, and a plain `parcel login` goes by it.
     pub fn login_command_here(&self) -> String {
-        let server = self.server_display();
-        // People paste this into a shell, and a path may hold `&`.
-        let plain = |c: char| c.is_ascii_alphanumeric() || ":/.-_~%".contains(c);
-        let server = if server.chars().all(plain) {
-            server
-        } else {
-            format!("'{}'", server.replace('\'', r"'\''"))
-        };
+        // A path may hold `&`.
+        let server = shell_quoted(&self.server_display());
         format!("{} --server {server}", self.login_command_anywhere())
     }
 

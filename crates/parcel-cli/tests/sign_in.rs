@@ -6,7 +6,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -54,7 +54,6 @@ fn pasting(
     paste: impl FnOnce(String) -> Vec<String>,
 ) -> Output {
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::process::Stdio;
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -84,6 +83,37 @@ fn pasting(
     let mut out = child.wait_with_output().unwrap();
     out.stderr = said.into_bytes();
     out
+}
+
+#[track_caller]
+fn wait_a_while(child: &mut Child) -> ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("still waiting for something");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The exit code and stderr of a command whose stdin says nothing and stays
+/// open, as an agent's may.
+#[track_caller]
+fn finish_with_open_input(cmd: &mut Command) -> (Option<i32>, String) {
+    use std::io::Read;
+    let cmd = cmd.stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut child = cmd.stderr(Stdio::piped()).spawn().unwrap();
+    let input = child.stdin.take().unwrap();
+    let status = wait_a_while(&mut child);
+    drop(input);
+    let mut said = String::new();
+    let mut from = child.stderr.take().unwrap();
+    from.read_to_string(&mut said).unwrap();
+    (status.code(), said)
 }
 
 fn credentials(sandbox: &Sandbox) -> Vec<PathBuf> {
@@ -159,7 +189,10 @@ async fn the_browser_way_stores_nothing_before_the_answer() {
     assert!(page.contains("Parcel"), "{page}");
 
     let screen = login.wait_for(QUESTION);
-    let question = format!("as {EMAIL}. {QUESTION} {server}? [y/N]");
+    // The address too, for a browser that was started and shows nothing.
+    let asked = opened(&sandbox).remove(0);
+    assert!(screen.contains(&format!("\n  {asked}\n")), "{screen}");
+    let question = format!("as Ada <{EMAIL}>. {QUESTION} {server}? [y/N]");
     assert!(screen.contains(&question), "{screen}");
     // The server hasn't been asked, and nothing has changed here.
     assert_eq!(asked_of_parcel(&provider).await, []);
@@ -239,18 +272,14 @@ async fn a_browser_is_opened_only_where_a_person_sees_it() {
         let mut login = at_the_desk(&sandbox, &server);
         stops_at_the_address(login.env_remove("DISPLAY").arg("login"));
     }
-    // Nobody is taken to be watching a command whose output goes to a file.
-    let file = fs::File::create(sandbox.root.join("out")).unwrap();
-    let mut login = at_the_desk(&sandbox, &server);
-    let login = Terminal::run_with_stdout(login.arg("login"), file);
-    login.wait_for("Address: ");
-    login.interrupt();
-    login.finish();
     assert_eq!(opened(&sandbox), [""; 0]);
     assert!(credentials(&sandbox).is_empty());
 
-    // The control: at the desk, the same stand-in is opened.
-    let login = Terminal::run(at_the_desk(&sandbox, &server).arg("login"));
+    // The control: at the desk, the same stand-in is opened. All that a person
+    // reads is on stderr, so stdout may go to a file.
+    let file = fs::File::create(sandbox.root.join("out")).unwrap();
+    let mut login = at_the_desk(&sandbox, &server);
+    let login = Terminal::run_with_stdout(login.arg("login"), file);
     wait_for_the_browser(&sandbox);
     login.interrupt();
     login.finish();
@@ -273,7 +302,7 @@ async fn pasting_asks_again_after_a_wrong_address() {
         "{said}"
     );
     assert!(said.contains("belongs to another sign-in"), "{said}");
-    assert!(said.contains(&format!("as {EMAIL}")), "{said}");
+    assert!(said.contains(&format!("as Ada <{EMAIL}>")), "{said}");
     provider.assert_silent(&said);
 
     // Input that ends without one: exit 3, and what was there stays.
@@ -297,6 +326,10 @@ async fn a_code_is_shown_where_the_provider_has_them() {
     let said = stderr(&out);
     let shown = format!("{}/device\n  WDJB-MJHT\n", provider.state().issuer);
     assert!(said.contains(&shown), "{said}");
+    assert!(
+        said.contains("The code is good for less than a minute."),
+        "{said}"
+    );
     provider.assert_silent(&(said + &stdout(&out)));
 
     // Over SSH nobody has to name it.
@@ -308,21 +341,34 @@ async fn a_code_is_shown_where_the_provider_has_them() {
     assert_eq!(login.finish().0, Some(0));
     assert_eq!(opened(&sandbox), [""; 0]);
 
-    // A provider that has none, and one that has them for other clients: an
-    // address to paste, and a line that says why when a code was asked for or
-    // expected.
+    // A provider that has none, and one that has them for other clients: at a
+    // terminal an address to paste, and a line that says why. Without one nobody
+    // can paste, and the command ends though its input stays open.
     for (offers, refuses, why) in [
         (false, false, "does not offer signing in with a code"),
         (true, true, "this client may not sign in with a code"),
     ] {
         provider.state().offers_codes = offers;
         provider.state().refuses_codes = refuses;
-        let mut cmd = sandbox.parcel(&server);
-        let out = pasting(&provider, cmd.args(["login", "--device", "--yes"]), |a| {
-            vec![a]
-        });
-        assert_code(&out, 0);
-        assert!(stderr(&out).contains(why), "{}", stderr(&out));
+        let args = ["login", "--device", "--yes"];
+        let mut login = Terminal::run(at_the_desk(&sandbox, &server).args(args));
+        let screen = login.wait_for("Address: ");
+        assert!(screen.contains(why), "{screen}");
+        let authorize = screen.lines().find(|l| l.contains("/authorize?")).unwrap();
+        login.type_line(&provider.browse(authorize.trim()));
+        let (code, screen) = login.finish();
+        assert_eq!(code, Some(0), "{screen}");
+
+        let mut agent = sandbox.parcel(&server);
+        let (code, said) = finish_with_open_input(agent.args(args));
+        assert_eq!(code, Some(3), "{said}");
+        let help = "run `parcel login --no-browser` in a terminal";
+        assert!(said.contains(why) && said.contains(help), "{said}");
+        assert!(!said.contains("/authorize?"), "{said}");
+        // One of several has to be named again.
+        let (_, said) = finish_with_open_input(agent.args(["--provider", "test"]));
+        let help = "run `parcel login --provider test --no-browser` in a terminal";
+        assert!(said.contains(help), "{said}");
     }
 }
 
@@ -423,6 +469,66 @@ async fn servers_that_have_no_sign_in_say_so() {
         "error: this server doesn't offer command-line sign-in\n"
     );
     assert_eq!(provider.state().asked, [""; 0]);
+}
+
+/// Whatever stops a login after the provider has said yes, the new sign-in is
+/// ended there: nobody holds it any more.
+#[tokio::test]
+async fn a_sign_in_that_is_not_kept_is_ended() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    let not_text = &b"y\xff"[..];
+    for (n, answer) in [&b"n"[..], b"", b"\x04", not_text].iter().enumerate() {
+        let mut cmd = sandbox.parcel(&server);
+        let mut login = Terminal::run(cmd.args(["login", "--no-browser"]));
+        let screen = login.wait_for("Address: ");
+        let authorize = screen.lines().find(|l| l.contains("/authorize?")).unwrap();
+        login.type_line(&provider.browse(authorize.trim()));
+        login.wait_for(QUESTION);
+        login.type_bytes(answer);
+        let (code, screen) = login.finish();
+        assert_eq!(code, Some(3), "{answer:?}: {screen}");
+        assert!(screen.contains("the login was cancelled"), "{screen}");
+        assert_eq!(provider.state().revoked.len(), n + 1, "{answer:?}");
+    }
+    assert_eq!(asked_of_parcel(&provider).await, []);
+
+    // A server that doesn't take it. Only a 401 is about signing in, and a 404
+    // is not the exit 4 of a parcel that doesn't exist.
+    for (n, (status, exit)) in [(401, 3), (404, 1), (503, 1)].into_iter().enumerate() {
+        provider.state().me_answer = Some((status, error_body("not you", "x")));
+        let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
+        assert_code(&out, exit);
+        let said = stderr(&out);
+        assert!(
+            said.contains("did not take this sign-in: not you"),
+            "{said}"
+        );
+        assert_eq!(provider.state().revoked.len(), n + 5, "{status}");
+    }
+    assert!(credentials(&sandbox).is_empty());
+}
+
+/// `parcel login --device --yes 2>&1 | head`: whoever read the code may have
+/// stopped reading when the sign-in arrives.
+#[tokio::test]
+async fn a_login_is_kept_when_nobody_reads_any_more() {
+    use std::io::{BufRead, BufReader};
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    provider.state().offers_codes = true;
+    provider.state().holds_codes = true;
+    let mut cmd = sandbox.parcel(&server);
+    let cmd = cmd.args(["login", "--device", "--yes"]);
+    let cmd = cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    assert!(lines.any(|line| line.unwrap().contains("Waiting for you")));
+    drop(lines);
+    assert!(credentials(&sandbox).is_empty(), "not signed in yet");
+    provider.state().holds_codes = false;
+    assert_eq!(wait_a_while(&mut child).code(), Some(0));
+    assert_code(&run(sandbox.parcel(&server).arg("whoami")), 0);
 }
 
 /// A login that can't be written down is ended, and what was there stays.

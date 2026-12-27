@@ -61,6 +61,11 @@ impl SignIn {
         &self.http
     }
 
+    /// What to type to sign in here.
+    pub fn login_command(&self) -> &str {
+        &self.login_command
+    }
+
     /// Whose sign-in is stored, and where it was made. Reads the file only.
     pub fn details(&self) -> Result<Option<LoginDetails>> {
         self.session.login().map_err(|e| self.error(e.into()))

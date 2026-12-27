@@ -85,7 +85,12 @@ impl Terminal {
     }
 
     pub fn type_line(&mut self, line: &str) {
-        writeln!(self.keyboard, "{line}").unwrap();
+        self.type_bytes(line.as_bytes());
+    }
+
+    /// [`Terminal::type_line`], for a line that is no text.
+    pub fn type_bytes(&mut self, line: &[u8]) {
+        self.keyboard.write_all(&[line, b"\n"].concat()).unwrap();
     }
 
     /// Ctrl-C, as the terminal would send it.

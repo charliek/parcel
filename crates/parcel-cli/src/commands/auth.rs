@@ -1,6 +1,6 @@
 //! `login`, `logout`, `whoami`, `handle`.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
@@ -9,17 +9,17 @@ use parcel_types::{CliSignIn, Me, ServerInfo, UpdateMeRequest};
 use reqwest::Url;
 use serde::Serialize;
 use stridelabs_login::cli::{
-    begin_device, begin_pasted, local_browser, sign_in, Account, CallbackError, ClientConfig,
-    DeviceError, ListenerOptions, LoginDetails, Pages, Replaced, SignInError, SignedIn,
-    SystemOpener,
+    begin_device, begin_pasted, local_browser, sign_in, Account, BrowserOpener, CallbackError,
+    ClientConfig, DeviceError, ListenerOptions, LoginDetails, Pages, Replaced, SignInError,
+    SignedIn, SystemOpener,
 };
 
-use super::{ask, authed_api, can_launch_browser, confirm};
+use super::{ask, authed_api, confirm};
 use crate::cli::{HandleArgs, LoginArgs};
 use crate::client::Api;
-use crate::config::Settings;
+use crate::config::{shell_quoted, Settings};
 use crate::credential::Credential;
-use crate::error::{self, ApiError, CliError};
+use crate::error::{self, ApiError, CliError, EXIT_AUTH, EXIT_ERROR};
 use crate::output::{self, format_size, inline};
 use crate::sign_in::SignIn;
 
@@ -47,10 +47,13 @@ pub fn login(mut settings: Settings, args: &LoginArgs) -> Result<()> {
     }
     let offer = offer(info, args.provider.as_deref())?;
     let config = client_config(offer, &settings.server)?;
-    let way = Way::choose(args, &Here::look())?;
+    let place = Here::look();
+    let way = Way::choose(args, &place)?;
 
     let here = SignIn::of(&settings)?;
-    let signed_in = way.sign_in(&here, &config, args)?;
+    let signed_in = way.sign_in(&here, &config, args, &place)?;
+    // From here on, whatever goes wrong has to end the new sign-in: dropped, it
+    // would live on at the provider with nobody holding it.
     let new = New {
         here: &here,
         issuer: config.issuer(),
@@ -58,11 +61,14 @@ pub fn login(mut settings: Settings, args: &LoginArgs) -> Result<()> {
     };
     let account = describe(&signed_in.account);
     if args.yes {
-        eprintln!("Signed in at {} as {account}.", config.issuer());
+        say(&format!("Signed in at {} as {account}.", config.issuer()));
     } else if !confirm(&format!(
         "Signed in at {} as {account}. Use this account at {server}?",
         config.issuer()
-    ))? {
+    ))
+    // An answer that can't be read is no yes.
+    .unwrap_or(false)
+    {
         new.give_up(signed_in);
         return Err(error::auth("the login was cancelled; nothing was changed"));
     }
@@ -85,6 +91,13 @@ pub fn login(mut settings: Settings, args: &LoginArgs) -> Result<()> {
         profile.token = None;
     })?;
     output::print(&format!("Logged in to {server} as {}\n", inline(&me.email)))
+}
+
+/// Tell the person something while a new sign-in is in hand. `eprintln!` would
+/// end the command there when nobody reads any more (`parcel login … 2>&1 |
+/// head`), and lose the sign-in.
+fn say(message: &str) {
+    let _ = writeln!(std::io::stderr(), "{message}");
 }
 
 /// The provider to sign in at, by what the server says of itself.
@@ -160,9 +173,7 @@ impl Here {
         let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
         Here {
             terminal,
-            browser: terminal
-                && can_launch_browser()
-                && local_browser(|name| std::env::var(name).ok()),
+            browser: terminal && local_browser(|name| std::env::var(name).ok()),
         }
     }
 }
@@ -195,15 +206,27 @@ impl Way {
         })
     }
 
-    fn sign_in(self, here: &SignIn, config: &ClientConfig, args: &LoginArgs) -> Result<SignedIn> {
+    fn sign_in(
+        self,
+        here: &SignIn,
+        config: &ClientConfig,
+        args: &LoginArgs,
+        place: &Here,
+    ) -> Result<SignedIn> {
         let issuer = config.issuer();
         if self == Way::Browser {
-            eprintln!(
-                "Opening your browser to sign in at {issuer}… (Ctrl-C to cancel; if none opens, \
-                 use --no-browser)"
-            );
+            let opener = |url: &str| {
+                SystemOpener.open(url)?;
+                // One that was started can still show nothing.
+                eprintln!(
+                    "Opening your browser to sign in at {issuer}. If none opens, open this \
+                     address on this machine:\n\n  {url}\n\nWaiting for you to sign in (Ctrl-C \
+                     to cancel; for a browser elsewhere, use --no-browser)…"
+                );
+                Ok(())
+            };
             let options = ListenerOptions::new(Pages::new("Parcel"));
-            match here.run(sign_in(here.http(), config, &SystemOpener, &options)) {
+            match here.run(sign_in(here.http(), config, &opener, &options)) {
                 Err(SignInError::Opener(why)) => {
                     eprintln!("note: could not open a browser ({why})");
                 }
@@ -215,9 +238,11 @@ impl Way {
                 Ok(pending) => {
                     eprintln!(
                         "To sign in, open this address in any browser and type the code:\n\n  \
-                         {}\n  {}\n\nWaiting for you to approve it (Ctrl-C to cancel)…",
+                         {}\n  {}\n\nThe code is good for {}. Waiting for you to approve it \
+                         (Ctrl-C to cancel)…",
                         pending.verification_uri(),
-                        pending.user_code()
+                        pending.user_code(),
+                        minutes(pending.expires_in())
                     );
                     return here
                         .run(pending.wait())
@@ -225,6 +250,21 @@ impl Way {
                 }
                 // Nobody asked for a code, so nobody misses it.
                 Err(DeviceError::NotOffered) if !args.device => {}
+                // Nobody is there to paste, and an agent's stdin may stay open
+                // for ever: say what helps, and don't wait.
+                Err(why @ (DeviceError::NotOffered | DeviceError::ClientNotAllowed))
+                    if !place.terminal =>
+                {
+                    let provider = args.provider.as_ref().map(|id| {
+                        // Without it the advice would end at "several providers".
+                        format!(" --provider {}", shell_quoted(id))
+                    });
+                    return Err(error::auth(format!(
+                        "{why} ({issuer}): run `{}{} --no-browser` in a terminal yourself",
+                        here.login_command(),
+                        provider.unwrap_or_default()
+                    )));
+                }
                 Err(why @ (DeviceError::NotOffered | DeviceError::ClientNotAllowed)) => {
                     eprintln!("note: {why} ({issuer}): paste an address instead");
                 }
@@ -275,17 +315,17 @@ struct New<'a> {
 impl New<'_> {
     fn give_up(&self, signed_in: SignedIn) {
         if !self.revokes_one {
-            eprintln!(
+            say(&format!(
                 "note: the new sign-in was not kept. Ending it at {} could end your others there, \
                  so it is left to run out",
                 self.issuer
-            );
+            ));
         } else if let Err(why) = self.here.discard(signed_in) {
-            eprintln!(
+            say(&format!(
                 "note: the new sign-in was not kept, and could not be ended at {} ({why}); it runs \
                  out by itself",
                 self.issuer
-            );
+            ));
         }
     }
 
@@ -304,19 +344,19 @@ impl New<'_> {
         };
         if let Err(why) = self.here.adopt(signed_in, how) {
             if !revoke {
-                eprintln!(
+                say(&format!(
                     "note: the new sign-in was not ended at {}; it is left to run out",
                     self.issuer
-                );
+                ));
             }
             return Err(why);
         }
         if let Some(old) = replaced.filter(|_| !revoke) {
-            eprintln!(
+            say(&format!(
                 "note: the login this one replaces was not ended at {}, since that could end \
                  others; it is left to run out",
                 old.config.issuer()
-            );
+            ));
         }
         Ok(())
     }
@@ -337,8 +377,12 @@ fn may_end_the_replaced(info: &ServerInfo, replaced: Option<&str>) -> bool {
 fn not_taken(server: &str, err: anyhow::Error) -> anyhow::Error {
     match err.downcast_ref::<ApiError>() {
         Some(answer) => CliError {
-            // Whatever it is, nobody is logged in by this.
-            code: answer.exit_code(),
+            // Nobody is logged in by this, and nothing that was named is missing:
+            // a 404 is not exit 4 here.
+            code: match answer.exit_code() {
+                EXIT_AUTH => EXIT_AUTH,
+                _ => EXIT_ERROR,
+            },
             message: format!("{server} did not take this sign-in: {answer}; nothing was changed"),
         }
         .into(),
@@ -346,10 +390,23 @@ fn not_taken(server: &str, err: anyhow::Error) -> anyhow::Error {
     }
 }
 
-/// An account as one line shows it; the crate has cleaned its words.
-fn describe(account: &Account) -> &str {
-    let name = account.email.as_ref().or(account.name.as_ref());
-    name.unwrap_or(&account.subject)
+/// An account as one line shows it, with the name too: two accounts of one
+/// person may differ in only one of them. The crate has cleaned the words.
+fn describe(account: &Account) -> String {
+    match (&account.name, &account.email) {
+        (Some(name), Some(email)) if name != email => format!("{name} <{email}>"),
+        (_, Some(one)) | (Some(one), None) => one.clone(),
+        (None, None) => account.subject.clone(),
+    }
+}
+
+/// How long a code is good for, as a person reads it.
+fn minutes(left: Duration) -> String {
+    match left.as_secs() {
+        0..60 => "less than a minute".into(),
+        60 => "a minute".into(),
+        seconds => format!("{} minutes", seconds.div_ceil(60)),
+    }
 }
 
 /// Tokens are bearer credentials; say so when one is about to cross a
@@ -520,6 +577,36 @@ mod tests {
             choose(&["--yes", "--no-browser"], false, false),
             Ok(Way::Paste)
         );
+    }
+
+    #[test]
+    fn an_account_is_shown_with_all_that_is_known_of_it() {
+        let shown = |name: Option<&str>, email: Option<&str>| {
+            describe(&Account {
+                subject: "u-1".into(),
+                email: email.map(String::from),
+                name: name.map(String::from),
+            })
+        };
+        let ada = Some("ada@example.com");
+        assert_eq!(shown(Some("Ada"), ada), "Ada <ada@example.com>");
+        assert_eq!(shown(ada, ada), "ada@example.com");
+        assert_eq!(shown(None, ada), "ada@example.com");
+        assert_eq!(shown(Some("Ada"), None), "Ada");
+        assert_eq!(shown(None, None), "u-1");
+    }
+
+    #[test]
+    fn the_life_of_a_code_is_in_whole_minutes() {
+        for (seconds, said) in [
+            (0, "less than a minute"),
+            (59, "less than a minute"),
+            (60, "a minute"),
+            (61, "2 minutes"),
+            (599, "10 minutes"),
+        ] {
+            assert_eq!(minutes(Duration::from_secs(seconds)), said);
+        }
     }
 
     fn cli(resource: Option<&str>) -> CliSignIn {

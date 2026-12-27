@@ -32,6 +32,8 @@ pub struct State {
     /// Whether it lists the device grant, and whether it lets this client use it.
     pub offers_codes: bool,
     pub refuses_codes: bool,
+    /// Whether the person has yet to approve a code. If not, they do at once.
+    pub holds_codes: bool,
     /// Whether it knows the server as a `resource`. If not, it refuses one that
     /// is named, and like slauth gives a token when none is.
     pub knows_resource: bool,
@@ -81,6 +83,7 @@ impl State {
         self.refresh.push(refresh.clone());
         let claims = json!({
             "iss": self.issuer, "aud": "parcel-cli", "sub": "u-1", "email": EMAIL,
+            "name": "Ada",
             "iat": now, "exp": now + 300, "auth_time": now, "nonce": nonce,
         });
         let id_token = format!("e30.{}.sig", URL_SAFE_NO_PAD.encode(claims.to_string()));
@@ -117,7 +120,7 @@ impl State {
                 Some(asked) => self.tokens(Some(&asked["nonce"])),
                 None => refuse("invalid_grant"),
             },
-            // The person approves at once.
+            _ if self.holds_codes => refuse("authorization_pending"),
             _ => self.tokens(None),
         }
     }
@@ -142,6 +145,7 @@ impl Provider {
             issuer: server.uri(),
             offers_codes: false,
             refuses_codes: false,
+            holds_codes: false,
             knows_resource: true,
             life: 900,
             token_answer: None,

@@ -153,7 +153,8 @@ def test_each_way_ends_in_a_working_login(
             assert f"{two.tenants[provider].issuer}/activate" in terminal.screen
             two.approve_code(code, email)
         terminal.wait_for(QUESTION)
-        assert f"as {email}. " in terminal.screen
+        name = two._identity(provider, email)["name"]
+        assert f"as {name} <{email}>. " in terminal.screen
         assert cli.credentials() == [], "nothing is stored before the answer"
         terminal.type("y")
         assert terminal.finish() == 0, terminal.screen
