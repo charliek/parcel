@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## v2026.12.27
+
+### Rollout notes
+- No migration.
+- The frame setting goes live in production: `EMBED_ORIGINS` in
+  `deploy/env.production` names `https://falconer.stridelabs.ai`, the one app
+  besides Parcel that may show a parcel in a frame.
+- Reload every Parcel tab that was open before the deploy.
+- The way back is to move traffic to `parcel-00014-x69` (`v2026.12.25`). Doing
+  so has never been rehearsed in production (deploy/README.md, "Rollback").
 
 **Upgrading a Parcel with more than one sign-in provider:** each provider after
 the first in `AUTH_PROVIDERS` now has a callback address of its own. Before
@@ -11,13 +20,15 @@ With one provider nothing changes. Somebody who is in the middle of signing in a
 a further provider during the upgrade starts again; nobody is signed out.
 
 **Upgrading the command line: run `parcel login` once on each machine.** Until
-then its commands stop with exit 3 and say so: the API token an older `parcel`
-saved is no longer used. The server has to offer the new sign-in first (below).
+then a command that needs you signed in stops with exit 3 and says so, unless
+`PARCEL_TOKEN` is set: the API token an older `parcel` saved is no longer used.
+The server has to offer the new sign-in first (below).
 
 ### Added
 - Other apps can show parcels in a frame. `PARCEL_EMBED_ORIGINS` names them by
-  their exact origins; unset, as it is after upgrading, nothing changes. A named app
-  on the same site frames `/embed` and the parcel's own address, and the person sees
+  their exact origins (https, or in development `http://` at `localhost` or
+  `127.0.0.1`); unset, as it is after upgrading, nothing changes. A named app on the
+  same site frames `/embed` and the parcel's own address, and the person sees
   what they may see in Parcel, a page that saves its data included. Comments stay in
   Parcel's own viewer. See deploy/README.md, "Parcels in another app".
 - `parcel login` signs in at the server's sign-in provider: in the browser on
@@ -29,7 +40,10 @@ saved is no longer used. The server has to offer the new sign-in first (below).
 - The command line can sign in at the sign-in provider itself. Per provider,
   `AUTH_<ID>_CLI_CLIENT_ID` (a public client of its own there) and
   `AUTH_<ID>_CLI_AUDIENCE` turn it on, and the API then takes that client's access
-  tokens beside `pcl_` tokens: `parcel:read` to read, `parcel:write` for the rest.
+  tokens beside `pcl_` tokens: `parcel:read` to read, `parcel:write` to change
+  things. They can't make a `pcl_` token or approve another command line's login.
+  Where a provider's tokens carry no email address, or its addresses aren't trusted
+  (`AUTH_<ID>_TRUST_EMAIL`), somebody new to Parcel signs in on the web once first.
   `AUTH_<ID>_CLI_SCOPES` and `AUTH_<ID>_CLI_REVOKES_ONE` have defaults. Unset, as
   they are after upgrading, nothing changes for command lines released before this
   one, `parcel login` included; they keep working either way. The
@@ -39,7 +53,7 @@ saved is no longer used. The server has to offer the new sign-in first (below).
 - `GET /api/v1/info` has `cli` on each provider with that set up, and the feature
   `cli-sign-in`.
 - The server logs `old token used`, with the token's id and the caller's user
-  agent, each time a `pcl_` token is used, on the API and at `/mcp`.
+  agent, each time a `pcl_` token is accepted, on the API and at `/mcp`.
 - The production and local service settings turn command-line sign-in on at
   slauth (`parcel-cli`, audience `parcel`).
 - The post-deploy smoke signs in as `parcel-cli` too (`signin.cli`), and in
@@ -96,7 +110,8 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   unless `--yes` comes with `--device` or `--no-browser`. There, `--device` ends
   the same way where the provider has no codes, and doesn't go on to pasting.
 - `parcel logout` ends the login at the sign-in provider. When that can't be
-  reached it says so and still forgets the login here.
+  reached it says so and still forgets the login here. An API token that an older
+  `parcel` saved is removed but, unlike before, not revoked.
 - `parcel config show` has a `login` line, with the account and where it signed
   in, in the place of `token`.
 - The command line follows a redirect only within the server's own address. With a
