@@ -20,3 +20,11 @@
 # not a silent deletion.
 extends:
   - spectral:oas
+
+overrides:
+  # Never answers anything but a 401: it is where a command line from before 0.3
+  # begins its login, and tells it to update.
+  - files:
+      - "**/openapi.json#/paths/~1api~1v1~1cli~1device/post"
+    rules:
+      operation-success-response: off

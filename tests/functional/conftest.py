@@ -14,8 +14,7 @@ One session-scoped ``parcel-server`` process runs against:
 People sign in the way a browser does: ``/auth/login`` → the provider's
 ``/authorize`` → ``/auth/callback``, redirects followed by hand (see
 :func:`sign_in`). The CLI's bearer token is an access token the ``test``
-provider issued to its command-line client (:meth:`Browser.cli_token`); released
-CLIs hold a ``pcl_`` token (:meth:`Browser.token`), which works beside it.
+provider issued to its command-line client (:meth:`Browser.cli_token`).
 
 The app origin is ``http://localhost:<port>`` and the content origin is
 ``http://127.0.0.1:<port>``: the same listener, told apart by ``Host``, which
@@ -58,9 +57,9 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug"
 SERVER_BIN = TARGET / "parcel-server"
 CLI_BIN = TARGET / "parcel"
-# The released CLIs the server must keep working for (each built once, cached):
-# the last 0.1, and the two newest 0.2.
-LEGACY_CLI_TAGS = ("v0.1.2", "v0.2.2", "v0.2.3")
+# The released CLIs from before the sign-in at a provider that may still be in
+# use, which the server has to tell what to do (each built once, cached).
+LEGACY_CLI_TAGS = ("v0.2.2", "v0.2.3")
 LEGACY_CLI_DIR = ROOT / "target" / "legacy-cli"
 PG_ADMIN_URL = os.environ.get(
     "PARCEL_FUNCTIONAL_PG_ADMIN", "postgres://postgres:localdev@localhost:5439/postgres"
@@ -73,7 +72,8 @@ KID = "functional-oidc-key"
 LOCAL_CLIENT_KEY = ROOT / "dev" / "slauth" / "parcel-client-key.pem"
 LOCAL_CLIENT_KID = "6j887ls5AY8Kc2y344UQuxC7x-dJjhjxObRZIRbqNqg"
 SIGNING_KEY = "functional-test-signing-key-0123456789abcdef"
-TOKEN_LOGIN_MAX_AGE_DAYS = 30
+#: What such a CLI holds: a token parcel once made. None is accepted any more.
+OLD_TOKEN = "pcl_" + "x" * 32
 
 
 def _free_port() -> int:
@@ -822,12 +822,6 @@ class Browser(httpx.Client):
         self.email = email
         self.landed: str | None = None
 
-    def token(self, name: str = "functional") -> str:
-        """Mint a ``pcl_`` API token for this person, as the web Tokens page does."""
-        created = self.post("/api/v1/tokens", json={"name": name})
-        assert created.status_code == 201, created.text
-        return created.json()["secret"]
-
     def cli_token(self, scope: str = "openid parcel:read parcel:write", **claims) -> str:
         """The access token this person's command line gets at the provider."""
         return self.server.idp.access_token(self.email, scope, **claims)
@@ -953,7 +947,6 @@ def _start_server(
         "PARCEL_CONTENT_SIGNING_KEY": SIGNING_KEY,
         "AUTH_MODE": "oidc",
         "AUTH_PROVIDERS": ",".join(t.id for t in idp.tenants.values()),
-        "PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS": str(TOKEN_LOGIN_MAX_AGE_DAYS),
         "BLOB_BACKEND": "gcs",
         "GCS_BUCKET": bucket,
         "GCS_PREFIX": "functional",
@@ -1088,12 +1081,6 @@ def api(owner: Browser) -> Browser:
 def user(owner: Browser) -> str:
     """The owner's bearer token: the provider's access token for the CLI."""
     return owner.cli_token()
-
-
-@pytest.fixture
-def old_token(owner: Browser) -> str:
-    """A ``pcl_`` token for the owner (what a released CLI holds after `parcel login`)."""
-    return owner.token("cli")
 
 
 @pytest.fixture

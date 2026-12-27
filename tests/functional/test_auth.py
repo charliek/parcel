@@ -1,16 +1,17 @@
-"""Signing in through OIDC providers, sessions, CSRF, logout and API tokens."""
+"""Signing in through OIDC providers, sessions, CSRF, logout and bearer tokens."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import uuid
 
 import httpx
 
 from conftest import (
     LOCAL_CLIENT_KEY,
     LOCAL_CLIENT_KID,
-    TOKEN_LOGIN_MAX_AGE_DAYS,
+    OLD_TOKEN,
     Browser,
     Server,
     query_of,
@@ -289,11 +290,11 @@ def test_refusals_land_on_the_sign_in_page(server: Server):
         if profile:
             server.idp.profile(address, provider, **profile)
         with Browser(server, address) as browser:
-            answer = server.begin_sign_in(browser, address, provider, return_to="/tokens")
+            answer = server.begin_sign_in(browser, address, provider, return_to="/account")
             assert "parcel_session" not in browser.cookies
             assert browser.me().status_code == 401
             location = query_of(answer.headers["location"])
-            assert location.get("return_to") == "/tokens", answer.headers["location"]
+            assert location.get("return_to") == "/account", answer.headers["location"]
             return signin_error(answer)
 
     # corp signs in only corp.example addresses.
@@ -326,27 +327,27 @@ def test_refusals_land_on_the_sign_in_page(server: Server):
 def test_cookie_writes_need_the_apps_origin(server: Server, owner: Browser):
     # The owner's browser sends Origin; a page elsewhere riding the cookie
     # can't make one (or makes the wrong one).
-    assert owner.post("/api/v1/tokens", json={"name": "ok"}).status_code == 201
+    mine = f"mine-{uuid.uuid4().hex[:8]}"
+    assert owner.patch("/api/v1/me", json={"handle": mine}).status_code == 200
     with httpx.Client(base_url=server.app_url, cookies=owner.cookies) as no_origin:
-        refused = no_origin.post("/api/v1/tokens", json={"name": "csrf"})
+        refused = no_origin.patch("/api/v1/me", json={"handle": f"{mine}-csrf"})
         assert refused.status_code == 403
         assert refused.json()["error"]["message"] == "cross-origin request refused"
         assert no_origin.get("/api/v1/me").status_code == 200  # reads don't need it
-    wrong = owner.post(
-        "/api/v1/tokens", json={"name": "csrf"}, headers={"Origin": "http://evil.example"}
+    wrong = owner.patch(
+        "/api/v1/me", json={"handle": f"{mine}-csrf"}, headers={"Origin": "http://evil.example"}
     )
     assert wrong.status_code == 403
     # A cross-site request never counts as signed in, even to read.
     assert owner.get("/api/v1/me", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 401
     assert owner.get("/api/v1/me", headers={"Sec-Fetch-Site": "same-site"}).status_code == 401
     assert owner.get("/api/v1/me", headers={"Sec-Fetch-Site": "same-origin"}).status_code == 200
-    names = [t["name"] for t in owner.get("/api/v1/tokens").json()["tokens"]]
-    assert "csrf" not in names
+    assert owner.me().json()["handle"] == mine
 
     # Bearer tokens need no Origin: the CLI and agents aren't browsers.
-    secret = owner.token()
-    with server.client(secret) as agent:
-        assert agent.post("/api/v1/tokens", json={"name": "by-agent"}).status_code == 201
+    with server.client(owner.cli_token()) as agent:
+        renamed = agent.patch("/api/v1/me", json={"handle": f"{mine}-2"})
+        assert renamed.json()["handle"] == f"{mine}-2"
 
 
 def test_an_access_token_for_the_command_line(server: Server, owner: Browser):
@@ -354,12 +355,6 @@ def test_an_access_token_for_the_command_line(server: Server, owner: Browser):
         me = cli.get("/api/v1/me")
         assert me.status_code == 200, me.text
         assert me.json()["id"] == owner.me().json()["id"], "the person who signs in on the web"
-        # It makes nothing that would outlive it.
-        assert cli.post("/api/v1/tokens", json={"name": "lasting"}).status_code == 403
-        started = cli.post("/api/v1/cli/device", json={"client_name": "x"}).json()
-        approve = f"/api/v1/cli/device/{started['user_code']}/approve"
-        assert cli.post(approve).status_code == 403
-    assert owner.get("/api/v1/tokens").json()["tokens"] == []
 
     with server.client(owner.cli_token("openid parcel:read")) as reader:
         assert reader.get("/api/v1/parcels").status_code == 200
@@ -397,21 +392,12 @@ def test_other_provider_tokens_are_no_api_credential(server: Server, owner: Brow
     with server.client(id_token) as jwt_bearer:
         refused = jwt_bearer.get("/api/v1/me")
     assert refused.status_code == 401
-    assert "pcl_" in refused.json()["error"]["message"]
-    with server.client("pcl_" + "x" * 32) as forged:
-        assert forged.get("/api/v1/me").status_code == 401
-
-
-def test_an_old_tokens_use_is_logged(server: Server, owner: Browser):
-    secret = owner.token()
-    [token] = owner.get("/api/v1/tokens").json()["tokens"]
-    with server.client(secret) as agent:
-        agent.headers["User-Agent"] = "old-agent/1.0"
-        assert agent.get("/api/v1/me").status_code == 200
-    log = server.log_path.read_text()
-    [line] = [l for l in log.splitlines() if "old token used" in l and token["id"] in l]
-    assert "old-agent/1.0" in line, line
-    assert secret not in log
+    assert "sign in with `parcel login`" in refused.json()["error"]["message"]
+    # What parcel once made itself is none either, and its holder needs a new CLI.
+    with server.client(OLD_TOKEN) as old:
+        refused = old.get("/api/v1/me")
+    assert refused.status_code == 401
+    assert refused.json()["error"]["message"].startswith("this parcel is too old")
 
 
 def test_logout_and_logout_everywhere(server: Server):
@@ -448,31 +434,15 @@ def test_logout_and_logout_everywhere(server: Server):
         browser.close()
 
 
-def test_tokens_pause_without_a_recent_web_sign_in(server: Server, people):
-    person = people("Pat Paused")
-    secret = person.token()
-    with server.client(secret) as agent:
+def test_a_disabled_account_is_out_at_once(server: Server, people):
+    person = people("Dee Disabled")
+    with server.client(person.cli_token()) as agent:
         assert agent.get("/api/v1/me").status_code == 200
-
-        server.sql(
-            "UPDATE users SET last_login_at = now() - interval "
-            f"'{TOKEN_LOGIN_MAX_AGE_DAYS + 1} days' WHERE email = '{person.email}'"
-        )
-        paused = agent.get("/api/v1/me")
-        assert paused.status_code == 401
-        message = paused.json()["error"]["message"]
-        assert message.startswith("this token is paused: sign in to Parcel on the web")
-        assert server.app_url in message and f"every {TOKEN_LOGIN_MAX_AGE_DAYS} days" in message
-        # The web session isn't affected: signing in is how it's fixed.
-        assert person.me().status_code == 200
-
-        server.sign_in(person.email, browser=person)
-        assert agent.get("/api/v1/me").status_code == 200, "a web sign-in un-pauses it"
-
-        # An operator disabling the account stops sessions and tokens at once,
-        # and a new sign-in too.
+        # What an operator does. It stops sessions and tokens, and a new sign-in too.
         server.sql(f"UPDATE users SET disabled_at = now() WHERE email = '{person.email}'")
-        assert agent.get("/api/v1/me").status_code == 401
+        refused = agent.get("/api/v1/me")
+        assert refused.status_code == 403
+        assert refused.json()["error"]["message"] == "this account is disabled"
         assert person.me().status_code == 401
         with Browser(server, person.email) as fresh:
             assert signin_error(server.begin_sign_in(fresh, person.email)) == "disabled"

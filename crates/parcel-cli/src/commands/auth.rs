@@ -431,8 +431,8 @@ pub fn logout(mut settings: Settings) -> Result<()> {
     if old_token {
         settings.update_profile(|profile| profile.token = None)?;
         eprintln!(
-            "note: removed the API token an older parcel saved in {}. It is not revoked: do that \
-             in the web app",
+            "note: removed the API token an older parcel saved in {}. It was not revoked: if \
+             its server still accepts such tokens, do that on the web app's Tokens page",
             settings.store.path().display()
         );
     }

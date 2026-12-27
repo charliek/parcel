@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+**Upgrading a server to the release without `pcl_` tokens:** it takes none of the
+API tokens Parcel made itself, and `parcel` before 0.3 can't sign in to it. Those
+command lines, and scripts with such a token, are told to update and stop with exit
+3; a connector that sent one to `/mcp` has to sign in. Before you deploy it:
+
+- Run the release that has command-line sign-in, with `AUTH_<ID>_CLI_CLIENT_ID` and
+  `AUTH_<ID>_CLI_AUDIENCE` set for each provider. The people of a provider without
+  them have no command line afterwards. If no provider has them, the server warns
+  as it starts.
+- Have everybody update the command line and run `parcel login`, and take `pcl_`
+  tokens out of `PARCEL_TOKEN`. `deploy/README.md` says how to find who still uses
+  one.
+
+`PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS` is gone; one still set is ignored. There is no
+migration: the tables of the old tokens and logins stay for now, unused. To go back,
+deploy the release before again, and the old tokens work as they did (not once slauth
+signs with ML-DSA-44, below).
+
 **Upgrading a Parcel with more than one sign-in provider:** each provider after
 the first in `AUTH_PROVIDERS` now has a callback address of its own. Before
 upgrading, register `https://<app domain>/auth/callback/<id>` at each of them,
@@ -13,6 +31,18 @@ a further provider during the upgrade starts again; nobody is signed out.
 **Upgrading the command line: run `parcel login` once on each machine.** Until
 then its commands stop with exit 3 and say so: the API token an older `parcel`
 saved is no longer used. The server has to offer the new sign-in first (below).
+
+### Removed
+- Parcel's own API tokens (`pcl_…`) and device login: the `/api/v1/tokens` and
+  `/api/v1/cli/device/…` routes, and such a token as a credential at the API and at
+  `/mcp`. `POST /api/v1/cli/device` stays, deprecated, and always answers 401 with
+  advice to update. What other entries say about using, revoking or logging these
+  tokens is about servers from before this.
+- The web app's Tokens page, now the Account page (`/account`): who is signed in, and
+  "Sign out everywhere". The device approval page is gone too; old links to it and to
+  `/tokens` go to `/cli` and `/account`.
+- The post-deploy smoke's check of a `pcl_` token (`pat.me`). A `token` left in
+  `smoke-users.toml` is unused.
 
 ### Added
 - `parcel login` signs in at the server's sign-in provider: in the browser on
@@ -48,9 +78,6 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   `docker compose rm -sf keycloak`.
 
 ### Changes
-- The web app's Tokens page is now the Account page (`/account`): who is signed
-  in, and "Sign out everywhere". The device approval page is gone; old links to it
-  and to `/tokens` go to `/cli` and `/account`.
 - The command line refuses a server address with a user name or password in it, and
   its "run `parcel login`" advice names the server where a plain one would sign in
   somewhere else.
@@ -95,8 +122,6 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   a user name.
 - Sign-in: a provider that goes away in the middle of one now gives "The sign-in
   provider is unavailable", not "Sign-in didn't complete".
-- The post-deploy smoke no longer makes or checks a `pcl_` token (`pat.me`). A
-  `token` left in `smoke-users.toml` is unused.
 - The post-deploy smoke is on kit version 6. Its deployment records, locks,
   incidents and summaries are in `~/.local/state/slsmoke/parcel/`, outside every
   checkout, so a worktree session can record a deploy. `/deploy_app` records a

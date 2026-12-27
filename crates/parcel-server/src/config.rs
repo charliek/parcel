@@ -225,9 +225,6 @@ pub struct Config {
     pub providers: Vec<ProviderConfig>,
     /// How long a web session lasts before the provider is asked again.
     pub session_ttl: Duration,
-    /// API tokens stop working when their owner's last web sign-in is older
-    /// than this; `None` = never.
-    pub token_login_max_age: Option<Duration>,
     /// Whether parcels may be public. When false, stored `public` parcels
     /// behave and report as `internal`.
     pub allow_public: bool,
@@ -315,7 +312,6 @@ impl Default for Config {
                 cli: None,
             }],
             session_ttl: Duration::from_secs(7 * 24 * 3600),
-            token_login_max_age: Some(Duration::from_secs(30 * 24 * 3600)),
             allow_public: true,
             blob_backend: BlobBackend::Fs {
                 root: "./data/blobs".into(),
@@ -444,11 +440,6 @@ impl Config {
         }
         let app_origin = parse_origin(&env, "PARCEL_APP_ORIGIN", &d.app_origin, &mut errs);
         let providers = parse_providers(&env, app_env, auth_mode, &app_origin, &mut errs);
-        let token_login_max_age_days: u64 = env.parse(
-            "PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS",
-            d.token_login_max_age.map_or(0, |a| a.as_secs() / 86400),
-            &mut errs,
-        );
 
         // Cloud Run injects PORT; an explicit BIND_ADDR wins over it.
         let bind_addr = match (env.get("BIND_ADDR"), env.get("PORT")) {
@@ -577,8 +568,6 @@ impl Config {
                 d.session_ttl.as_secs(),
                 &mut errs,
             )),
-            token_login_max_age: (token_login_max_age_days > 0)
-                .then(|| Duration::from_secs(token_login_max_age_days.saturating_mul(86400))),
             allow_public: env.parse("PARCEL_ALLOW_PUBLIC", d.allow_public, &mut errs),
             blob_backend,
             blob_cache_max_bytes: env.parse(
@@ -1455,7 +1444,9 @@ NsudtpACJsGQkwrNEb6vZKa+aGtS0iDhU6Do9jv8fLjlmnpUBDUJa3kI\n\
             ("AUTH_KEYCLOAK_ISSUER", "https://kc.acme.eu/realms/acme"),
             ("AUTH_KEYCLOAK_CLIENT_ID", "parcel"),
             ("PARCEL_ALLOW_PUBLIC", "false"),
-            ("PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS", "0"),
+            // Gone, but still set where parcel was upgraded: not read, so
+            // not refused either.
+            ("PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS", "a month"),
         ])
         .unwrap();
         let ids: Vec<&str> = c.providers.iter().map(|p| p.id.as_str()).collect();
@@ -1482,7 +1473,6 @@ NsudtpACJsGQkwrNEb6vZKa+aGtS0iDhU6Do9jv8fLjlmnpUBDUJa3kI\n\
             "keycloak takes any domain"
         );
         assert!(!c.allow_public);
-        assert_eq!(c.token_login_max_age, None);
     }
 
     #[test]

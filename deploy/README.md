@@ -200,21 +200,35 @@ The server release after that ends `pcl_` tokens (below).
 
 ### The release that ends `pcl_` tokens
 
-It takes no `pcl_` token any more, so deploying it ends every one of them.
-Before the deploy:
+It takes no `pcl_` token any more, so deploying it ends every one of them. An older
+command line, or a script with such a token, is told to update (exit 3). A `pcl_`
+token at `/mcp` gets the usual 401, and the connector has to sign in. Signing in
+with the new command line isn't proof that nothing else holds one, so before the
+deploy, in this order:
 
-1. Look in the log for `old token used`, which the release before writes, with
-   the token's id and the caller's user agent, each time one is used:
+1. On every machine, with the new command line (0.3.0 or later): `parcel login`,
+   `parcel whoami`, a publish, an update of that parcel, and one command more than
+   15 minutes later, which renews the login for the first time. Unset
+   `PARCEL_TOKEN` where it holds a `pcl_` token.
+2. Note the time when the last machine has done that.
+3. Only then look in the log, from that time on, for `old token used`. The release
+   before writes it, with the token's id and the caller's user agent, each time one
+   is used:
 
    ```bash
-   gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND "old token used"' \
-     --project projects-413401 --freshness=30d --limit=1000
+   gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND "old token used" AND timestamp>="2026-01-31T18:00:00Z"' \
+     --project projects-413401
    ```
 
-   That release's own smoke uses one (user agent `slsmoke/…`), so those lines
-   are expected. Any other is somebody or something still to move.
-2. Make sure everybody has signed in with the new command line (`parcel login`,
-   0.3.0 or later).
+   Put your time (UTC) in the place of that one. Set no `--limit`: the newest lines
+   come first, so it would hide the oldest. A job that hasn't run since then doesn't
+   show up: move the ones you know of by hand.
+4. That release's own smoke uses one (user agent `slsmoke/…`), so those lines are
+   expected. Any other is a machine, a script or a person still to move. Decide
+   about each before you deploy.
+
+A provider without a command-line client leaves its people with no command line;
+with no such provider at all, the server says so in a warning as it starts.
 
 Rolling back to the release before brings the old tokens back, since their
 tables are still there.
@@ -222,8 +236,9 @@ tables are still there.
 ### Going back
 
 - **The server:** move traffic to the previous revision ([Rollback](#rollback)).
-  Web sessions keep working. A CLI that signed in the new way is refused (exit 3)
-  until the server is forward again, and keeps its login; meanwhile the older CLI
+  Web sessions keep working. If that release is from before the command-line
+  sign-in, a CLI that signed in the new way is refused (exit 3) until the server is
+  forward again, and keeps its login; meanwhile the older CLI
   works, after its own `parcel login` if 0.3.0 has signed in on that machine.
   Narrower: unset the two `AUTH_SLAUTH_CLI_*` settings.
 - **The CLI:** install the older version again and run its `parcel login`. This

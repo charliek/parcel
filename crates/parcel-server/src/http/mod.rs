@@ -14,7 +14,6 @@ pub mod sharing;
 pub mod slugs;
 pub mod spa;
 pub mod tags;
-pub mod tokens;
 pub mod version;
 pub mod versions;
 pub mod views;

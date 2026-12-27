@@ -710,10 +710,6 @@ enum Created {
     IdTaken(anyhow::Error),
 }
 
-pub(crate) fn is_unique_violation(e: &anyhow::Error) -> bool {
-    parcels::violated_constraint(e).is_some()
-}
-
 /// What a new version is built from. Built once per publish and consumed
 /// at once, so the size difference between the variants costs nothing.
 #[allow(clippy::large_enum_variant)]

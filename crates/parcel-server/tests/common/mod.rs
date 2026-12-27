@@ -15,6 +15,7 @@
 
 #![allow(dead_code)]
 
+pub mod access;
 pub mod sign_in;
 
 use std::io::Write;
@@ -519,9 +520,10 @@ pub fn token_for(sub: &str, email: &str) -> String {
     format!("{TEST_USER}{sub}:{email}")
 }
 
-/// A person: their stand-in credential and email.
+/// A person: their stand-in credential, provider subject and email.
 pub struct Person {
     pub token: String,
+    pub sub: String,
     pub email: String,
 }
 
@@ -531,6 +533,7 @@ pub fn person(name: &str) -> Person {
     let email = format!("{name}-{sub}@example.com");
     Person {
         token: token_for(&sub, &email),
+        sub,
         email,
     }
 }

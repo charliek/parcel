@@ -216,27 +216,12 @@ def test_limits_and_validation(api: httpx.Client):
     assert traversal.status_code == 400
 
 
-def test_tokens_and_device_login(server: Server, api: httpx.Client):
-    created = api.post("/api/v1/tokens", json={"name": "functional"}).json()
-    secret = created["secret"]
-    with server.client(secret) as via_token:
-        assert via_token.get("/api/v1/me").status_code == 200
-        assert via_token.delete("/api/v1/tokens/current").status_code == 204
-        assert via_token.get("/api/v1/me").status_code == 401
-
-    anonymous = server.client()
-    started = anonymous.post("/api/v1/cli/device", json={"client_name": "functional"}).json()
-    poll = lambda: anonymous.post(  # noqa: E731
-        "/api/v1/cli/device/token", json={"device_code": started["device_code"]}
-    ).json()
-    assert poll()["status"] == "pending"
-    info = api.get(f"/api/v1/cli/device/{started['user_code']}").json()
-    assert info["client_name"] == "functional"
-    assert api.post(f"/api/v1/cli/device/{started['user_code']}/approve").status_code == 204
-    approved = poll()
-    assert approved["status"] == "approved"
-    assert approved["token"].startswith("pcl_")
-    assert poll()["status"] == "expired"
+def test_an_old_login_is_told_to_update(server: Server):
+    with server.client() as anonymous:
+        for body in ({"json": {"client_name": "functional"}}, {"content": b"{"}, {}):
+            refused = anonymous.post("/api/v1/cli/device", **body)
+            assert refused.status_code == 401
+            assert refused.json()["error"]["message"].startswith("this parcel is too old")
 
 
 def test_markdown_entry(server: Server, api: httpx.Client):
@@ -343,17 +328,16 @@ def test_comment_threads_and_permissions(
     assert api.get(f"/api/v1/parcels/{pid}").json()["parcel"]["open_comments"] == 1
     assert [p["open_comments"] for p in api.get("/api/v1/parcels").json()["parcels"]] == [1]
 
-    # The CLI's token and a pcl_ one (agents) comment `via: cli`; numbers never repeat.
-    for number, secret in ((4, api.cli_token()), (5, api.token("agent"))):
-        with server.client(secret) as agent:
-            via_cli = agent.post(base, json={"body": "Fixed in v2", "reply_to": 2}).json()
-        assert (via_cli["replies"][-1]["number"], via_cli["replies"][-1]["via"]) == (number, "cli")
+    # The CLI's token comments `via: cli`; numbers never repeat.
+    with server.client(api.cli_token()) as agent:
+        via_cli = agent.post(base, json={"body": "Fixed in v2", "reply_to": 2}).json()
+    assert (via_cli["replies"][-1]["number"], via_cli["replies"][-1]["via"]) == (4, "cli")
 
     # The owner deletes anyone's comment; a thread takes its replies along.
     assert api.delete(f"{base}/2").status_code == 204
     assert numbers("all") == [1]
     assert api.delete(f"{base}/2").status_code == 404
-    assert api.post(base, json={"body": "next"}).json()["number"] == 6
+    assert api.post(base, json={"body": "next"}).json()["number"] == 5
     anonymous.close()
 
 

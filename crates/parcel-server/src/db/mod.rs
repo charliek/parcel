@@ -15,7 +15,6 @@
 pub mod blobs;
 pub mod comments;
 pub mod data;
-pub mod device;
 pub mod error;
 pub mod handles;
 pub mod parcels;
@@ -24,7 +23,6 @@ pub mod search;
 pub mod shares;
 pub mod slugs;
 pub mod tags;
-pub mod tokens;
 pub mod users;
 
 use std::time::Duration;

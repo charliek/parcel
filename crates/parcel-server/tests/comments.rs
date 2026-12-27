@@ -4,10 +4,9 @@
 mod common;
 
 use axum::http::StatusCode;
+use common::access::{cli_provider, cli_token};
 use common::*;
-use parcel_types::{
-    Comment, CommentList, CommentVia, CreatedToken, ParcelActivity, ParcelDetail, PublishResult,
-};
+use parcel_types::{Comment, CommentList, CommentVia, ParcelActivity, ParcelDetail, PublishResult};
 use serde_json::{json, Value};
 
 async fn publish(app: &TestApp, token: &str, visibility: &str) -> String {
@@ -356,21 +355,11 @@ async fn public_parcels_take_comments_from_signed_in_users() {
 
 #[tokio::test]
 async fn cli_tokens_comment_as_cli_and_activity_tracks_versions() {
-    let app = TestApp::new().await;
-    let jwt = user_token();
+    let app = TestApp::with_config(cli_provider).await;
+    let ada = person("ada");
+    let (jwt, cli) = (ada.token.clone(), cli_token(&app, &ada));
     let id = publish(&app, &jwt, "private").await;
-    let created: CreatedToken = json(
-        app.post_json("/api/v1/tokens", Some(&jwt), &json!({"name": "agent"}))
-            .await,
-    )
-    .await;
-    let reply = comment(
-        &app,
-        &created.secret,
-        &id,
-        json!({"body": "from the agent"}),
-    )
-    .await;
+    let reply = comment(&app, &cli, &id, json!({"body": "from the agent"})).await;
     assert_eq!(reply.via, CommentVia::Cli);
     assert!(reply.author.is_you);
 
@@ -379,7 +368,7 @@ async fn cli_tokens_comment_as_cli_and_activity_tracks_versions() {
         .post_multipart(&format!("/api/v1/parcels/{id}/versions"), Some(&jwt), &form)
         .await;
     expect_status(response, StatusCode::CREATED).await;
-    let polled = activity(&app, Some(&created.secret), &id).await;
+    let polled = activity(&app, Some(&cli), &id).await;
     assert_eq!(polled.current_version, 2);
 
     // New threads default to the current version; older ones keep theirs.

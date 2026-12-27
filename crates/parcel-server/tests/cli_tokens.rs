@@ -10,29 +10,15 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::response::Response;
+use common::access::*;
 use common::sign_in::*;
 use common::*;
 use parcel_server::config::{CliConfig, Config, McpConfig};
-use parcel_types::{
-    Comment, CommentVia, CreatedToken, DataSummary, DevicePollResponse, DeviceStartResponse,
-    DeviceStatus, Me, PublishResult, ServerInfo, TokenList, ViewGrant,
-};
+use parcel_types::{Comment, CommentVia, DataSummary, Me, PublishResult, ServerInfo, ViewGrant};
 use serde_json::{json, Value};
 use stridelabs_auth::test_support::{MlDsaTestKey, TestClaims, TestKey};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-const CLI_CLIENT: &str = "parcel-cli";
-const BOTH: &str = "openid parcel:read parcel:write";
-
-fn cli() -> CliConfig {
-    CliConfig {
-        client_id: CLI_CLIENT.into(),
-        audience: API_RESOURCE.into(),
-        scopes: "openid offline_access parcel:read parcel:write".into(),
-        revokes_one: true,
-    }
-}
 
 /// The mock provider as slauth is set up: trusted to vouch for an email, and
 /// with command-line sign-in.
@@ -42,25 +28,6 @@ async fn cli_app(adjust: impl FnOnce(&mut Config)) -> TestApp {
         adjust(c);
     })
     .await
-}
-
-fn cli_provider(config: &mut Config) {
-    config.providers[0].trust_email = true;
-    config.providers[0].cli = Some(cli());
-}
-
-/// A good token's claims.
-fn claims(issuer: &str, sub: &str) -> TestClaims {
-    TestClaims::new(issuer, API_RESOURCE)
-        .subject(sub)
-        .email(format!("{sub}@example.com"))
-        .claim("client_id", json!(CLI_CLIENT))
-        .claim("scope", json!(BOTH))
-        .expires_in(300)
-}
-
-fn mint(claims: &TestClaims) -> String {
-    TestKey::primary().mint_with_typ(Some("at+jwt"), &claims.build())
 }
 
 fn good(app: &TestApp, sub: &str) -> String {
@@ -769,12 +736,10 @@ fn filled(path: &str) -> String {
     for part in path.split_inclusive('/') {
         let (name, slash) = part.strip_suffix('/').map_or((part, ""), |p| (p, "/"));
         uri += match name {
-            "{id}" if path.contains("/tokens/") => "00000000-0000-0000-0000-000000000000",
             "{id}" => "abcdefghjkmn",
             "{version}" | "{number}" => "1",
             "{email}" => "x@example.com",
             "{path}" => "index.html",
-            "{user_code}" => "BCDF-GHJK",
             "{collection}" | "{key}" => "k",
             other => {
                 assert!(!other.starts_with('{'), "give {other} a value here");
@@ -786,21 +751,30 @@ fn filled(path: &str) -> String {
     uri
 }
 
-/// Every documented route but the three anyone may call, so a new one is in
-/// it. Reading takes `parcel:read` and everything else `parcel:write`, for a
+/// Every documented route that takes a credential, `HEAD` for each `GET` too.
+fn signed_in_routes() -> Vec<(String, String)> {
+    let public: BTreeSet<(String, String)> =
+        [("GET", "/api/v1/info"), ("POST", "/api/v1/cli/device")]
+            .map(|(m, p)| (m.to_string(), p.to_string()))
+            .into();
+    let all = stridelabs_http::openapi::documented_pairs(&parcel_server::openapi::spec());
+    assert!(public.is_subset(&all));
+    let mut routes: Vec<_> = all.difference(&public).cloned().collect();
+    let heads: Vec<_> = routes
+        .iter()
+        .filter(|(m, _)| m == "GET")
+        .map(|(_, p)| ("HEAD".to_string(), p.clone()))
+        .collect();
+    routes.extend(heads);
+    assert!(routes.len() > 40, "{}", routes.len());
+    routes
+}
+
+/// Every documented route but the two that take no credential, so a new one is
+/// in it. Reading takes `parcel:read` and everything else `parcel:write`, for a
 /// route that also answers strangers too.
 #[tokio::test]
 async fn every_signed_in_route_enforces_the_scopes() {
-    let public: BTreeSet<(String, String)> = [
-        ("GET", "/api/v1/info"),
-        ("POST", "/api/v1/cli/device"),
-        ("POST", "/api/v1/cli/device/token"),
-    ]
-    .map(|(m, p)| (m.to_string(), p.to_string()))
-    .into();
-    let all = stridelabs_http::openapi::documented_pairs(&parcel_server::openapi::spec());
-    assert!(public.is_subset(&all));
-
     let app = cli_app(|_| {}).await;
     let reads = scoped(&app, "sub-s", "openid parcel:read");
     let writes = scoped(&app, "sub-s", "openid parcel:write");
@@ -819,15 +793,7 @@ async fn every_signed_in_route_enforces_the_scopes() {
             .unwrap();
         app.send(request)
     };
-    let mut routes: Vec<_> = all.difference(&public).cloned().collect();
-    let heads: Vec<_> = routes
-        .iter()
-        .filter(|(m, _)| m == "GET")
-        .map(|(_, p)| ("HEAD".to_string(), p.clone()))
-        .collect();
-    routes.extend(heads);
-    assert!(routes.len() > 40, "{}", routes.len());
-    for (method, path) in &routes {
+    for (method, path) in &signed_in_routes() {
         let reading = matches!(method.as_str(), "GET" | "HEAD");
         let (scope, enough, short) = match reading {
             true => ("parcel:read", &reads, &writes),
@@ -853,59 +819,6 @@ async fn every_signed_in_route_enforces_the_scopes() {
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{method} {path}");
     }
     assert_eq!(count(&app, "parcels").await, 0);
-}
-
-/// A token that ends in minutes can't be turned into one that doesn't.
-#[tokio::test]
-async fn it_makes_no_other_credential() {
-    let app = cli_app(|_| {}).await;
-    let token = good(&app, "sub-mint");
-    let r = app
-        .post_json("/api/v1/tokens", Some(&token), &json!({"name": "x"}))
-        .await;
-    let message = expect_error(r, StatusCode::FORBIDDEN).await;
-    assert!(message.contains("can't create API tokens"), "{message}");
-    assert_eq!(count(&app, "api_tokens").await, 0);
-
-    let started: DeviceStartResponse = json(
-        app.post_json("/api/v1/cli/device", None, &json!({"client_name": "t"}))
-            .await,
-    )
-    .await;
-    let login = format!("/api/v1/cli/device/{}", started.user_code);
-    let r = app
-        .post_json(&format!("{login}/approve"), Some(&token), &json!({}))
-        .await;
-    expect_error(r, StatusCode::FORBIDDEN).await;
-    let poll = || async {
-        let code = json!({"device_code": started.device_code});
-        let r = app.post_json("/api/v1/cli/device/token", None, &code).await;
-        json::<DevicePollResponse>(r).await.status
-    };
-    assert_eq!(poll().await, DeviceStatus::Pending);
-    assert_eq!(count(&app, "api_tokens").await, 0);
-
-    // Listing and ending them, and denying a login, make nothing.
-    let web = token_for("sub-mint", "sub-mint@example.com");
-    let made: CreatedToken = json(
-        app.post_json("/api/v1/tokens", Some(&web), &json!({"name": "web"}))
-            .await,
-    )
-    .await;
-    let list: TokenList = expect_json(
-        app.get("/api/v1/tokens", Some(&token)).await,
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(list.tokens.len(), 1);
-    let r = app
-        .delete(&format!("/api/v1/tokens/{}", made.token.id), Some(&token))
-        .await;
-    expect_status(r, StatusCode::NO_CONTENT).await;
-    let r = app
-        .post_json(&format!("{login}/deny"), Some(&token), &json!({}))
-        .await;
-    expect_status(r, StatusCode::NO_CONTENT).await;
 }
 
 /// `/v/{capability}/…` as the page-data address with the same capability.
@@ -1098,8 +1011,7 @@ async fn a_bearer_token_goes_before_the_cookie() {
     expect_status(send("nonsense".into()).await, StatusCode::UNAUTHORIZED).await;
 }
 
-/// Without the settings the build before this one's answer stands, and nobody
-/// is asked about a token.
+/// Without the settings no token is one, and nobody is asked about it.
 #[tokio::test]
 async fn off_unless_configured() {
     let app = TestApp::new().await;
@@ -1107,7 +1019,7 @@ async fn off_unless_configured() {
     let message = expect_error(r, StatusCode::UNAUTHORIZED).await;
     assert_eq!(
         message,
-        "unsupported bearer token: pass a parcel API token (pcl_…)"
+        "this server has no command-line sign-in, so it takes no bearer token"
     );
     assert!(app.idp.received_requests().await.unwrap().is_empty());
     let info: Value = json(app.get("/api/v1/info", None).await).await;
@@ -1134,59 +1046,141 @@ async fn info_says_how_a_command_line_signs_in() {
     assert!(info.features.iter().any(|f| f == "cli-sign-in"));
 }
 
-/// Who still uses a `pcl_` token, and with what, is in the log; the token and
-/// what a client may slip into its name are not.
+// --- what a command line from before 0.3 is told ---------------------------
+
+/// Word for word: what is shipped prints it as it is.
+const TOO_OLD: &str = "this parcel is too old to sign in to this server: update it (brew, apt or \
+    pacman), then run parcel login to sign in again (and unset PARCEL_TOKEN if you set it)";
+
+/// 401, not 410 or 404: nothing else makes a shipped command line exit 3.
+async fn assert_too_old(response: Response, what: &str) {
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{what}");
+    let body: Value = json(response).await;
+    let expected = json!({"error": {"message": TOO_OLD, "type": "Unauthorized"}});
+    assert_eq!(body, expected, "{what}");
+}
+
+/// A `pcl_` token is nobody, wherever a credential counts: also where a
+/// stranger would get an answer, and beside a good session. With the database
+/// closed, so nothing can have looked it up.
 #[tokio::test(flavor = "current_thread")]
-async fn an_old_tokens_use_is_logged() {
+async fn an_old_token_is_told_to_update_at_every_route() {
+    let old = "pcl_0123456789abcdefghijABCDEFGHIJ42";
+    for (what, app) in [
+        ("with a command line", cli_app(|_| {}).await),
+        ("without one", TestApp::new().await),
+    ] {
+        let cookie = app.session_cookie("sub-old", "old@example.com").await;
+        app.pool.close().await;
+        let logs = Captured::default();
+        let guard = logs.install();
+        for (method, path) in &signed_in_routes() {
+            for cookie in [None, Some(&cookie)] {
+                let mut request = Request::builder()
+                    .method(method.as_str())
+                    .uri(filled(path))
+                    .header(header::HOST, "parcel.test")
+                    .header(header::ORIGIN, APP_ORIGIN)
+                    .header(header::AUTHORIZATION, format!("Bearer {old}"));
+                if let Some(cookie) = cookie {
+                    request = request.header(header::COOKIE, cookie);
+                }
+                let r = app.send(request.body(Body::empty()).unwrap()).await;
+                let what = format!("{what}: {method} {path}");
+                if method == "HEAD" {
+                    assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{what}");
+                } else {
+                    assert_too_old(r, &what).await;
+                }
+            }
+        }
+        // `/info` reads no credential, so an old command line gets it too.
+        let r = app.get("/api/v1/info", Some(old)).await;
+        expect_status(r, StatusCode::OK).await;
+        drop(guard);
+        let logs = logs.text();
+        assert!(logs.contains("an old API token"), "{logs}");
+        assert!(!logs.contains("pcl_") && !logs.contains("0123456789"));
+        assert!(app.idp.received_requests().await.unwrap().is_empty());
+    }
+}
+
+/// Where an old `parcel login` begins. Whatever it sends, and with no
+/// database: this has to outlive the tables.
+#[tokio::test]
+async fn an_old_login_is_told_to_update() {
+    let app = TestApp::new().await;
+    app.pool.close().await;
+    let json = Some("application/json");
+    for (body, content_type) in [
+        (r#"{"client_name": "parcel CLI on laptop"}"#, json),
+        (r#"{"unknown": 1}"#, json),
+        ("{", json),
+        ("", json),
+        ("", None),
+        ("client_name=x", Some("application/x-www-form-urlencoded")),
+    ] {
+        for token in [None, Some("pcl_x"), Some("nonsense")] {
+            let mut request = Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/cli/device")
+                .header(header::HOST, "parcel.test");
+            if let Some(kind) = content_type {
+                request = request.header(header::CONTENT_TYPE, kind);
+            }
+            if let Some(token) = token {
+                request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let r = app.send(request.body(Body::from(body)).unwrap()).await;
+            assert_too_old(r, &format!("{body:?} as {content_type:?}")).await;
+        }
+    }
+}
+
+/// The routes that made, listed and ended such tokens are gone, for the web's
+/// session and the command line's token alike: neither can make a credential
+/// that outlives it.
+#[tokio::test]
+async fn nothing_makes_or_approves_an_old_token() {
     let app = cli_app(|_| {}).await;
-    let made: CreatedToken = json(
-        app.post_json("/api/v1/tokens", Some(&user_token()), &json!({"name": "t"}))
-            .await,
-    )
-    .await;
-    let send = |token: &str, agent: Vec<u8>| {
-        let request = Request::builder()
-            .uri("/api/v1/me")
-            .header(header::HOST, "parcel.test")
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
-            .header(header::USER_AGENT, agent)
-            .body(Body::empty())
-            .unwrap();
-        app.send(request)
-    };
-    let logs = Captured::default();
-    let guard = logs.install();
-    let mut agent = b"parcel/0.1.2 \xff\t".to_vec();
-    agent.extend(std::iter::repeat_n(b'a', 1000));
-    expect_status(send(&made.secret, agent).await, StatusCode::OK).await;
-    let old = logs.text();
-    let cli = good(&app, "sub-log");
-    expect_status(send(&cli, b"parcel/9".to_vec()).await, StatusCode::OK).await;
-    expect_status(
-        send("pcl_unknown", b"x".to_vec()).await,
-        StatusCode::UNAUTHORIZED,
-    )
-    .await;
-    drop(guard);
-    let lines: Vec<_> = old
-        .lines()
-        .filter(|l| l.contains("old token used"))
-        .collect();
-    let [line] = lines[..] else {
-        panic!("one line: {old}")
-    };
-    assert!(line.contains(&made.token.id.to_string()), "{line}");
-    let agent = format!("parcel/0.1.2 ??{}", "a".repeat(185));
-    assert!(line.contains(&format!("user_agent=\"{agent}\"")), "{line}");
-    let logs = logs.text();
-    assert_eq!(logs.matches("old token used").count(), 1, "{logs}");
-    assert!(!logs.contains(&made.secret) && !logs.contains(&cli));
+    let (web, cli) = (user_token(), good(&app, "sub-mint"));
+    for (method, path) in [
+        (Method::GET, "/api/v1/tokens"),
+        (Method::POST, "/api/v1/tokens"),
+        (Method::DELETE, "/api/v1/tokens/current"),
+        (
+            Method::DELETE,
+            "/api/v1/tokens/00000000-0000-0000-0000-000000000000",
+        ),
+        (Method::POST, "/api/v1/cli/device/token"),
+        (Method::GET, "/api/v1/cli/device/BCDF-GHJK"),
+        (Method::POST, "/api/v1/cli/device/BCDF-GHJK/approve"),
+        (Method::POST, "/api/v1/cli/device/BCDF-GHJK/deny"),
+    ] {
+        for token in [&web, &cli] {
+            let request = Request::builder()
+                .method(&method)
+                .uri(path)
+                .header(header::HOST, "parcel.test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(r#"{"name": "x"}"#))
+                .unwrap();
+            let r = app.send(request).await;
+            // The answer to a path that isn't there. The routes that were said
+            // what they had not found.
+            let message = expect_error(r, StatusCode::NOT_FOUND).await;
+            assert_eq!(message, "not found", "{method} {path}");
+        }
+    }
 }
 
 /// Dev mode has one fixed person, whatever a request carries.
 #[tokio::test]
 async fn dev_mode_is_unchanged() {
     let app = cli_app(|c| c.auth_mode = parcel_server::config::AuthMode::Dev).await;
-    let me: Me = expect_json(get_me(&app, &good(&app, "sub-dev")).await, StatusCode::OK).await;
-    assert_eq!(me.email, app.state.config.dev_auth_email);
+    for token in [&good(&app, "sub-dev"), "pcl_whatever", "nonsense"] {
+        let me: Me = expect_json(get_me(&app, token).await, StatusCode::OK).await;
+        assert_eq!(me.email, app.state.config.dev_auth_email, "{token}");
+    }
 }

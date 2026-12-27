@@ -130,8 +130,8 @@ fn unverified<T: serde::de::DeserializeOwned>(raw: &str) -> Option<T> {
 }
 
 /// Whether `raw` says it was issued to some provider's command line, or, where
-/// there is one, can't be read. `/mcp` refuses those by name and not by audience alone, because a
-/// token may carry several audiences.
+/// there is one, can't be read. `/mcp` refuses those by name and not by
+/// audience alone, because a token may carry several audiences.
 pub fn is_command_lines(raw: &str, providers: &[ProviderConfig]) -> bool {
     let clients = || providers.iter().filter_map(|p| p.cli.as_ref());
     clients().next().is_some()
@@ -150,16 +150,14 @@ pub(super) async fn cli_user(
 ) -> Result<AuthUser, AuthRejection> {
     if state.providers.iter().all(|p| p.config.cli.is_none()) {
         return Err(AppError::Unauthorized(
-            "unsupported bearer token: pass a parcel API token (pcl_…)".into(),
+            "this server has no command-line sign-in, so it takes no bearer token".into(),
         )
         .into());
     }
     let refused = |reason: &str| {
         tracing::info!(reason, "access token refused");
         AppError::Unauthorized(
-            "this access token is not accepted: pass one from `parcel login`, or a parcel \
-             API token (pcl_…)"
-                .into(),
+            "this access token is not accepted: sign in with `parcel login`".into(),
         )
     };
     let (provider, cli, verifier) =

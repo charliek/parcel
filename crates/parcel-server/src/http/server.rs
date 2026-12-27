@@ -29,7 +29,7 @@ use tower::{Service, ServiceExt};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::config::Config;
+use crate::config::{AuthMode, Config};
 use crate::error::AppError;
 use crate::http::{auth, health, openapi, spa, version};
 use crate::state::AppState;
@@ -224,6 +224,17 @@ fn redacted_path(path: &str) -> String {
     path.to_string()
 }
 
+/// People sign in on the web without any `AUTH_<ID>_CLI_*`, so nothing else
+/// tells an operator why `parcel login` is refused.
+fn warn_without_command_line(config: &Config) {
+    if config.auth_mode == AuthMode::Oidc && config.providers.iter().all(|p| p.cli.is_none()) {
+        tracing::warn!(
+            "no command line can sign in to this server: no sign-in provider has \
+             AUTH_<ID>_CLI_CLIENT_ID and AUTH_<ID>_CLI_AUDIENCE set"
+        );
+    }
+}
+
 /// Bind, migrate, start GC, and serve until a shutdown signal arrives.
 pub async fn serve(config: Config) -> anyhow::Result<()> {
     let addr: SocketAddr = config.bind_addr;
@@ -247,6 +258,7 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
             );
         }
     }
+    warn_without_command_line(&config);
     let state = AppState::new(config)?;
     if state.config.run_migrations {
         db::check_migration_url(&state.config.database_url)?;

@@ -18,9 +18,10 @@ use std::process::Command;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use common::access::connector_token;
 use common::*;
 use parcel_server::config::McpConfig;
-use parcel_types::{CreatedToken, PublishResult};
+use parcel_types::PublishResult;
 use serde_json::{json, Value};
 use stridelabs_observability::{try_init_logging_with, LogFormat, TargetCaps};
 
@@ -226,13 +227,8 @@ async fn log_child() {
     )
     .await;
     let id = published.parcel.id;
-    let token: CreatedToken = expect_json(
-        app.post_json("/api/v1/tokens", Some(&ada.token), &json!({"name": "mcp"}))
-            .await,
-        StatusCode::CREATED,
-    )
-    .await;
-    let post = |body: Value| post_mcp(&app, &token.secret, body);
+    let token = connector_token(&app, &ada);
+    let post = |body: Value| post_mcp(&app, &token, body);
 
     let initialized = post(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -298,7 +294,7 @@ fn tool_call(id: impl Into<Value>, tool: &str, arguments: Value) -> Value {
            "params": {"name": tool, "arguments": arguments}})
 }
 
-/// POST a JSON-RPC message to `/mcp` with a `pcl_` token; 200 and its body.
+/// POST a JSON-RPC message to `/mcp` with a connector's token; 200 and its body.
 async fn post_mcp(app: &TestApp, token: &str, body: Value) -> Value {
     let request = Request::builder()
         .method(Method::POST)

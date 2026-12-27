@@ -1,17 +1,15 @@
 //! The MCP server at `<app origin>/mcp`: parcel's tools for agents (Claude,
 //! Claude Code, …), on stridelabs-mcp.
 //!
-//! Two credentials reach it. An MCP client signs in through the MCP provider
+//! One credential reaches it. An MCP client signs in through the MCP provider
 //! (slauth) and sends an access token minted for this resource (`aud` = the
 //! resource URL), which works nowhere else in the app; the web session and
 //! the REST API never accept one, and a command line's token for the REST API
-//! is refused here, by its client as well as its audience. A client that can
-//! only send a header can use a `pcl_` API token instead, under the same rules
-//! as the REST API.
-//! Either way the token is verified and stripped before any tool runs, and
-//! each tool resolves its caller to a parcel user and then calls the same
-//! functions as the REST handlers, so access, limits and sharing rules are
-//! the API's own.
+//! is refused here, by its client as well as its audience.
+//!
+//! The token is verified and stripped before any tool runs, and each tool
+//! resolves its caller to a parcel user and then calls the same functions as
+//! the REST handlers, so access, limits and sharing rules are the API's own.
 
 mod tools;
 
@@ -25,13 +23,11 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 use stridelabs_auth::{bearer_token, JwksCache};
 use stridelabs_mcp::{
-    AuthMethod, McpAuthLayer, McpVerifier, Principal, ProtectedResource, ToolError, VerifyError,
+    AuthMethod, McpAuthLayer, McpVerifier, Principal, ProtectedResource, ToolError,
 };
-use uuid::Uuid;
 
 use crate::auth::{self, AuthUser, AuthVia};
 pub use crate::auth::{SCOPE_READ, SCOPE_WRITE};
-use crate::db::users;
 use crate::error::AppError;
 use crate::http::parcels::upload_permit;
 use crate::state::AppState;
@@ -72,35 +68,26 @@ async fn upload_gate(State(state): State<AppState>, request: Request, next: Next
     }
 }
 
-tokio::task_local! {
-    /// The request's `User-Agent`, for the log line an old token leaves: the
-    /// credential check below is handed the token and nothing else.
-    static USER_AGENT: String;
-}
-
-/// What stands before the auth layer: it remembers who is asking, and refuses
-/// a command line's token. Both scopes are the same words here and on the API,
-/// so one that carried both audiences would otherwise work at both.
+/// What stands before the auth layer: it refuses a command line's token. Both
+/// scopes are the same words here and on the API, so one that carried both
+/// audiences would otherwise work at both.
 async fn credential_gate(
     State(state): State<AppState>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let user_agent = auth::user_agent(request.headers());
     let (parts, body) = request.into_parts();
-    let refused = bearer_token(&parts).is_ok_and(|raw| {
-        !auth::TOKEN_FORMAT.has_prefix(raw)
-            && auth::bearer::is_command_lines(raw, &state.config.providers)
-    });
+    let refused = bearer_token(&parts)
+        .is_ok_and(|raw| auth::bearer::is_command_lines(raw, &state.config.providers));
     request = Request::from_parts(parts, body);
     if refused {
-        tracing::info!("MCP credential refused: it is a command line's");
+        tracing::info!("MCP credential refused: it is a command line's, or can't be read");
         // No token at all is asked to sign in; one the auth layer can't read
         // gets its own answer to every token it refuses.
         let unreadable = HeaderValue::from_static("Bearer refused");
         request.headers_mut().insert(AUTHORIZATION, unreadable);
     }
-    USER_AGENT.scope(user_agent, next.run(request)).await
+    next.run(request).await
 }
 
 /// The MCP endpoint and its RFC 9728 metadata, to merge into the app router,
@@ -114,13 +101,6 @@ pub fn router(state: &AppState) -> Option<Router<AppState>> {
     )
     .expect("config loading validated the MCP resource URL");
 
-    let tokens = {
-        let state = state.clone();
-        move |raw: String| {
-            let state = state.clone();
-            async move { verify_api_token(&state, &raw).await }
-        }
-    };
     // `McpVerifier::new`'s claim rules (nbf unchecked), over a key cache
     // that names parcel to the provider. Only access tokens (RFC 9068's
     // `typ: at+jwt`) are accepted: an ID token for this resource is refused
@@ -135,8 +115,7 @@ pub fn router(state: &AppState) -> Option<Router<AppState>> {
     let checks = resource.claim_checks().with_nbf_validation(false);
     let verifier = McpVerifier::with_cache(&resource, provider.with_signature_types(checks), keys)
         .expect("the resource's own claim checks match it")
-        .with_access_token_type(true)
-        .with_credential(auth::TOKEN_FORMAT.prefix(), tokens);
+        .with_access_token_type(true);
     let config = stridelabs_mcp::server_config(&resource, Vec::<String>::new())
         .with_max_request_body_bytes(max_body_bytes(state));
 
@@ -154,29 +133,6 @@ pub fn router(state: &AppState) -> Option<Router<AppState>> {
             .merge(stridelabs_mcp::metadata_router(&resource))
             .merge(endpoint),
     )
-}
-
-/// A `pcl_` token's principal subject: `pcl:<parcel user id>`, so a later
-/// credential type's subjects can't be mistaken for parcel user ids.
-const TOKEN_SUBJECT: &str = "pcl:";
-
-/// A `pcl_` token as an MCP credential: the REST API's checks (revoked,
-/// expired, owner disabled, paused for want of a web sign-in), with every
-/// tool's scopes, as on the API.
-async fn verify_api_token(state: &AppState, raw: &str) -> Result<Principal, VerifyError> {
-    let user_agent = USER_AGENT.try_with(String::clone).unwrap_or_default();
-    match auth::token_user(state, raw, &user_agent).await {
-        Ok(caller) => Ok(Principal::new(
-            format!("{TOKEN_SUBJECT}{}", caller.user.id),
-            [SCOPE_READ, SCOPE_WRITE],
-            AuthMethod::Token,
-        )),
-        Err(AppError::Unauthorized(message)) => Err(VerifyError::invalid(message)),
-        Err(e) => {
-            tracing::warn!(error = %e, "MCP token check failed");
-            Err(VerifyError::unavailable("the token store is unavailable"))
-        }
-    }
 }
 
 /// The parcel user a verified principal acts as.
@@ -199,25 +155,6 @@ pub(crate) async fn caller(state: &AppState, principal: &Principal) -> Result<Au
             )
             .await
             .map_err(tool_error)
-        }
-        // Minted by `verify_api_token` from a token row just checked; the
-        // user may have been disabled since.
-        AuthMethod::Token => {
-            let id = principal
-                .subject
-                .strip_prefix(TOKEN_SUBJECT)
-                .and_then(|id| Uuid::parse_str(id).ok())
-                .ok_or_else(|| ToolError::denied("unsupported credential"))?;
-            let user = users::find_by_id(&state.db, id)
-                .await
-                .map_err(ToolError::internal)?
-                .filter(|u| u.disabled_at.is_none())
-                .ok_or_else(|| ToolError::denied("this account is disabled"))?;
-            Ok(AuthUser {
-                user,
-                via: AuthVia::Mcp,
-                provider: None,
-            })
         }
         _ => Err(ToolError::denied("unsupported credential")),
     }

@@ -12,11 +12,12 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use common::access::connector_token;
 use common::*;
 use parcel_server::config::McpConfig;
 use parcel_server::db::error::DbError;
 use parcel_server::db::parcels;
-use parcel_types::{CreatedToken, PublishResult, ViewGrant};
+use parcel_types::{PublishResult, ViewGrant};
 use serde_json::{json, Value};
 use sqlx::AssertSqlSafe;
 use tracing::subscriber::DefaultGuard;
@@ -263,12 +264,7 @@ async fn a_failed_mcp_tool_call_is_value_free() {
     let ada = person("ada");
     let id = publish(&app, &ada).await;
     patched(&app, &ada, &id, json!({"tags": ["kind:plan"]})).await;
-    let token: CreatedToken = expect_json(
-        app.post_json("/api/v1/tokens", Some(&ada.token), &json!({"name": "mcp"}))
-            .await,
-        StatusCode::CREATED,
-    )
-    .await;
+    let token = connector_token(&app, &ada);
     let logs = arm(&app, "BEFORE UPDATE ON parcels").await;
 
     let request = Request::builder()
@@ -278,7 +274,7 @@ async fn a_failed_mcp_tool_call_is_value_free() {
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json, text/event-stream")
         .header("mcp-protocol-version", "2025-06-18")
-        .header(header::AUTHORIZATION, format!("Bearer {}", token.secret))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .body(Body::from(
             json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                    "params": {"name": "rename_tag",

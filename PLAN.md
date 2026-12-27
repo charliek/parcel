@@ -79,8 +79,8 @@ visibility `private|public`, current version) → `parcel_versions` (immutable, 
 path, totals) → `version_files` (path → blob sha256, size, content type).
 `blobs` are content-addressed (`blobs/sha256/ab/<hash>`) and deduplicated across
 versions; unreferenced blobs are garbage-collected after a grace period.
-`api_tokens` (`pcl_…`, SHA-256 hashed, revocable) and `device_authorizations`
-(the device login of older CLIs) round it out. v0.5 adds tags, archiving, full-text search,
+`api_tokens` and `device_authorizations` are left from the CLI's own tokens and
+device login: nothing reads or writes them, and a later migration drops them. v0.5 adds tags, archiving, full-text search,
 handles, slugs, version sources and page titles; see "Tags, slugs, archive and
 search (v0.5)".
 
@@ -171,12 +171,10 @@ The GCS backend (`storage/gcs.rs`) is a `BlobStore` adapter over
 - **CLI:** `parcel login` signs in at the provider with the command line's own
   public client, and the API takes the provider's access tokens as they are. See
   "A command line's access tokens" and "The command line's sign-in" below.
-- **Older CLIs** (`parcel` 0.2 and before, and any script holding a token): parcel's
-  own device flow and app-local tokens. `POST /api/v1/cli/device` → the person
-  approves the code at `/device` in the web app → the CLI polls and receives a
-  `pcl_…` token (only its SHA-256 is stored). Tokens can also be minted and revoked
-  on the web Tokens page and passed via `PARCEL_TOKEN`. Each use logs `old token
-  used`, with the token's id and the user agent.
+- **Older CLIs** (`parcel` 0.2 and before, and any script holding a `pcl_` token) used
+  parcel's own device flow and tokens, which are gone. A `pcl_` bearer at `/api/v1`,
+  and `POST /api/v1/cli/device`, where their login begins, get a 401 that says to
+  update the command line; a 401 because those CLIs then exit 3 and print it.
 - **Dev bypass:** `AUTH_MODE=dev` injects a fixed user (for e2e and offline dev). Off
   by default and refused when `APP_ENV=production` (the spendwise guard).
 
@@ -264,9 +262,8 @@ first, so concurrent publishes stay bounded as on the REST API.
 
 - **Credentials.** The provider's access tokens (`typ: at+jwt`; RS256, or also
   ML-DSA-44 from the provider `slauth`) with `aud` = the resource URL
-  (so web-client tokens fail here and MCP tokens fail everywhere else), or a
-  `pcl_` token under the REST API's rules (for clients that can only send a
-  header). A command line's token is refused by its client. The token is stripped before any tool runs. A refusal is `401
+  (so web-client tokens fail here and MCP tokens fail everywhere else), and
+  nothing else. A command line's token is refused by its client. The token is stripped before any tool runs. A refusal is `401
   invalid_token` (re-authorize) only when the token itself is bad; when the
   check can't be made it is `503` (retry with the same token): the
   provider's JWKS unreachable or its cached set past its TTL (never served
@@ -277,9 +274,8 @@ first, so concurrent publishes stay bounded as on the REST API.
   trusted with emails, else the one stored for that identity; disabled users refused). Its first use signs
   the person in like the web callback (same email/domain rules); access
   tokens carry no `email_verified`, so that needs the provider's
-  `TRUST_EMAIL`, else a web sign-in first. MCP needs no pause rule: the
-  provider expires and refreshes its own tokens, so offboarding there
-  reaches them.
+  `TRUST_EMAIL`, else a web sign-in first. The provider expires and
+  refreshes its own tokens, so offboarding there reaches them.
 - **Tools** (25). `whoami`, `list_parcels` (mine / shared / all; `query` is
   full text, `tags` all-of, `archived`), `list_tags`, `rename_tag`,
   `delete_tag`, `get_parcel` (with `pages`),
@@ -326,7 +322,7 @@ storage inside parcels (#12).
 
 App host (`PARCEL_APP_ORIGIN`). JSON unless noted; errors are
 `{"error": {"message", "type"}}`. Auth is the web session cookie or
-`Authorization: Bearer`, with a command line's access token or a `pcl_` token. "Viewers" below means whoever the
+`Authorization: Bearer`, with a command line's access token. "Viewers" below means whoever the
 parcel is open to (the access table in "Sign-in providers and sharing").
 Types are in `crates/parcel-types/src/api.rs`.
 
@@ -350,13 +346,7 @@ Types are in `crates/parcel-types/src/api.rs`.
 | GET | `/api/v1/parcels/{id}/versions/{version}` | viewers | `VersionDetail` (`version` = number or `latest`) |
 | POST | `/api/v1/parcels/{id}/versions/{version}/restore` | owner | 201 `PublishResult` (new version copying that one) |
 | GET | `/api/v1/parcels/{id}/versions/{version}/files/{path}` | viewers | raw bytes, `Content-Disposition: attachment` |
-| GET/POST | `/api/v1/tokens` | required | `TokenList` / `CreateTokenRequest` → 201 `CreatedToken` |
-| DELETE | `/api/v1/tokens/{id}` | required | 204 |
-| DELETE | `/api/v1/tokens/current` | pcl token | 204 (revokes the calling token: `parcel logout` in 0.2 and before) |
-| POST | `/api/v1/cli/device` | — | `DeviceStartRequest` → `DeviceStartResponse` (the device routes serve `parcel` 0.2 and before) |
-| POST | `/api/v1/cli/device/token` | — | `DevicePollRequest` → `DevicePollResponse` |
-| GET | `/api/v1/cli/device/{user_code}` | required | `DeviceInfo` (pending codes only) |
-| POST | `/api/v1/cli/device/{user_code}/approve` and `/deny` | required | 204 |
+| POST | `/api/v1/cli/device` | — | always 401, "update": where `parcel` 0.2 and before begin their login (deprecated) |
 | GET | `/api/v1/parcels/{id}/activity` | viewers | `ParcelActivity` (the viewer's poll; `no-store`) |
 | GET/POST | `/api/v1/parcels/{id}/comments?status=open\|resolved\|all` | signed-in viewers / commenters | `CommentList` / `NewComment` → 201 `Comment` (the thread) |
 | PATCH/DELETE | `/api/v1/parcels/{id}/comments/{number}` | author / owner (see below) | `UpdateComment` → `Comment` / 204 |
@@ -380,8 +370,8 @@ is the page helper. Nothing else.
 Web app routes: `/` (my parcels and "shared with me", or landing when signed
 out), `/p/:id` and `/p/:id/v/:version` (viewer; public parcels need no
 sign-in), `/@:handle/<slug>` (the same viewer by clean URL), `/new` (upload),
-`/tags` (rename, merge and delete tags), `/tokens`, `/cli` (CLI + skill setup),
-`/device` (approve a CLI login), `/signin` (pick a provider; sign-in errors).
+`/tags` (rename, merge and delete tags), `/account` (who is signed in, "sign out
+everywhere"), `/cli` (CLI + skill setup), `/signin` (pick a provider; sign-in errors).
 `/` takes `?scope=mine|shared|all&tag=&tag=&q=&archived=` (`?tab=shared` still
 works); a viewer URL takes `?page=<path>`.
 
@@ -732,8 +722,8 @@ working until it expires or the user signs out everywhere.
 
 **CSRF.** A cookie only counts when `Sec-Fetch-Site` is absent, `same-origin`
 or `none`; unsafe methods (anything but GET/HEAD/OPTIONS) authenticated by
-cookie also need `Origin` = `PARCEL_APP_ORIGIN`. Bearer `pcl_` tokens (CLI,
-agents) are unaffected. The content origin is sandboxed (opaque origin), so
+cookie also need `Origin` = `PARCEL_APP_ORIGIN`. Bearer tokens (the CLI)
+are unaffected. The content origin is sandboxed (opaque origin), so
 its requests never carry the app's cookie.
 
 **A command line's access tokens** (`auth/bearer.rs`). A provider with
@@ -751,8 +741,7 @@ unreadable, an unusable key, a `kid` not seen yet inside the refetch floor) is a
 503, so an outage signs nobody out.
 
 Such a token lasts minutes, so nothing made with it may last longer or do more:
-it can't mint a `pcl_` token or approve a device login (403), a page link made
-with it ends when it does, and without `parcel:write` its owner gets a link that
+a page link made with it ends when it does, and without `parcel:write` its owner gets a link that
 only reads. `/mcp` refuses it by its client, also when its audiences include
 `/mcp`'s.
 
@@ -787,7 +776,6 @@ provider.
 | `AUTH_<ID>_CLI_SCOPES` | what the command line asks for (default `openid offline_access email profile parcel:read parcel:write`; needs `openid` and `parcel:read`, with which `parcel login` checks the account; without `parcel:write` a login only reads) |
 | `AUTH_<ID>_CLI_REVOKES_ONE` | whether revoking a sign-in at this provider ends that one alone (default `true` for `slauth`, else `false`) |
 | `PARCEL_SESSION_TTL_SECS` | default 604800 (7 days) |
-| `PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS` | a `pcl_` token stops working when its owner hasn't signed in on the web for this long (default 30; 0 = never) — offboarding at the provider then reaches CLI tokens too |
 | `PARCEL_ALLOW_PUBLIC` | `false` turns off public links: setting `public` is refused and existing public parcels behave (and report) as `internal` until it's turned back on |
 
 Unset `AUTH_PROVIDERS` means one provider, `slauth`, from the existing

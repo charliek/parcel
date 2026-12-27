@@ -1140,11 +1140,13 @@ async fn logout_ends_and_forgets_the_login() {
     let out = logout();
     assert_code(&out, 0);
     assert_eq!(stdout(&out), format!("Logged out of {server}\n"));
-    assert!(
-        stderr(&out).contains("It is not revoked"),
-        "{}",
-        stderr(&out)
+    // True of a server from before it stopped taking such tokens, and after.
+    let note = format!(
+        "saved in {}. It was not revoked: if its server still accepts such tokens, do that on the \
+         web app's Tokens page\n",
+        sandbox.config_path().display()
     );
+    assert!(stderr(&out).contains(&note), "{}", stderr(&out));
     assert!(!stderr(&out).contains(OLD_TOKEN));
     assert!(credentials(&sandbox).is_empty());
     assert_eq!(provider.state().revoked, [refresh_token]);

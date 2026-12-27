@@ -414,7 +414,7 @@ def test_logout(cli: Cli, two: MockIdp, monkeypatch, reachable: bool):
 
     assert cli.credentials() == [], "the file is gone"
     assert "pcl_old" not in config.read_text(), "the old token is gone"
-    assert "It is not revoked" in out.stderr
+    assert "It was not revoked: if " in out.stderr
     says_so = f"could not be ended at {two.tenants['one'].issuer}"
     assert (says_so in out.stderr) == (not reachable), out.stderr
     [sign_in] = sign_ins(two, email)

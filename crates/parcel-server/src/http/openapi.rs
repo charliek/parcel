@@ -26,8 +26,7 @@ use crate::state::AppState;
         description = "Publish HTML pages (with optional supporting files) to private, \
             sandboxed URLs, manage their versions, visibility and sharing, and read them back. \
             Authenticate with a bearer token: an access token a sign-in provider issued to the \
-            command-line client that `/info` names for it, or a `pcl_` API token. The web app \
-            uses the session cookie its server-side sign-in (`/auth/login`) sets. Health probes, \
+            command-line client that `/info` names for it. The web app uses the session cookie its server-side sign-in (`/auth/login`) sets. Health probes, \
             sign-in, the sandboxed content origin (`/v/{token}/…`) and the web app itself are \
             deliberately not part of this document.",
         contact(
@@ -49,8 +48,6 @@ use crate::state::AppState;
         (name = "comments", description = "Feedback threads pinned to spots on a parcel's page."),
         (name = "data", description = "JSON data a parcel keeps between visits: readable by its \
             viewers, writable by its owner."),
-        (name = "tokens", description = "API tokens, for older CLIs and scripts."),
-        (name = "device", description = "The device login flow of older CLIs."),
     )
 )]
 struct ApiDoc;
@@ -69,8 +66,8 @@ impl Modify for BearerAuth {
                         "An access token from a sign-in provider that has `cli` in `/info`, issued \
                          to that client, with the scope `parcel:read` for GET and HEAD and \
                          `parcel:write` for everything else (403 without it; 503 when the \
-                         provider can't be asked about the token: keep it and try again). Or a \
-                         `pcl_` API token. (The web app sends its session cookie instead.)",
+                         provider can't be asked about the token: keep it and try again). (The web \
+                         app sends its session cookie instead.)",
                     ))
                     .build(),
             ),
@@ -110,7 +107,6 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(super::tags::router())
         .merge(super::comments::router())
         .merge(super::data::router())
-        .merge(super::tokens::router())
         .merge(super::device::router());
     OpenApiRouter::with_openapi(ApiDoc::openapi()).nest("/api/v1", v1)
 }

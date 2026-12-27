@@ -87,7 +87,7 @@ async fn hashed_assets_are_immutable() {
 async fn the_shell_is_revalidated_on_every_load() {
     let spa = spa().await;
     let app = &spa.app;
-    for path in ["/", "/p/abc123", "/tokens"] {
+    for path in ["/", "/p/abc123", "/account"] {
         let response = expect_status(get(app, path, None).await, StatusCode::OK).await;
         assert_eq!(
             header_of(&response, header::CACHE_CONTROL),

@@ -2,7 +2,7 @@
 //!
 //! Every path the API doesn't claim falls through to the static directory,
 //! and anything that isn't a file there gets `index.html` so client-side
-//! routes (`/p/abc…`, `/tokens`) load. Unknown `/api/*` paths stay JSON 404s
+//! routes (`/p/abc…`, `/account`) load. Unknown `/api/*` paths stay JSON 404s
 //! instead of silently returning the app shell.
 
 use axum::extract::Request;

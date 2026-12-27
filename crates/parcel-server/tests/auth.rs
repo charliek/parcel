@@ -5,6 +5,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use common::access::{cli_provider, cli_token};
 use common::sign_in::*;
 use common::*;
 use parcel_server::auth::cookie::{self, Session};
@@ -487,10 +488,10 @@ async fn cookie_writes_need_the_apps_origin() {
     let session = app
         .session_cookie(&new_sub(), &format!("{}@example.com", new_sub()))
         .await;
-    let post = |origin: Option<&'static str>, fetch_site: Option<&'static str>| {
+    let write = |origin: Option<&'static str>, fetch_site: Option<&'static str>| {
         let mut req = Request::builder()
-            .method(Method::POST)
-            .uri("/api/v1/tokens")
+            .method(Method::PATCH)
+            .uri("/api/v1/me")
             .header(header::HOST, "parcel.test")
             .header(header::COOKIE, &session)
             .header(header::CONTENT_TYPE, "application/json");
@@ -500,30 +501,33 @@ async fn cookie_writes_need_the_apps_origin() {
         if let Some(s) = fetch_site {
             req = req.header("sec-fetch-site", s);
         }
-        req.body(Body::from(r#"{"name":"t"}"#)).unwrap()
+        req.body(Body::from(r#"{"handle":"by-cookie"}"#)).unwrap()
     };
-    expect_status(app.send(post(None, None)).await, StatusCode::FORBIDDEN).await;
+    expect_status(app.send(write(None, None)).await, StatusCode::FORBIDDEN).await;
     expect_status(
-        app.send(post(Some("https://evil.example"), None)).await,
+        app.send(write(Some("https://evil.example"), None)).await,
         StatusCode::FORBIDDEN,
     )
     .await;
     expect_status(
-        app.send(post(Some("null"), None)).await,
+        app.send(write(Some("null"), None)).await,
         StatusCode::FORBIDDEN,
     )
     .await;
     // A sibling subdomain is "same-site" to SameSite cookies, but not to us.
     expect_status(
-        app.send(post(Some(APP_ORIGIN), Some("same-site"))).await,
+        app.send(write(Some(APP_ORIGIN), Some("same-site"))).await,
         StatusCode::UNAUTHORIZED,
     )
     .await;
-    expect_status(
-        app.send(post(Some(APP_ORIGIN), Some("same-origin"))).await,
-        StatusCode::CREATED,
-    )
-    .await;
+    let handle = || async {
+        let who: parcel_types::Me = json(me(&app, &session).await).await;
+        who.handle
+    };
+    assert_ne!(handle().await, "by-cookie");
+    let own = write(Some(APP_ORIGIN), Some("same-origin"));
+    expect_status(app.send(own).await, StatusCode::OK).await;
+    assert_eq!(handle().await, "by-cookie");
 
     let logout = Request::builder()
         .method(Method::POST)
@@ -536,88 +540,26 @@ async fn cookie_writes_need_the_apps_origin() {
 }
 
 #[tokio::test]
-async fn only_parcel_tokens_are_bearer_credentials() {
-    let app = TestApp::new().await;
-    let r = app
-        .get("/api/v1/me", Some("eyJhbGciOiJSUzI1NiJ9.e30.sig"))
-        .await;
-    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
-}
-
-async fn mint_pcl(app: &TestApp, user: &str) -> String {
-    let created: parcel_types::CreatedToken = json(
-        expect_status(
-            app.post_json("/api/v1/tokens", Some(user), &json!({"name": "cli"}))
-                .await,
-            StatusCode::CREATED,
-        )
-        .await,
-    )
-    .await;
-    created.secret
-}
-
-#[tokio::test]
-async fn tokens_pause_without_a_recent_web_sign_in() {
-    let app = TestApp::new().await;
-    let sub = new_sub();
-    let user = token_for(&sub, &format!("{sub}@example.com"));
-    let token = mint_pcl(&app, &user).await;
-    expect_status(app.get("/api/v1/me", Some(&token)).await, StatusCode::OK).await;
-
-    sqlx::query("UPDATE users SET last_login_at = now() - interval '31 days' WHERE email = $1")
-        .bind(format!("{sub}@example.com"))
-        .execute(&app.pool)
-        .await
-        .unwrap();
-    let r = expect_status(
-        app.get("/api/v1/me", Some(&token)).await,
-        StatusCode::UNAUTHORIZED,
-    )
-    .await;
-    let body: Value = json(r).await;
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("sign in to Parcel on the web"),
-        "{body}"
-    );
-
-    let lenient = TestApp::with_config(|c| c.token_login_max_age = None).await;
-    let token = mint_pcl(&lenient, &user).await;
-    sqlx::query("UPDATE users SET last_login_at = now() - interval '400 days' WHERE email = $1")
-        .bind(format!("{sub}@example.com"))
-        .execute(&lenient.pool)
-        .await
-        .unwrap();
-    expect_status(
-        lenient.get("/api/v1/me", Some(&token)).await,
-        StatusCode::OK,
-    )
-    .await;
-}
-
-#[tokio::test]
 async fn disabled_users_lose_sessions_and_tokens() {
-    let app = TestApp::new().await;
-    let sub = new_sub();
-    let email = format!("{sub}@example.com");
-    let session = app.session_cookie(&sub, &email).await;
-    let token = mint_pcl(&app, &token_for(&sub, &email)).await;
+    let app = TestApp::with_config(cli_provider).await;
+    let lou = person("lou");
+    let (sub, email) = (&lou.sub, &lou.email);
+    let session = app.session_cookie(sub, email).await;
+    let token = cli_token(&app, &lou);
+    expect_status(app.get("/api/v1/me", Some(&token)).await, StatusCode::OK).await;
     sqlx::query("UPDATE users SET disabled_at = now() WHERE email = $1")
-        .bind(&email)
+        .bind(email)
         .execute(&app.pool)
         .await
         .unwrap();
     expect_status(me(&app, &session).await, StatusCode::UNAUTHORIZED).await;
     expect_status(
         app.get("/api/v1/me", Some(&token)).await,
-        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
     )
     .await;
     // And can't sign back in.
-    let r = sign_in_with(&app, &sub, json!({})).await;
+    let r = sign_in_with(&app, sub, json!({})).await;
     assert_eq!(
         location(&r),
         "/signin?return_to=%2Fp%2Fabc&error=disabled&provider=test"
