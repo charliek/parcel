@@ -1143,7 +1143,9 @@ fn parse_origin<F: Fn(&str) -> Option<String>>(
 /// `PARCEL_EMBED_ORIGINS`: the origins of other apps, separated by commas.
 ///
 /// They are written into a policy and compared with what browsers send, so an
-/// entry is an exact origin or an error.
+/// entry is an exact origin or an error. Only these name nobody, and without a
+/// complaint: a value of blanks alone, which is unset as for every variable
+/// ([`Lookup::get`]), and one of commas alone, as empty entries are passed over.
 fn parse_embed_origins<F: Fn(&str) -> Option<String>>(
     env: &Lookup<F>,
     app_env: AppEnv,
@@ -1154,7 +1156,8 @@ fn parse_embed_origins<F: Fn(&str) -> Option<String>>(
     const KEY: &str = "PARCEL_EMBED_ORIGINS";
     let mut origins: Vec<String> = Vec::new();
     let list = env.get(KEY).unwrap_or_default();
-    // Spaces alone: any other blank is a slip that `Url` would hide.
+    // Spaces around an entry are how one writes a list. Any other blank beside
+    // an entry (a tab, a line end, U+00A0) is a slip that `Url` would hide.
     let entries = list
         .split(',')
         .map(|e| e.trim_matches(' '))
@@ -1331,6 +1334,48 @@ mod tests {
         ])
         .unwrap_err();
         assert!(err.to_string().contains("must differ"), "{err}");
+    }
+
+    /// Three rules for blanks: alone they are no value; spaces around entries,
+    /// and entries of nothing, are passed over; others beside an entry are not.
+    #[test]
+    fn blanks_in_embed_origins() {
+        const KEY: &str = "PARCEL_EMBED_ORIGINS";
+        for nobody in [
+            " ",
+            "   ",
+            "\t",
+            "\n",
+            "\r\n",
+            "\u{a0}",
+            " \t\u{a0}\n",
+            ",",
+            ",,",
+            " , ,",
+        ] {
+            let c = load(&[(KEY, nobody)]).unwrap_or_else(|e| panic!("{nobody:?}: {e}"));
+            assert!(c.embed_origins.is_empty(), "{nobody:?}");
+        }
+        for spaced in [
+            " https://a.test",
+            "https://a.test  ,",
+            ",, https://a.test , ",
+        ] {
+            let c = load(&[(KEY, spaced)]).unwrap_or_else(|e| panic!("{spaced:?}: {e}"));
+            assert_eq!(c.embed_origins, ["https://a.test"], "{spaced:?}");
+        }
+        for blank in ["\t", "\n", "\r", "\r\n", "\u{a0}"] {
+            for value in [
+                format!("{blank}https://a.test"),
+                format!("https://a.test{blank}"),
+                format!("https://a.test,{blank}https://b.test"),
+                // An entry of its own, beside a good one.
+                format!("https://a.test,{blank}"),
+            ] {
+                let err = load(&[(KEY, &value)]).expect_err(&value).to_string();
+                assert!(err.contains(KEY), "{value:?}: {err}");
+            }
+        }
     }
 
     /// None of these is an origin as one is written. The first ones say
