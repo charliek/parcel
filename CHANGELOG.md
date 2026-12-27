@@ -60,6 +60,16 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   browser now shows an error page in the new tab. Before, Parcel opened there, and
   worked if the sandbox had `allow-scripts allow-same-origin`. Parcel's own viewer
   and the frame that deploy/README.md describes have it.
+- The server, and `parcel-server migrate`, refuse to start with a
+  `PARCEL_APP_ORIGIN` or `PARCEL_CONTENT_ORIGIN` that isn't an origin as it is
+  written: `scheme://host[:port]`, with a host of letters, digits, `-` and `.`. Both
+  go into security policies, where a `*` or a `;` means something else. Plain
+  `http://` stays allowed. **Some values that worked are refused too**, because
+  the server used to mend them. Write a port without a zero in front (`:443`, not
+  `:0443`), an IPv4 address with its four parts (`127.0.0.1`, not `127.1`), a name
+  that isn't ASCII in its `xn--` form, and nothing after the port but one `/` at
+  most. A name with `_` in it, or an IPv6 address, was taken before but no browser
+  showed a parcel with it.
 - The command line refuses a server address with a user name or password in it, and
   its "run `parcel login`" advice names the server where a plain one would sign in
   somewhere else.
