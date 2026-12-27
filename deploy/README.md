@@ -214,10 +214,11 @@ token at `/mcp` gets the usual 401, and the connector has to sign in. Signing in
 with the new command line isn't proof that nothing else holds one, so before the
 deploy, in this order:
 
-1. On every machine, with the new command line (0.3.0 or later): `parcel login`,
+1. On every machine, unset `PARCEL_TOKEN` first where it holds a `pcl_` token: it goes
+   before the saved login, and the checks after `parcel login` could pass using only
+   that token. Then, with the new command line (0.3.0 or later): `parcel login`,
    `parcel whoami`, a publish, an update of that parcel, and one command more than
-   15 minutes later, which renews the login for the first time. Unset
-   `PARCEL_TOKEN` where it holds a `pcl_` token.
+   15 minutes later, which renews the login for the first time.
 2. Note the time when the last machine has done that.
 3. Only then look in the log, from that time on, for `old token used`. The release
    before writes it, with the token's id and the caller's user agent, each time one
