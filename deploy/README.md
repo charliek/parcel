@@ -168,7 +168,7 @@ tokens"). Per provider:
 
 The first two turn it on, together. `cloud-run-service.yaml` sets them for
 slauth and `prox.yaml` for the local stack; unsetting both turns it off, and
-then no command line can sign in.
+then no command line can sign in at slauth.
 
 At the provider the client is public, with the authorization code flow and PKCE,
 the redirect `http://127.0.0.1/callback` (on any port), refresh tokens, access
@@ -208,7 +208,8 @@ The server release after that ends `pcl_` tokens (below).
 ### The release that ends `pcl_` tokens
 
 It takes no `pcl_` token any more, so deploying it ends every one of them. An older
-command line, or a script with such a token, is told to update (exit 3). A `pcl_`
+command line is told to update, and a new one with such a token in `PARCEL_TOKEN` to
+unset it (both exit 3); any other program that sends one gets a 401. A `pcl_`
 token at `/mcp` gets the usual 401, and the connector has to sign in. Signing in
 with the new command line isn't proof that nothing else holds one, so before the
 deploy, in this order:
@@ -247,7 +248,9 @@ tables are still there.
   sign-in, a CLI that signed in the new way is refused (exit 3) until the server is
   forward again, and keeps its login; meanwhile the older CLI
   works, after its own `parcel login` if 0.3.0 has signed in on that machine.
-  Narrower: unset the two `AUTH_SLAUTH_CLI_*` settings.
+  Unsetting the two `AUTH_SLAUTH_CLI_*` settings is a narrower way back only on a
+  release that still takes `pcl_` tokens: on a later one, people who sign in at
+  slauth then have no command line.
 - **The CLI:** install the older version again and run its `parcel login`. This
   works only while the server still takes `pcl_` tokens.
 
