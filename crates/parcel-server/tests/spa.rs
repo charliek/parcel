@@ -88,7 +88,18 @@ async fn hashed_assets_are_immutable() {
 async fn the_shell_is_revalidated_on_every_load() {
     let spa = spa().await;
     let app = &spa.app;
-    for path in ["/", "/p/abc123", "/tokens"] {
+    for path in [
+        "/",
+        "/p/abc123",
+        "/tokens",
+        // In the place of a file: one that isn't there, as an old release's
+        // is, and one that is (tower-http 0.7 has no file with a slash after
+        // it; 0.6 served the file).
+        "/assets/missing.js",
+        &format!("{ASSET_PATH}/"),
+        "/assets/",
+        "/assets/index.html",
+    ] {
         let response = expect_status(get(app, path, None).await, StatusCode::OK).await;
         assert_eq!(
             header_of(&response, header::CACHE_CONTROL),
@@ -104,15 +115,43 @@ async fn the_shell_is_revalidated_on_every_load() {
     }
 }
 
+/// A browser that has one of the two and asks for the other gets it whole, with
+/// its own caching, and no 304 for what it has.
 #[tokio::test]
-async fn a_trailing_slash_never_serves_the_file() {
-    // tower-http 0.7 404s a file path with a trailing slash (0.6 served the
-    // file); the mount's fallback then answers with the shell.
+async fn the_shell_and_an_asset_are_never_taken_for_each_other() {
     let spa = spa().await;
     let app = &spa.app;
-    let response = get(app, &format!("{ASSET_PATH}/"), None).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body_bytes(response).await, SHELL.as_bytes());
+    let missing = "/assets/missing.js";
+    let shell = header_of(&get(app, missing, None).await, header::ETAG).to_string();
+    let asset = header_of(&get(app, ASSET_PATH, None).await, header::ETAG).to_string();
+    assert_ne!(shell, asset);
+    for (path, etag, cache_control, body) in [
+        (missing, &asset, "no-cache", SHELL),
+        (
+            ASSET_PATH,
+            &shell,
+            "public, max-age=31536000, immutable",
+            ASSET,
+        ),
+    ] {
+        let r = expect_status(get(app, path, Some(etag)).await, StatusCode::OK).await;
+        assert_eq!(
+            header_of(&r, header::CACHE_CONTROL),
+            cache_control,
+            "{path}"
+        );
+        assert_eq!(body_bytes(r).await, body.as_bytes(), "{path}");
+    }
+    // What isn't the file isn't kept either.
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(ASSET_PATH)
+        .header(header::HOST, "parcel.test")
+        .body(Body::empty())
+        .unwrap();
+    let refused = app.send(request).await;
+    assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(header_of(&refused, header::CACHE_CONTROL), "no-cache");
 }
 
 /// No page of another origin keeps hold of a window with the web app in it.
@@ -148,6 +187,7 @@ async fn nobody_else_keeps_hold_of_the_web_app() {
         // Embedding is off here, so this is another of those.
         "/embed/p/abc123",
         ASSET_PATH,
+        "/assets/missing.js",
         "/robots.txt",
     ] {
         let whole = expect_status(get(app, path, None).await, StatusCode::OK).await;

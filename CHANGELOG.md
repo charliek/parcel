@@ -60,6 +60,13 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   browser now shows an error page in the new tab. Before, Parcel opened there, and
   worked if the sandbox had `allow-scripts allow-same-origin`. Parcel's own viewer
   and the frame that deploy/README.md describes have it.
+  A page of Parcel that a browser had before the upgrade, open in a tab or kept, gets
+  the protection when it is next reloaded or asked for again. Moving about inside the
+  web app doesn't reload it.
+- An address under `/assets/` with no file is answered with the web app's page, as
+  any unknown address is, but no longer to be kept for a year. An asset that was
+  missing for a moment, as during a deploy, could stay broken in a browser. Copies
+  kept from before last until the browser drops them.
 - The server, and `parcel-server migrate`, refuse to start with a
   `PARCEL_APP_ORIGIN` or `PARCEL_CONTENT_ORIGIN` that isn't an origin as it is
   written: `scheme://host[:port]`, with a host of letters, digits, `-` and `.`. Both

@@ -7,22 +7,31 @@
 
 use axum::extract::Request;
 use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY};
-use axum::http::{HeaderName, HeaderValue};
+use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::any;
 use axum::Router;
+use tower::util::MapResponse;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::config::Config;
 use crate::error::AppError;
 use crate::state::AppState;
 
+/// Marks an answer as the shell in the place of a file that isn't there.
+#[derive(Clone, Copy)]
+struct Shell;
+
 pub fn install(app: Router<AppState>, dir: &str, config: &Config) -> Router<AppState> {
     let index = std::path::Path::new(dir).join("index.html");
+    let shell = MapResponse::new(ServeFile::new(index), |mut response: Response<_>| {
+        response.extensions_mut().insert(Shell);
+        response
+    });
     let serve = ServeDir::new(dir)
         .append_index_html_on_directories(false)
-        .fallback(ServeFile::new(index));
+        .fallback(shell);
     let csp = spa_csp(config);
     let static_service = Router::new()
         .fallback_service(serve)
@@ -65,9 +74,13 @@ fn spa_csp(config: &Config) -> String {
 }
 
 async fn with_static_headers(req: Request, next: Next, csp: &str) -> Response {
-    // Vite fingerprints everything under /assets, so those never change.
-    let immutable = req.uri().path().starts_with("/assets/");
+    // Vite fingerprints everything under /assets, so a file from there never
+    // changes. The shell may come from there too, for a file that is gone or
+    // was never there, and it changes with every release.
+    let asset = req.uri().path().starts_with("/assets/");
     let mut response = next.run(req).await;
+    let served = response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED;
+    let immutable = asset && served && response.extensions().get::<Shell>().is_none();
     let headers = response.headers_mut();
     headers.insert(
         CACHE_CONTROL,
