@@ -170,8 +170,7 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   rollback the owner orders with `--incident <id> rolling-back`.
 
 ### Maintenance
-- stridelabs-rust at a commit that has `stridelabs-login` and the ML-DSA-44 check
-  (v0.14.2 and those two; no release has them yet).
+- stridelabs-rust v0.15.0, which has `stridelabs-login` and the ML-DSA-44 check.
 
 ## v2026.12.25
 

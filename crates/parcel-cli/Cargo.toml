@@ -51,9 +51,9 @@ reqwest = { version = "0.13", default-features = false, features = [
 ] }
 webpki-root-certs = "1"
 # Signing in at the provider, and the login that every command shares. The
-# same commit as parcel-server's `stridelabs-*` lines (its Cargo.toml says why
-# a rev). `cli` brings no JWT library, no server crate and no TLS of its own.
-stridelabs-login = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "4d73d001626e62af5ae14d03c2a931cc825b974a", features = ["cli"] }
+# same tag as parcel-server's `stridelabs-*` lines. `cli` brings no JWT library, no
+# server crate and no TLS of its own.
+stridelabs-login = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.15.0", features = ["cli"] }
 serde = { version = "1", features = ["derive"] }
 # raw_value: data values are printed with the server's key order, not re-sorted.
 serde_json = { version = "1", features = ["raw_value"] }
@@ -71,8 +71,8 @@ tempfile = "3"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
-# The same commit as above: a sign-in that no provider gave, for tests.
-stridelabs-login = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "4d73d001626e62af5ae14d03c2a931cc825b974a", features = ["test-support"] }
+# The same tag as above: a sign-in that no provider gave, for tests.
+stridelabs-login = { git = "https://github.com/charliek/stridelabs-rust.git", tag = "v0.15.0", features = ["test-support"] }
 base64 = "0.22"
 # A terminal for the tests that need one.
 rustix = { version = "1", features = ["fs", "process", "pty"] }
