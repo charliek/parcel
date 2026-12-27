@@ -52,11 +52,15 @@ impl FrameCaller {
 }
 
 /// Whether a page of a named app started this request: exactly one `Referer`,
-/// at one of the origins in `PARCEL_EMBED_ORIGINS`. A page can leave its
-/// `Referer` out or cut it short, never name another origin in it.
+/// an `http` or `https` address at one of the origins in
+/// `PARCEL_EMBED_ORIGINS`. A page can leave its `Referer` out or cut it short,
+/// never name another origin in it.
 pub(crate) fn from_named_app(headers: &HeaderMap, config: &Config) -> bool {
     only(headers, REFERER.as_str())
         .and_then(|raw| Url::parse(raw).ok())
+        // `Url` also finds an origin inside a `blob:` address, which no browser
+        // sends as a `Referer`.
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
         .map(|url| url.origin().ascii_serialization())
         .is_some_and(|origin| config.embed_origins.contains(&origin))
 }

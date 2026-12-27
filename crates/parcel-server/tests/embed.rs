@@ -784,6 +784,9 @@ async fn the_cookie_counts_only_for_a_named_apps_frame() {
             b"https://falconer.test@evil.test/",
             b"https://falconer.test.evil.test/",
             b"https://evil.test/https://falconer.test/",
+            // The origin `Url` finds in these is the named app's.
+            b"blob:https://falconer.test/0f8b6c1e-7a53-4d1e-9d3f-2b6a5c4e1f00",
+            b"BLOB:https://falconer.test/",
         ] {
             elsewhere.push((
                 format!("referer {}", String::from_utf8_lossy(other)),
@@ -843,7 +846,7 @@ async fn the_cookie_counts_only_for_a_named_apps_frame() {
 async fn the_development_user_is_held_to_the_same_rule() {
     let apps = twice(|c| {
         c.auth_mode = parcel_server::config::AuthMode::Dev;
-        c.embed_origins = vec![NAMED.into()];
+        c.embed_origins = vec![NAMED.into(), "http://localhost:5179".into()];
     });
     for (app, _dir) in apps.await {
         the_development_user(app).await;
@@ -859,6 +862,9 @@ async fn the_development_user(app: TestApp) {
     let good = Ask::frame(&format!("/embed/p/{}", published.parcel.id));
     let answer = ask(&app, &good).await;
     assert_eq!(opened(&app, answer.location()).0.scope, Scope::Owner);
+    // An app in development may be at plain http.
+    let http = good.clone().with("referer", "http://localhost:5179/x");
+    assert_eq!(ask(&app, &http).await.status, StatusCode::FOUND);
     let (_, reason) = refused(&app, &good.with("sec-fetch-dest", "object")).await;
     assert_eq!(reason, "not a frame request");
 }

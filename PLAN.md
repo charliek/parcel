@@ -740,8 +740,9 @@ every page above the parcel, not just the nearest. *Whose request this is* can't
 be said by it, since the session cookie is `SameSite=Lax` and goes along with any
 frame on the same site. So `auth/frame.rs` has, before anything is looked up:
 
-1. exactly one `Referer`, whose origin is a named app's. Without it the address
-   doesn't answer at all, not even for a public parcel;
+1. exactly one `Referer`, an `http` or `https` address, whose origin is a named
+   app's. Without it the address doesn't answer at all, not even for a public
+   parcel;
 2. for the cookie to count: `GET`, this route, and exactly one each of
    `Sec-Fetch-Site: same-site`, `Sec-Fetch-Mode: navigate`,
    `Sec-Fetch-Dest: iframe`. Otherwise the caller is nobody.

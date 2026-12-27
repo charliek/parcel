@@ -97,7 +97,7 @@ PARCEL_E2E_BASE_URL=http://localhost:18110 make e2e   # Playwright
    tokens. Cookie writes need `Origin` = the app origin, and a cookie only
    counts for `Sec-Fetch-Site` same-origin/none. One exception,
    `auth/frame.rs`, for the route `/embed/{*rest}` alone: `GET`, `same-site` +
-   `navigate` + `iframe`, with a `Referer` whose origin is in
+   `navigate` + `iframe`, with an http(s) `Referer` whose origin is in
    `PARCEL_EMBED_ORIGINS`. It reads the session, never sets or clears it. The
    fetch headers and the `Referer` are both needed, and say who started the
    request, not who frames it: that is `frame-ancestors`. Only `http/embed.rs`
