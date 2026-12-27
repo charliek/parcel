@@ -1570,7 +1570,7 @@
       "name": "MIT"
     },
     "title": "Parcel API",
-    "version": "0.2.3"
+    "version": "0.3.0"
   },
   "openapi": "3.1.0",
   "paths": {
