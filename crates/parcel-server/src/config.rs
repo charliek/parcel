@@ -1158,7 +1158,11 @@ fn parse_embed_origins<F: Fn(&str) -> Option<String>>(
     const KEY: &str = "PARCEL_EMBED_ORIGINS";
     let mut origins: Vec<String> = Vec::new();
     let list = env.get(KEY).unwrap_or_default();
-    let entries = list.split(',').map(str::trim).filter(|e| !e.is_empty());
+    // Spaces alone: any other blank is a slip that `Url` would hide.
+    let entries = list
+        .split(',')
+        .map(|e| e.trim_matches(' '))
+        .filter(|e| !e.is_empty());
     for (i, entry) in entries.enumerate() {
         let origin = exact_origin(entry, app_env).and_then(|origin| {
             if origin == origin_string(app_origin) {
@@ -1180,15 +1184,23 @@ fn parse_embed_origins<F: Fn(&str) -> Option<String>>(
 }
 
 /// The origin `entry` is, as a browser writes it, if it is one and nothing more.
+///
+/// `Url` mends what it reads: it drops tabs and line ends, resolves `..`,
+/// turns `\` into `/` and a Unicode name into ASCII. So the origin it finds has
+/// to be the entry as it was written, but for capitals, the scheme's own port
+/// and one slash at the end.
 fn exact_origin(entry: &str, app_env: AppEnv) -> Result<String, &'static str> {
-    const SHAPE: &str = "must be an origin (https://host[:port]) and nothing else";
+    const SHAPE: &str = "must be an origin (https://host[:port]), in ASCII, and nothing else";
     let url = Url::parse(entry).map_err(|_| SHAPE)?;
-    let bare = url.path() == "/"
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && url.username().is_empty()
-        && url.password().is_none();
-    if !bare {
+    let origin = origin_string(&url);
+    let written = entry.strip_suffix('/').unwrap_or(entry);
+    let written = written.to_ascii_lowercase();
+    // `port` is `None` for the scheme's own, which `origin` leaves out.
+    let with_port = match url.port() {
+        None => url.port_or_known_default().map(|p| format!("{origin}:{p}")),
+        Some(_) => None,
+    };
+    if written != origin && Some(written) != with_port {
         return Err(SHAPE);
     }
     // A policy can't name an IPv6 address, and has its own meaning for `*`,
@@ -1201,9 +1213,9 @@ fn exact_origin(entry: &str, app_env: AppEnv) -> Result<String, &'static str> {
         return Err("must name one host, in letters, digits, `-` and `.` (no wildcard)");
     };
     match url.scheme() {
-        "https" => Ok(origin_string(&url)),
+        "https" => Ok(origin),
         "http" if app_env == AppEnv::Development && matches!(host, "localhost" | "127.0.0.1") => {
-            Ok(origin_string(&url))
+            Ok(origin)
         }
         _ => Err("must be https (plain http only in development, at localhost or 127.0.0.1)"),
     }
@@ -1330,6 +1342,13 @@ mod tests {
                 "http://localhost:5181,http://127.0.0.1:9",
                 &["http://localhost:5181", "http://127.0.0.1:9"],
             ),
+            ("HTTPS://A.TEST:443", &["https://a.test"]),
+            ("http://localhost:80/", &["http://localhost"]),
+            // A Unicode name, as browsers send it.
+            (
+                "https://xn--bcher-kva.test",
+                &["https://xn--bcher-kva.test"],
+            ),
         ] {
             let c = load(&[("PARCEL_EMBED_ORIGINS", value)]).unwrap();
             assert_eq!(c.embed_origins, origins, "{value:?}");
@@ -1359,6 +1378,34 @@ mod tests {
             "http://localhost.evil.test",
             "https://parcel.local.stridelabs.ai",
             "https://parcelcontent.local.stridelabs.ai:443",
+            // Each of these `Url` turns into a good origin.
+            "https://a.test/folder/..",
+            "https://a.test/.",
+            "https://a.test/%2e",
+            "https://a.test//",
+            "https://a.te\tst",
+            "https://a.te\nst",
+            "https://a.te\rst",
+            "https://a.test\n",
+            "\thttps://a.test",
+            "\u{1}https://a.test",
+            "https://a.test\u{a0}",
+            "https://b\u{fc}cher.test",
+            "https://\u{ff41}.test",
+            "https://a.te\u{ad}st",
+            "https://%61.test",
+            "https:a.test",
+            "https:/a.test",
+            "https:///a.test",
+            "https:\\\\a.test",
+            "https://a.test\\",
+            "https://@a.test",
+            "https://:@a.test",
+            "https://a.test:",
+            "https://a.test:0443",
+            "https://a.test:08443",
+            "https://0x7f.1",
+            "https://127.1",
         ] {
             // The good entry before it doesn't carry the bad one through.
             let err = load(&[("PARCEL_EMBED_ORIGINS", &format!("https://ok.test,{bad}"))])
