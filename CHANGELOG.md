@@ -83,11 +83,12 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   `docker compose rm -sf keycloak`.
 
 ### Changes
-- `parcel login`: Ctrl-C while a short code is waited for, at "Use this account?" or
-  while the server is asked stops it with exit 3. As after "n", the new sign-in is
-  ended at the provider where that ends no other, and the login says so if it lives
-  on. Ctrl-C once more, after a second, ends the command at once, with exit 130. When the answer with a short code's tokens is lost, or the password was given
-  too long ago, the login says so and stops with exit 3 too.
+- `parcel login`: Ctrl-C while it waits for a browser, a short code or an address, at
+  "Use this account?" or while the server is asked stops it with exit 3. As after "n",
+  the new sign-in is ended at the provider where that ends no other, and the login says
+  so if it lives on. Ctrl-C once more, after a second, ends the command at once, with
+  exit 130. When the provider's answer with the tokens is lost, or the password was
+  given too long ago, the login says so and stops with exit 3 too.
 - The command line refuses a server address with a user name or password in it, and
   its "run `parcel login`" advice names the server where a plain one would sign in
   somewhere else.

@@ -53,7 +53,7 @@ webpki-root-certs = "1"
 # Signing in at the provider, and the login that every command shares. The
 # same commit as parcel-server's `stridelabs-*` lines (its Cargo.toml says why
 # a rev). `cli` brings no JWT library, no server crate and no TLS of its own.
-stridelabs-login = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "8c0a5c5cf7b1ab678542c25620626780c3385403", features = ["cli"] }
+stridelabs-login = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "4d73d001626e62af5ae14d03c2a931cc825b974a", features = ["cli"] }
 serde = { version = "1", features = ["derive"] }
 # raw_value: data values are printed with the server's key order, not re-sorted.
 serde_json = { version = "1", features = ["raw_value"] }
@@ -62,23 +62,21 @@ serde_json = { version = "1", features = ["raw_value"] }
 serde-transcode = "1"
 time = "0.3"
 # The small runtime `stridelabs-login`'s calls run on.
-tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "signal", "sync", "time"] }
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
 toml = "1"
 walkdir = "3"
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
-# Whether Ctrl-C's signal was ignored when we were started.
-libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 # The same commit as above: a sign-in that no provider gave, for tests.
-stridelabs-login = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "8c0a5c5cf7b1ab678542c25620626780c3385403", features = ["test-support"] }
+stridelabs-login = { git = "https://github.com/charliek/stridelabs-rust.git", rev = "4d73d001626e62af5ae14d03c2a931cc825b974a", features = ["test-support"] }
 base64 = "0.22"
 # A terminal for the tests that need one.
 rustix = { version = "1", features = ["fs", "process", "pty"] }
-tokio = { version = "1", features = ["macros", "rt", "test-util"] }
+tokio = { version = "1", features = ["macros", "rt"] }
 # Whether a sign-in was dropped: `stridelabs-login` says so in its log.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 wiremock = "0.6"

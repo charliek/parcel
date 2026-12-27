@@ -44,6 +44,8 @@ pub struct State {
     pub life: u64,
     /// How many seconds ago the password was given.
     pub password_age: u64,
+    /// How long it takes to say where its endpoints are.
+    pub discovery_delay: Duration,
     /// How long the tokens are on their way.
     pub token_delay: Duration,
     /// How long it takes to end a sign-in.
@@ -161,6 +163,7 @@ impl Provider {
             ends_sign_ins: true,
             life: 900,
             password_age: 0,
+            discovery_delay: Duration::ZERO,
             token_delay: Duration::ZERO,
             ending_delay: Duration::ZERO,
             token_answer: None,
@@ -192,7 +195,9 @@ impl Provider {
                 if state.offers_codes {
                     document["device_authorization_endpoint"] = json!(at("device"));
                 }
-                ResponseTemplate::new(200).set_body_json(document)
+                ResponseTemplate::new(200)
+                    .set_body_json(document)
+                    .set_delay(state.discovery_delay)
             }),
             answer("POST", "/token", |state, request| {
                 state.token(&form(request))

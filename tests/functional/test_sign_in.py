@@ -26,7 +26,6 @@ from conftest import (
     MockIdp,
     Server,
     Tenant,
-    Terminal,
     _b64url,
     _start_server,
     _stop,
@@ -618,23 +617,6 @@ def test_ctrl_c_is_heard_at_a_terminal_that_has_stalled(cli: Cli, two: MockIdp, 
         terminal.close()
 
 
-def test_ctrl_c_that_was_ignored_stays_ignored(cli: Cli, two: MockIdp, monkeypatch):
-    """A script's `parcel login … &`: a Ctrl-C there is meant for the script."""
-    monkeypatch.setattr(two.tenants["one"], "device", "on")
-    email = unique_email("Igor Ignored")
-    login = [str(cli.binary), "login", "--device", "--provider", "one"]
-    deaf = ["sh", "-c", "trap '' INT; exec \"$@\"", "sh", *login]
-    terminal = Terminal(deaf, cli.env(None), cli.home)
-    code = terminal.wait_for(r"\b[A-Z]{4}-[A-Z]{4}\b")[0]
-    terminal.process.send_signal(2)
-    two.approve_code(code, email)
-    terminal.wait_for(QUESTION)
-    terminal.process.send_signal(2)
-    terminal.type("y")
-    assert terminal.finish() == 0, terminal.screen
-    assert cli.json("whoami")["email"] == email
-
-
 def test_a_lost_answer_is_told(cli: Cli, two: MockIdp, monkeypatch):
     """The code was good only once: signing in again is all that helps."""
     monkeypatch.setattr(two.tenants["one"], "device", "on")
@@ -649,3 +631,46 @@ def test_a_lost_answer_is_told(cli: Cli, two: MockIdp, monkeypatch):
     [sign_in] = sign_ins(two, email)
     assert sign_in.over
     assert cli.credentials() == []
+
+
+@pytest.mark.parametrize("provider", ["one", "all"])
+@pytest.mark.parametrize("way", ["browser", "paste"])
+def test_a_lost_answer_to_the_browsers_code_is_told(
+    cli: Cli, two: MockIdp, tmp_path: Path, way: str, provider: str
+):
+    email = unique_email("Lost Lou")
+    if way == "browser":
+        cli.bin_dir = tmp_path / "bin"
+        stand_in_openers(cli.bin_dir)
+        terminal = cli.at_a_terminal("login", "--provider", provider, DISPLAY=":0")
+    else:
+        terminal = cli.at_a_terminal("login", "--no-browser", "--provider", provider)
+    authorize = terminal.wait_for(r"http\S+/authorize\?\S+")[0]
+    two.lose_the_answer = True
+    back = two.browse(authorize, email)
+    if way == "browser":
+        httpx.get(back)
+    else:
+        terminal.type(back)
+    assert terminal.finish() == 3, terminal.screen
+    assert not two.lose_the_answer
+    assert "an answer of the provider's was lost" in terminal.screen
+    assert re.search(r"run `parcel login.*` again", terminal.screen), terminal.screen
+    [sign_in] = sign_ins(two, email)
+    # Ended where that ends nothing else, and told of where it isn't.
+    assert sign_in.over == (provider == "one")
+    told = "note: a sign-in may live on at" in terminal.screen
+    assert told == (provider == "all"), terminal.screen
+    assert cli.credentials() == []
+
+
+def test_ctrl_c_while_the_browser_is_waited_for(cli: Cli, two: MockIdp, tmp_path: Path):
+    cli.bin_dir = tmp_path / "bin"
+    stand_in_openers(cli.bin_dir)
+    before = len(two.cli_sign_ins)
+    terminal = cli.at_a_terminal("login", "--provider", "one", DISPLAY=":0")
+    terminal.wait_for("Waiting for you to sign in")
+    terminal.process.send_signal(2)
+    assert terminal.finish() == 3, terminal.screen
+    assert "the sign-in was stopped" in terminal.screen
+    assert len(two.cli_sign_ins) == before

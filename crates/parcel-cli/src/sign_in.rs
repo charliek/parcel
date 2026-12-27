@@ -73,12 +73,18 @@ impl SignIn {
             std::thread::spawn(move || tell.send(ask()));
             told.await.ok()
         };
+        self.run_unless_ctrl_c(answer)?
+    }
+
+    /// [`SignIn::run`], or `None` when Ctrl-C comes before the end, or came before.
+    /// The call is then dropped: only for one that begins nothing.
+    pub fn run_unless_ctrl_c<T>(&self, call: impl Future<Output = T>) -> Option<T> {
         self.run(async {
             tokio::select! {
-                // Listen first: one that comes with the question counts too.
+                // First, so that nothing is asked or called once it has come.
                 biased;
                 () = ctrl_c() => None,
-                answer = answer => answer,
+                done = call => Some(done),
             }
         })
     }
@@ -187,7 +193,12 @@ impl SignIn {
             SignInError::Discovery(why) if why.is_transient() => {
                 unavailable(issuer, &why.to_string())
             }
-            SignInError::PasswordTooOld { .. } => error::auth(err.to_string()),
+            SignInError::PasswordTooOld { .. } | SignInError::Stopped { .. } => {
+                error::auth(err.to_string())
+            }
+            SignInError::AnswerLost { .. } => {
+                error::auth(format!("{err}: run `{}` again", self.login_command))
+            }
             SignInError::Exchange(why) => token_error(issuer, server, why),
             other => anyhow!("could not sign in at {issuer}: {other}"),
         }

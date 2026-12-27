@@ -528,6 +528,8 @@ class MockIdp:
         self.cli_requests.append(f"token {grant_type.rsplit(':', 1)[-1]}")
         nonce = None
         if grant_type == "authorization_code":
+            if used := self._used_codes.get(form.get("code", "")):
+                used.over = True  # as slauth
             grant = self._redeem(tenant, form)
             if isinstance(grant, str):
                 return refuse("invalid_grant", grant)
@@ -551,8 +553,9 @@ class MockIdp:
         sign_in = CliSignIn(tenant.id, grant["email"], grant["scope"])
         with self._lock:
             self.cli_sign_ins.append(sign_in)
-            if "device_code" in form:
-                self._used_codes[form["device_code"]] = sign_in
+            code = form.get("device_code") or form.get("code")
+            if code is not None:
+                self._used_codes[code] = sign_in
         return self._cli_tokens(tenant, sign_in, nonce)
 
     def _cli_refresh(

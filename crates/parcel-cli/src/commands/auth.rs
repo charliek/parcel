@@ -9,9 +9,9 @@ use parcel_types::{CliSignIn, Me, ServerInfo, UpdateMeRequest};
 use reqwest::Url;
 use serde::Serialize;
 use stridelabs_login::cli::{
-    begin_device, begin_pasted, sign_in, Account, BrowserOpener, CallbackError, ClientConfig,
-    DeviceError, Kept, ListenerOptions, LocalNames, NobodyHere, NotKept, NotRevoked, Pages, Place,
-    Replaced, ResourceError, SignInError, SignedIn, SystemOpener, Way, Wishes,
+    begin_device, begin_pasted, sign_in_or_stop, Account, BrowserOpener, CallbackError,
+    ClientConfig, DeviceError, Kept, ListenerOptions, LocalNames, NobodyHere, NotKept, NotRevoked,
+    Pages, Place, Replaced, ResourceError, SignInError, SignedIn, SystemOpener, Way, Wishes,
 };
 
 use super::{ask, authed_api, confirm};
@@ -206,7 +206,9 @@ fn sign_in_by(
                     Ok(())
                 };
                 let options = ListenerOptions::new(Pages::new("Parcel"));
-                match here.run(sign_in(here.http(), config, &opener, &options)) {
+                listen()?;
+                let done = sign_in_or_stop(here.http(), config, &opener, &options, ctrl_c());
+                match here.run(done) {
                     Ok(done) => return Ok(done),
                     Err(why) => match why.instead() {
                         None => return Err(no_sign_in(here, config, why)),
@@ -218,9 +220,9 @@ fn sign_in_by(
                 }
             }
             Way::Code => {
-                let done = here.run(async {
-                    let pending = begin_device(here.http(), config).await?;
-                    listen();
+                listen()?;
+                let begun = here.run_unless_ctrl_c(begin_device(here.http(), config));
+                let done = begun.ok_or_else(cancelled)?.and_then(|pending| {
                     eprintln!(
                         "To sign in, open this address in any browser and type the code:\n\n  \
                          {}\n  {}\n\nThe code is good for {}. Waiting for you to approve it \
@@ -229,19 +231,14 @@ fn sign_in_by(
                         pending.user_code(),
                         minutes(pending.expires_in())
                     );
-                    pending.wait_or_stop(ctrl_c()).await
+                    here.run(pending.wait_or_stop(ctrl_c()))
                 });
                 match done {
                     Ok(done) => return Ok(done),
                     Err(why) => match why.instead(place) {
                         Ok(None) => {
-                            // There may be none: that is what an answer that
-                            // was lost leaves open.
                             if let Some(why) = why.not_revoked() {
-                                say(&format!(
-                                    "note: a sign-in may live on at {issuer} ({why}); it runs out \
-                                     by itself"
-                                ));
+                                say_one_may_live_on(issuer, why);
                             }
                             return Err(here.device_error(config, why));
                         }
@@ -273,17 +270,19 @@ fn sign_in_by(
 
 /// How a new sign-in failed, once it is said if the provider still has one.
 fn no_sign_in(here: &SignIn, config: &ClientConfig, why: SignInError) -> anyhow::Error {
-    if let Some(why) = why.not_revoked() {
-        say_it_lives_on("the new sign-in", config.issuer(), why);
+    match (why.not_revoked(), &why) {
+        (Some(left), SignInError::AnswerLost { .. }) => say_one_may_live_on(config.issuer(), left),
+        (Some(left), _) => say_it_lives_on("the new sign-in", config.issuer(), left),
+        (None, _) => {}
     }
     here.sign_in_error(config, why)
 }
 
 fn paste(here: &SignIn, config: &ClientConfig) -> Result<SignedIn> {
+    listen()?;
     let failed = |e| no_sign_in(here, config, e);
-    let pending = here
-        .run(begin_pasted(here.http(), config))
-        .map_err(failed)?;
+    let begun = here.run_unless_ctrl_c(begin_pasted(here.http(), config));
+    let pending = begun.ok_or_else(cancelled)?.map_err(failed)?;
     eprintln!(
         "To sign in, open this address in any browser:\n\n  {}\n\nIt ends on a page that can't be \
          shown, which is expected: copy that page's whole address and paste it here.",
@@ -358,6 +357,13 @@ fn ending(info: &ServerInfo, issuer: &str) -> Replaced {
     } else {
         Replaced::Leave
     }
+}
+
+/// After an answer that was lost there may be a sign-in to end, or none.
+fn say_one_may_live_on(issuer: &str, why: &NotRevoked) {
+    say(&format!(
+        "note: a sign-in may live on at {issuer} ({why}); it runs out by itself"
+    ));
 }
 
 fn say_it_lives_on(which: &str, issuer: &str, why: &NotRevoked) {

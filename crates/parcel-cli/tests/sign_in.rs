@@ -581,6 +581,56 @@ async fn ctrl_c_is_a_no_wherever_a_login_waits() {
     assert!(credentials(&sandbox).is_empty());
 }
 
+/// A script's `parcel login … &` is started with the key ignored: a Ctrl-C there
+/// is meant for the script.
+#[tokio::test]
+async fn ctrl_c_that_was_ignored_stays_ignored() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let mut cmd = sandbox.parcel(&provider.parcel().uri());
+    cmd.args(["login", "--no-browser"]);
+    let mut deaf = Command::new("sh");
+    deaf.args(["-c", "trap '' INT; exec \"$0\" \"$@\""]);
+    deaf.arg(cmd.get_program()).args(cmd.get_args());
+    for (name, value) in cmd.get_envs() {
+        match value {
+            Some(value) => deaf.env(name, value),
+            None => deaf.env_remove(name),
+        };
+    }
+    let mut login = Terminal::run(&mut deaf);
+    let screen = login.wait_for("Address: ");
+    login.interrupt();
+    let authorize = screen.lines().find(|l| l.contains("/authorize?")).unwrap();
+    login.type_line(&provider.browse(authorize.trim()));
+    login.wait_for(QUESTION);
+    login.interrupt();
+    login.type_line("y");
+    let (code, screen) = login.finish();
+    assert_eq!(code, Some(0), "{screen}");
+    assert_eq!(credentials(&sandbox).len(), 1);
+}
+
+/// Before a login has begun anything there is nothing to hear out.
+#[tokio::test]
+async fn ctrl_c_does_not_wait_for_a_slow_provider() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    provider.state().discovery_delay = Duration::from_secs(60);
+    for way in ["--no-browser", "--device"] {
+        provider.state().asked.clear();
+        let mut cmd = sandbox.parcel(&provider.parcel().uri());
+        let login = Terminal::run(cmd.args(["login", way]));
+        let start = Instant::now();
+        while provider.state().asked.is_empty() {
+            assert!(start.elapsed().as_secs() < 20, "{}", login.screen());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        login.interrupt();
+        let (code, screen) = login.finish();
+        assert_eq!(code, Some(3), "{way}: {screen}");
+        assert!(screen.contains("the login was cancelled"), "{screen}");
+    }
+}
+
 /// The first Ctrl-C is heard out, which can take a while. Another one isn't.
 #[tokio::test]
 async fn a_second_ctrl_c_ends_the_command() {
