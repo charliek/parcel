@@ -11,6 +11,9 @@ import { createParcelViaApi, deleteParcelViaApi, parcelFrame, uniq } from './hel
  * port those of a stranger. All are ports of one site, `localhost`, which is
  * what makes a stranger's request look like the app's but for its `Referer`.
  * The stack has no sign-in: its one user counts only where a session would.
+ *
+ * So the base URL has to be `http://localhost:<port>`: beside an HTTPS stack
+ * with a name of its own these pages are of another site, and of no named app.
  */
 
 const SANDBOX =
@@ -52,7 +55,14 @@ function serve(port: number): Promise<Server> {
 }
 
 test.beforeAll(async ({ baseURL, request }) => {
-  const port = Number(new URL(baseURL ?? '').port);
+  const base = new URL(baseURL ?? '');
+  const port = Number(base.port);
+  if (base.protocol !== 'http:' || base.hostname !== 'localhost' || !port) {
+    throw new Error(
+      `embed.spec.ts runs at http://localhost:<port> only, not at ${base.origin}: ` +
+        'start `scripts/e2e-stack.sh` and set PARCEL_E2E_BASE_URL=http://localhost:18110',
+    );
+  }
   [app, stranger] = [`http://localhost:${port + 1}`, `http://localhost:${port + 2}`];
   await serve(port + 1);
   await serve(port + 2);
@@ -121,17 +131,32 @@ test('a named app shows a parcel, which works as in Parcel', async ({ page, requ
   await tab.close();
   await expect(frame.getByRole('heading', { name: marker })).toBeVisible();
 
-  // The helper has nobody to talk to here, and doesn't try.
+  // The helper has nobody to talk to here, and doesn't try: not after a click,
   await page.mouse.click(5, 400);
-  expect(said).toEqual([]);
+  // not when the page moves within itself,
+  await frame.locator('html').evaluate(async () => {
+    const moved = new Promise((resolve) => window.addEventListener('hashchange', resolve));
+    location.hash = '#part-3';
+    await moved;
+  });
 
-  // Left, and come back to by history.
+  // and not when the tab leaves and comes back by history.
   const before = ran.filter((m) => m === marker).length;
   await page.goto(`${app}/other`);
   await page.goBack();
   await expect(frame.getByRole('heading', { name: marker })).toBeVisible();
   await expect(frame.locator('#data')).toHaveText('saved');
   expect(before).toBe(1);
+
+  // Nor when the app puts something else in its frame. (Of a message sent while
+  // the whole tab is left, as above, browsers say nothing.)
+  await page.locator('#parcel').evaluate((frame: HTMLIFrameElement, src) => {
+    const loaded = new Promise((resolve) => frame.addEventListener('load', resolve));
+    frame.src = src;
+    return loaded.then(() => undefined);
+  }, `${app}/other`);
+  await expect(frame.getByText('elsewhere')).toBeVisible();
+  expect(said).toEqual([]);
 });
 
 test("the refusal page has no origin, and its link opens Parcel's viewer", async ({

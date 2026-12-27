@@ -10,11 +10,11 @@ import { defineConfig, devices } from '@playwright/test';
  *
  * - Default: `bun run e2e` starts (or reuses) Vite on :5178, which proxies
  *   `/api` to the backend on :8106.
- * - Against another stack: `PARCEL_E2E_BASE_URL=https://parcel.local.stridelabs.ai bun run e2e`
- *   (no dev server is started).
+ * - Against another stack: `PARCEL_E2E_BASE_URL=http://localhost:18110 bun run e2e`
+ *   beside `scripts/e2e-stack.sh`, as CI does (no dev server is started).
  *
- * `embed.spec.ts` needs a server that names another app: `PARCEL_EMBED_ORIGINS`
- * at the port after the base URL's, as `scripts/e2e-stack.sh` sets it.
+ * `embed.spec.ts` needs `http://localhost:<port>`, and a server that names the
+ * app at the next port, as `scripts/e2e-stack.sh` does.
  */
 const BASE_URL = process.env.PARCEL_E2E_BASE_URL ?? 'http://localhost:5178';
 const START_DEV_SERVER = !process.env.PARCEL_E2E_BASE_URL;
