@@ -23,6 +23,11 @@ content domain can be a sibling subdomain without being able to touch
 `stridelabsusercontent.com`) would add defence in depth and is a one-line
 change to `CONTENT_DOMAIN`.
 
+The web app's pages carry `Cross-Origin-Opener-Policy: same-origin-allow-popups`, so
+that no other site keeps hold of a window with Parcel in it. Browsers enforce it only
+in a secure context: an install at a plain `http://` address that isn't loopback runs
+without that protection.
+
 ## One-time setup (per environment)
 
 Shown for production; substitute `staging` / `parcel-staging` names.

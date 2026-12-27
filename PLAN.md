@@ -75,13 +75,16 @@ User HTML is untrusted. It is never served from the app origin.
   post messages to the parcel in the frame, and a parcel that does what any message
   says would act for the person looking. The windows a parcel opens itself still
   answer to it, pages of Parcel's excepted. Everything the static directory answers
-  has the header (the shell at any address, assets, 304s); no route has it, `/embed`
-  included, and nothing on the content host: by the HTML standard a document with a
-  `sandbox` policy doesn't load with it in a tab of its own. For the same reason a link to Parcel
-  opens the browser's error page from a sandboxed frame without
-  `allow-popups-to-escape-sandbox`. What it doesn't stop: messages from whoever
-  opens or frames a content link, and from windows the parcel opened. A page that
-  listens has to check who speaks.
+  has the header (the shell at any address, assets, 304s). No route has it, nor has
+  the `/embed` router when it is on (when it is off, `/embed` is one more address
+  with the shell), nor anything on the content host: by the HTML standard a document
+  with a `sandbox` policy doesn't load with it in a tab of its own. For the same
+  reason a link to Parcel opens the browser's error page from a sandboxed frame
+  without `allow-popups-to-escape-sandbox`. What it doesn't stop: messages from
+  whoever opens or frames a content link, and from windows the parcel opened. A page
+  that listens has to check who speaks. Browsers honour it only in a secure context:
+  over https, or at a loopback address. An install at plain `http://` elsewhere
+  doesn't have this protection.
 - `{token}` is an HMAC-SHA256 capability (`PARCEL_CONTENT_SIGNING_KEY`) over
   `(parcel id, version, expiry)`. Relative URLs inside a parcel resolve under the
   same token prefix, so multi-file parcels just work with no cookies.

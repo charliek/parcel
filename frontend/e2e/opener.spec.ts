@@ -18,6 +18,11 @@ import {
  * send it.
  */
 
+// Of the first failure, not only of a retry: when this was tried by hand, a
+// parcel's link to another once showed no parcel in Chromium, and the cause isn't
+// known. The trace has the frames, the console and the requests.
+test.use({ trace: 'retain-on-failure' });
+
 let app = '';
 let stranger = '';
 let elsewhere: Elsewhere | undefined;
