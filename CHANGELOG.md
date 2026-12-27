@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## v2026.12.27.2
+
+### Rollout notes
+- **Every `parcel` command line older than 0.3.0 stops at this deploy for whatever
+  needs a login,** `parcel login` included, until it is upgraded and `parcel login` is
+  run on that machine. Reading public parcels fails too while it has an old token,
+  since it sends the token along, and still works without one.
+- The web app's Tokens page becomes the Account page. Reload open Parcel tabs.
+- No migration.
+- The way back is to move traffic to `parcel-00015-q5x` (`v2026.12.27`), and no
+  further: `v2026.12.25` refuses the logins of 0.3.0. Old `pcl_` tokens then work
+  again as they did, except those that ended meanwhile. It has never been rehearsed
+  in production (deploy/README.md, "Rollback").
+- slauth must not sign Parcel's tokens with ML-DSA-44 until this release has settled:
+  after that, before Parcel goes back, slauth has to go back to RS256 for the API and
+  for `/mcp`, and then an access token's lifetime and five minutes have to pass
+  (deploy/README.md, "ML-DSA-44 access tokens from slauth").
 
 **Upgrading a server to the release without `pcl_` tokens:** it takes none of the
 API tokens Parcel made itself, and `parcel` before 0.3 can't sign in to it: it says to
@@ -19,7 +35,8 @@ that sent one to `/mcp` has to sign in. Before you deploy it:
 `PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS` is gone; one still set is ignored. There is no
 migration: the tables of the old tokens and logins stay for now, unused. To go back,
 deploy the release before again, and the old tokens work as they did (not once slauth
-signs with ML-DSA-44, below).
+signs with ML-DSA-44, below). `parcel-server gc` no longer deletes expired device
+logins, and its report has no `device_codes_purged`.
 
 ### Removed
 - Parcel's own API tokens (`pcl_…`) and device login: the `/api/v1/tokens` and
@@ -34,9 +51,10 @@ signs with ML-DSA-44, below).
   `smoke-users.toml` is unused.
 
 ### Added
-- slauth's access tokens may be signed with ML-DSA-44 as well as RS256, at the API
-  and at `/mcp`. slauth must not switch before this release is deployed, nor
-  Parcel go back past it afterwards (`deploy/README.md`).
+- Access tokens from the provider with the id `slauth` may be signed with ML-DSA-44 as
+  well as RS256, at the API and at `/mcp`. slauth must not switch before this release
+  is deployed, nor Parcel go back past it afterwards, unless slauth goes back first
+  and its last ML-DSA-44 token has run out (`deploy/README.md`).
 
 ### Maintenance
 - stridelabs-rust v0.15.0, which has the ML-DSA-44 check.
