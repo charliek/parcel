@@ -96,6 +96,11 @@ CLI_AUDIENCE = "parcel"
 # release's tag turns out earlier than this, these checks are silently left out, so its
 # report is read for `signin.cli`.
 CLI_SINCE = "v2026.12.26"
+# The app that shows production's parcels in a frame (deploy/env.production), and the
+# first release that lets it. A guess as well: that release's report is read for
+# `anon.embed`.
+FALCONER = "https://falconer.stridelabs.ai"
+EMBED_SINCE = "v2026.12.27"
 MCP_SCOPE = "openid parcel:read"  # whoami needs only read; no offline_access
 # `__Host-` on an https origin, plain on http (crates/parcel-server/src/auth/cookie.rs).
 SESSION_COOKIES = ("__Host-parcel_session", "parcel_session")
@@ -104,6 +109,7 @@ SWEEP_MAX = 5
 TOKENS_PAGE = "parcel's /tokens page"  # where a person revokes a `pcl_` token
 JSON_ACCEPT = {"Accept": "application/json"}
 HTML_ACCEPT = {"Accept": "text/html"}
+NO_PARCEL = "a" * 12  # well formed, and nobody's: ids are random
 # What a browser sends for a frame's navigation from another host of the same site; the
 # framing app's `Referer` goes with it (`framed_by`).
 FRAME = {
@@ -494,6 +500,22 @@ def anon_mcp(run):
     if metadata not in answer.header("WWW-Authenticate"):
         run.fail("POST /mcp: the 401 doesn't name /mcp's resource_metadata")
     run.pass_("401 with resource_metadata")
+
+
+@APP.check("anon.embed", tier="anon", profiles=("production",), since=EMBED_SINCE)
+def anon_embed(run):
+    """Who may frame a parcel, read off the refusal of one there isn't: exactly parcel's
+    own app and Falconer, so a lost setting fails and so does an origin too many."""
+    what = "GET /embed/p/{id} (no such parcel, as Falconer's frame)"
+    answer = run.call("GET", f"/embed/p/{NO_PARCEL}", headers=framed_by(FALCONER))
+    run.secret(answer.header("Location"))
+    run.expect(answer, 404, what=what)
+    for name in ("X-Frame-Options", "Set-Cookie", "Location"):
+        if answer.header(name):
+            run.fail(f"{what}: 404, but with {name}")
+    if ancestors(policies_of(answer)) != [slsmoke.origin_of(run.url), FALCONER]:
+        run.fail(f"{what}: frame-ancestors isn't exactly parcel's app and Falconer")
+    run.pass_("only parcel and Falconer may show a parcel in a frame")
 
 
 # --- signed in -------------------------------------------------------------------------------

@@ -39,7 +39,8 @@ from slsmoke_fakes import (
     _s256,
 )
 
-TAG = "v2026.12.26"
+TAG = "v2026.12.27"
+BEFORE_EMBED = "v2026.12.26"  # a release that lets no other app frame a parcel
 BEFORE_CLI = "v2026.12.25"  # a release that takes no command-line token
 EMAIL = "smoke+parcel@example.test"
 PASSWORD = "pw-" + secrets.token_urlsafe(12)
@@ -59,7 +60,7 @@ class FakeParcel(FakeServer):
     `pause_pcl`, `logout_noop`, `mcp_other`, `mcp_is_error`, `mcp_no_metadata`,
     `mcp_takes_id_token`, `refuse_cli`, `cli_other`, `mcp_takes_cli`,
     `api_takes_connector`, `cookie_beats_bearer`, `fail_publish`, `publish_then_500`, `fail_update`, `no_csp`,
-    `csp`, `framers`, `embed_takes_anyone`, `embed_shows_another`, `frame_session_everywhere`,
+    `csp`, `framers`, `embed_header`, `embed_takes_anyone`, `embed_shows_another`, `frame_session_everywhere`,
     `delete_noop`, `on_mint`, `refuse_minted`, `fail_token_list`, `spa_asset`."""
 
     def __init__(self, slauth: FakeSlauth, clock: FakeClock):
@@ -92,7 +93,8 @@ class FakeParcel(FakeServer):
         self.fail_update = False
         self.no_csp = False
         self.csp: str | None = None  # the content CSP's value, when not parcel's own
-        self.framers: list = []  # PARCEL_EMBED_ORIGINS
+        self.framers: list = [smoke.FALCONER]  # PARCEL_EMBED_ORIGINS
+        self.embed_header: tuple | None = None  # one more on the embed address's refusals
         self.embed_takes_anyone = False  # no Referer needed
         self.embed_shows_another = False  # a link to some other page
         self.frame_session_everywhere = False  # the frame rule on every route
@@ -549,7 +551,9 @@ class FakeParcel(FakeServer):
             p = self._owned(parcel_id, self._session(request) if frame else None)
             headers = [("Content-Security-Policy", self._ancestors())]
             if p is None or not (named or self.embed_takes_anyone):
-                return Reply(404, b"<p>This parcel can't be shown here.", headers)
+                extra = [self.embed_header] if self.embed_header else []
+                page = b"<p>This parcel can't be shown here."
+                return Reply(404, page, headers + extra)
             token = secrets.token_urlsafe(20)
             version = 1 if self.embed_shows_another else len(p["versions"])
             self.grants[token] = (parcel_id, version)
@@ -799,6 +803,14 @@ class SmokeTest(unittest.TestCase):
     def production(self, *extra) -> Ran:
         return self.run_smoke("production", "--tag", TAG, *extra)
 
+    def serve(self, tag: str) -> Ran:
+        """The production smoke of another release than TAG."""
+        self.app.version = tag
+        self.runner.cloud_run(
+            service="parcel", revision=REVISION, digest=DIGEST, tags={DIGEST: [tag]}
+        )
+        return self.run_smoke("production", "--tag", tag)
+
     def assert_no_secret(self, ran: Ran) -> None:
         """Case 11, in every case: no value the fakes handed out (tokens, codes, sessions,
         the parcel session cookie, `pcl_` tokens), no password and no content capability
@@ -876,6 +888,7 @@ class SmokeTest(unittest.TestCase):
             "health.spa",
             "anon.me",
             "anon.mcp",
+            "anon.embed",
             "signin.slauth",
             "signin.not-admin",
             "signin.session",
@@ -1055,15 +1068,8 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(ran.status("mcp.whoami"), "PASS")
 
     def test_cli_checks_are_left_out_for_a_release_before_them(self):
-        self.app.version = BEFORE_CLI
         self.app.refuse_cli = True  # such a release would fail them
-        self.runner.cloud_run(
-            service="parcel",
-            revision=REVISION,
-            digest=DIGEST,
-            tags={DIGEST: [BEFORE_CLI]},
-        )
-        ran = self.run_smoke("production", "--tag", BEFORE_CLI)
+        ran = self.serve(BEFORE_CLI)
         self.assertEqual(ran.code, 0, ran.out + ran.err)
         for left_out in (
             "signin.cli",
@@ -1165,24 +1171,51 @@ class SmokeTest(unittest.TestCase):
 
     def test_a_named_app_is_tried_as_a_frame(self):
         def embeds():
-            return self.app.requests("GET", "/embed/.*")
+            made_up = f"/embed/p/{smoke.NO_PARCEL}"
+            asked = self.app.requests("GET", "/embed/.*")
+            return [r for r in asked if r["path"] != made_up]
 
-        ran = self.production()
-        self.assertEqual(ran.code, 0, ran.out)
-        self.assertEqual(embeds(), [], "nobody is named")
-        self.assertNotIn("another app", ran.detail("write.page"))
-        self.app.framers = ["https://framer.test", "https://second.test"]
         ran = self.production()
         self.assertEqual(ran.code, 0, ran.out)
         self.assertIn("shown in another app", ran.detail("write.page"))
         asked, control = embeds()
-        self.assertEqual(asked["headers"].get("referer"), "https://framer.test/")
+        self.assertEqual(asked["headers"].get("referer"), smoke.FALCONER + "/")
         self.assertNotIn("referer", control["headers"])
         for request in (asked, control):
             self.assertEqual(request["headers"]["sec-fetch-dest"], "iframe")
 
+    def test_frames_are_left_out_for_a_release_before_them(self):
+        self.app.framers = []
+        ran = self.serve(BEFORE_EMBED)
+        self.assertEqual(ran.code, 0, ran.out + ran.err)
+        self.assertIn(ran.status("anon.embed"), (None, "SKIP"))
+        self.assertNotIn("another app", ran.detail("write.page"))
+        self.assertEqual(self.app.requests("GET", "/embed/.*"), [])
+
+    def test_who_may_frame_a_parcel_is_exactly_two(self):
+        for framers in (
+            [],
+            ["https://falconer.example"],
+            [smoke.FALCONER, "https://second.test"],
+        ):
+            with self.subTest(framers=framers):
+                self.app.framers = framers
+                ran = self.production()
+                self.assertEqual(ran.code, 1, ran.out)
+                self.assertEqual(ran.status("anon.embed"), "FAIL")
+        self.app.framers = [smoke.FALCONER]
+        for header in (
+            ("X-Frame-Options", "DENY"),
+            ("Set-Cookie", "parcel_session=; Max-Age=0"),
+            ("Location", "/p/nothing"),
+        ):
+            with self.subTest(header=header[0]):
+                self.app.embed_header = header
+                ran = self.production()
+                self.assertEqual(ran.status("anon.embed"), "FAIL")
+                self.assertIn(header[0], ran.detail("anon.embed"))
+
     def test_a_frame_that_isnt_held_to_the_rule_fails_write(self):
-        self.app.framers = ["https://framer.test"]
         for knob, detail in {
             "embed_takes_anyone": "no Referer",
             "embed_shows_another": "another page",
@@ -1414,6 +1447,7 @@ class SmokeTest(unittest.TestCase):
             "signin.control.cli-mcp",
             "signin.control.connector-api",
             "anon.mcp",
+            "anon.embed",
             "build.digest",
             "logs.errors",
             "health.spa",

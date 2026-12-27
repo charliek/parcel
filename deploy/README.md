@@ -404,8 +404,11 @@ line's client `parcel-cli`), mcp (the connector `parcel-claude-code`), pat
 (parcel's `pcl_` API token), write, logs. `signin.cli` signs the smoke user in as
 `parcel-cli`, asks `/api/v1/me` and revokes; in production two controls check
 that this token is refused at `/mcp` and a connector's at the API. They are left
-out on a tag older than `CLI_SINCE`. The local smoke needs a local slauth that
-has `parcel-cli`.
+out on a tag older than `CLI_SINCE`. `anon.embed` (production, from
+`EMBED_SINCE`) checks that exactly Parcel and Falconer may show a parcel in a
+frame: change it with `EMBED_ORIGINS` in `deploy/env.production`. The first
+release that has it counts as checked only if the report lists `anon.embed`. The
+local smoke needs a local slauth that has `parcel-cli`.
 The write tier publishes a private one-file page titled `smoke-<run id>`,
 fetches it from the content origin, adds a version, shows it as the frame of
 another app when one is named (`PARCEL_EMBED_ORIGINS`), then deletes it and
