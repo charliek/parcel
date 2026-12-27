@@ -4,19 +4,24 @@
 use bytes::Bytes;
 use parcel_server::storage::{BlobStore, GcsBlobStore};
 
-const EMULATOR: &str = "http://localhost:4447";
+/// The compose file's, or another one's address, so that two checkouts can be
+/// tested apart.
+fn emulator() -> String {
+    std::env::var("PARCEL_TEST_GCS").unwrap_or_else(|_| "http://localhost:4447".into())
+}
 
 async fn bucket() -> String {
+    let emulator = emulator();
     let http = reqwest::Client::new();
     let name = format!("parcel-test-{}", uuid::Uuid::new_v4().simple());
     let response = http
-        .post(format!("{EMULATOR}/storage/v1/b?project=test"))
+        .post(format!("{emulator}/storage/v1/b?project=test"))
         .json(&serde_json::json!({ "name": name }))
         .send()
         .await
         .unwrap_or_else(|e| {
             panic!(
-                "fake-gcs-server is not reachable at {EMULATOR} ({e}). \
+                "fake-gcs-server is not reachable at {emulator} ({e}). \
                  Start it with `docker compose up -d fake-gcs`."
             )
         });
@@ -35,7 +40,7 @@ async fn round_trips_through_the_emulator() {
         reqwest::Client::new(),
         bucket,
         "env".into(),
-        Some(EMULATOR.into()),
+        Some(emulator()),
         None,
         1 << 20,
     )

@@ -140,10 +140,12 @@ jobs:
         env:
           PARCEL_E2E_BASE_URL: http://localhost:18110
         run: bun run e2e
-      - if: failure()
+      # Also when all passes: a first failure that passes on its retry is only seen
+      # here. The attempt is in the name because a name can be used once in a run.
+      - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: playwright-report
+          name: playwright-report-${{ github.run_attempt }}
           path: |
             frontend/playwright-report
             frontend/test-results

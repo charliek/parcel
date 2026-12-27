@@ -362,6 +362,79 @@ async fn the_rest(w: World) {
     }
 }
 
+/// Only the web app's own answers have a `Cross-Origin-Opener-Policy`
+/// (`spa.rs` says which and what). No route has it, nor what is refused before
+/// a route is looked for, nor the embed address: its pages have a `sandbox`
+/// policy, and by the HTML standard such a page doesn't load with it in a tab
+/// of its own.
+#[tokio::test]
+async fn no_route_has_an_opener_policy() {
+    for w in worlds().await {
+        opener_policies(w).await;
+    }
+}
+
+async fn opener_policies(w: World) {
+    let form = Form::new()
+        .metadata(json!({"visibility": "private"}))
+        .file("index.html", PAGE);
+    let r = w
+        .app
+        .post_multipart("/api/v1/parcels", Some(&w.owner.token), &form)
+        .await;
+    let made: PublishResult = expect_json(r, StatusCode::CREATED).await;
+    let id = made.parcel.id;
+    let (get, post) = (Method::GET, Method::POST);
+    let mut asked: Vec<(Method, String, u16)> = [
+        ("/api/v1/me".to_string(), 200),
+        (format!("/api/v1/parcels/{id}/view"), 200),
+        // The file as a download.
+        (
+            format!("/api/v1/parcels/{id}/versions/1/files/index.html"),
+            200,
+        ),
+        ("/api/v1/parcels/nothing".into(), 404),
+        ("/auth/login".into(), 303),
+        // A failed one.
+        ("/auth/callback".into(), 303),
+        ("/auth/callback/test".into(), 303),
+        (format!("/embed/p/{id}"), 302),
+        ("/embed/p/nothing".into(), 404),
+        ("/embed".into(), 404),
+    ]
+    .into_iter()
+    .map(|(path, status)| (get.clone(), path, status))
+    .collect();
+    asked.push((post.clone(), format!("/embed/p/{id}"), 405));
+    asked.push((post.clone(), "/auth/logout".into(), 403));
+    let header = "cross-origin-opener-policy";
+    for (method, path, status) in asked {
+        let request = if path.starts_with("/embed") {
+            Ask::frame(&path)
+        } else {
+            Ask::plain(&path).and("sec-fetch-site", "same-origin")
+        };
+        let request = request.cookie(&w.cookie).method(method);
+        let answer = ask(&w.app, &request).await;
+        assert_eq!(answer.status.as_u16(), status, "{path}: {}", answer.body);
+        assert_eq!(answer.header(header), None, "{path}");
+    }
+    for (what, method, path) in NO_SESSION {
+        let request = Ask::plain(path).method(method.parse().unwrap());
+        let answer = ask(&w.app, &request).await;
+        let from_web_app = matches!(what, "a static file" | "the web app's shell");
+        let expected = (from_web_app && w.web_app.is_some()).then_some("same-origin-allow-popups");
+        assert_eq!(answer.header(header), expected, "{method} {path}");
+    }
+    // The body limit answers before anything looks at the address.
+    let huge = Ask::plain("/")
+        .method(post)
+        .and("content-length", "999999999999");
+    let answer = ask(&w.app, &huge).await;
+    assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(answer.header(header), None);
+}
+
 /// Every `.route("…")` written in `src/http/` has a place above. A partial
 /// inventory: it can't see what a library or another module adds (MCP, the
 /// API description's page, the fallback), which are asked by name.

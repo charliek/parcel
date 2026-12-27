@@ -89,6 +89,35 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   so if it lives on. Ctrl-C once more, after a second, ends the command at once, with
   exit 130. When the provider's answer with the tokens is lost, or the password was
   given too long ago, the login says so and stops with exit 3 too.
+- A page of another site that opens Parcel in a window no longer keeps hold of it
+  (`Cross-Origin-Opener-Policy: same-origin-allow-popups` on the web app). It could
+  post messages to the parcel in the viewer, and one that does what any message says
+  would have obeyed. Windows a parcel opens itself work as before, except that it
+  loses its hold of one that shows Parcel.
+  **A link to Parcel inside a sandboxed frame needs
+  `allow-popups-to-escape-sandbox`** in that frame's `sandbox`: without it the
+  browser now shows an error page in the new tab. Before, Parcel opened there, and
+  worked if the sandbox had `allow-scripts allow-same-origin`. Parcel's own viewer
+  and the frame that deploy/README.md describes have it.
+  A page of Parcel that a browser had before the upgrade, open in a tab or kept, isn't
+  protected until a navigation or a reload brings an answer with the header; an old
+  one that something in between still holds doesn't count. Moving about inside the
+  web app loads no page. Browsers enforce the header only over https or at a
+  loopback address: an install at plain `http://` elsewhere doesn't get it.
+- An address under `/assets/` with no file is answered with the web app's page, as
+  any unknown address is, but no longer to be kept for a year. An asset that was
+  missing for a moment, as during a deploy, could stay broken in a browser. Copies
+  kept from before last until the browser drops them.
+- The server, and `parcel-server migrate`, refuse to start with a
+  `PARCEL_APP_ORIGIN` or `PARCEL_CONTENT_ORIGIN` that isn't an origin as it is
+  written: `scheme://host[:port]`, with a host of letters, digits, `-` and `.`. Both
+  go into security policies, where a `*` or a `;` means something else. Plain
+  `http://` stays allowed. **Some values that worked are refused too**, because
+  the server used to mend them. Write a port without a zero in front (`:443`, not
+  `:0443`), an IPv4 address with its four parts (`127.0.0.1`, not `127.1`), a name
+  that isn't ASCII in its `xn--` form, and nothing after the port but one `/` at
+  most. A name with `_` in it, or an IPv6 address, was taken before but no browser
+  showed a parcel with it.
 - The command line refuses a server address with a user name or password in it, and
   its "run `parcel login`" advice names the server where a plain one would sign in
   somewhere else.

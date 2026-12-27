@@ -93,17 +93,19 @@ PARCEL_E2E_BASE_URL=http://localhost:18110 bun run e2e   # beside `scripts/e2e-s
 ```
 
 The second is the way to run all of it. Another stack that is already running
-does for every file but `embed.spec.ts`.
+does for every file but `embed.spec.ts` and `opener.spec.ts`.
 
 The backend's `PARCEL_APP_ORIGIN` must match the origin the tests load (for
 example `http://localhost:5178`). Otherwise the content host's
 `frame-ancestors` policy blocks the viewer iframe.
 
-`embed.spec.ts` serves another app's pages on `localhost`, at the port after the
-base URL's. So it runs only at `http://localhost:<port>`, never beside the HTTPS
-stack, and the backend has to name that app, as `scripts/e2e-stack.sh` does (for
-Vite on :5178, `PARCEL_EMBED_ORIGINS=http://localhost:5179`). Where either is
-missing it fails and says so; it doesn't skip.
+`embed.spec.ts` and `opener.spec.ts` serve pages of another app and of a stranger
+on `localhost`, at the two ports after the base URL's (`e2e/elsewhere.ts`). So they
+run only at `http://localhost:<port>`, never beside the HTTPS stack, and the
+backend has to name that app, as `scripts/e2e-stack.sh` does (for Vite on :5178,
+`PARCEL_EMBED_ORIGINS=http://localhost:5179`). `opener.spec.ts` also needs the real
+server with the web app built in: it is about a header Vite doesn't send. Where
+something is missing they fail and say so; they don't skip.
 
 ## Layout
 

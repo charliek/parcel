@@ -110,6 +110,7 @@ The parcel's document has an opaque origin, where browser storage normally throw
 - **Data files:** `const rows = await (await fetch("data/results.json")).json();` works (relative URL, same parcel version). Absolute URLs to other sites work only if those sites allow cross-origin requests from any origin.
 - **Links:** give external links `target="_blank" rel="noopener"`. Links between the parcel's own pages can be plain relative links.
 - **No top navigation:** `top.location = …`, `window.parent` access and `postMessage` handshakes with the viewer are not available.
+- **Messages:** other pages can send this one messages (whoever opens or frames its link, a window it opened). In your own `message` listener, act only when `event.source` is the window you expect **and** `event.origin` is an origin you trust, compared whole: `if (e.source !== win || e.origin !== "https://app.example.com") return;`. `"null"` is the origin of every page without one, other parcels too: it names nobody. A page that obeys any message can be made to give away its content and its data, or to change data its link may write. The page helper checks only the messages meant for itself; yours reach your listener unchecked.
 - **No identity:** cookies don't exist, so a parcel can't sign anyone in. Don't build login forms or anything that asks for credentials.
 - **Dialogs, forms, downloads, popups** work: `alert()`, `confirm()`, `<a download>`, `window.open()`.
 - **Embedding other sites** in an `<iframe>` depends on that site's own framing policy; most block it.

@@ -61,6 +61,17 @@ async fn viewer_link(app: &TestApp, who: Option<&Person>, id: &str) -> ViewGrant
     expect_json(r, StatusCode::OK).await
 }
 
+/// A parcel keeps the windows it opens, also to pages of its own: nothing on
+/// the content host has the web app's `Cross-Origin-Opener-Policy`, with which
+/// a page with a `sandbox` policy wouldn't load in a tab of its own, by the
+/// HTML standard.
+fn no_opener_policy(answers: &[(String, Response)]) {
+    for (what, r) in answers {
+        let found = r.headers().get("cross-origin-opener-policy");
+        assert!(found.is_none(), "{what}");
+    }
+}
+
 fn policy(headers: &HeaderMap) -> Vec<&str> {
     headers
         .get_all(header::CONTENT_SECURITY_POLICY)
@@ -167,6 +178,8 @@ async fn with_nobody_named_only_the_app_may_frame_content() {
 
 async fn policies_with_nobody_named(app: TestApp) {
     let (documents, others) = content_answers(&app).await;
+    no_opener_policy(&documents);
+    no_opener_policy(&others);
     for (what, r) in &documents {
         assert_eq!(policy(r.headers()), [POLICY_OFF], "{what}");
         assert!(r.headers().get(header::X_FRAME_OPTIONS).is_none(), "{what}");
@@ -186,6 +199,8 @@ async fn named_apps_may_frame_content_after_the_app_itself() {
 async fn policies_with_two_named(app: TestApp) {
     let expected = format!("{POLICY_OFF} {NAMED} {SECOND}");
     let (documents, others) = content_answers(&app).await;
+    no_opener_policy(&documents);
+    no_opener_policy(&others);
     for (what, r) in &documents {
         assert_eq!(policy(r.headers()), [expected.as_str()], "{what}");
         assert!(r.headers().get(header::X_FRAME_OPTIONS).is_none(), "{what}");

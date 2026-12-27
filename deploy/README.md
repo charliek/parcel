@@ -23,6 +23,13 @@ content domain can be a sibling subdomain without being able to touch
 `stridelabsusercontent.com`) would add defence in depth and is a one-line
 change to `CONTENT_DOMAIN`.
 
+The web app's pages carry `Cross-Origin-Opener-Policy: same-origin-allow-popups`, so
+that no other site keeps hold of a window with Parcel in it. Browsers enforce it only
+in a secure context: an install at a plain `http://` address that isn't loopback runs
+without that protection. A page that a browser has from before the header was
+released isn't protected at once either: CHANGELOG.md, at the header's entry, says
+until when.
+
 ## One-time setup (per environment)
 
 Shown for production; substitute `staging` / `parcel-staging` names.
@@ -336,7 +343,11 @@ An app on the same site can show parcels inside its own pages, to people signed 
 to Parcel in that browser (PLAN.md, "Parcels in other apps' frames").
 `PARCEL_EMBED_ORIGINS` names each by its exact origin, separated by commas. Unset,
 no other app can, and `/embed` doesn't exist. The server doesn't start with an
-entry that isn't an exact origin.
+entry that isn't an exact origin. Spaces around an entry are fine; a tab, a line
+end or a non-breaking space beside one is not. **Two values name nobody without a
+word of complaint**: one of blanks alone, which counts as unset like every
+variable's, and one of commas alone. The line `starting parcel` in the log (at
+`info`) has the list that is in force (`embed_origins`).
 
 **Before naming an app**, be sure that everything on its origin is its own. Other
 people's files served from there, `srcdoc` documents and frames with

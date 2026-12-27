@@ -100,7 +100,9 @@ CLI_SINCE = "v2026.12.26"
 # The app that shows production's parcels in a frame (deploy/env.production), and the
 # first release that lets it. A guess as well: set to that release's tag before its smoke
 # runs, and its report is read for a passing `anon.embed` (deploy/README.md, "CI and
-# deploys"). Too late a tag here makes `write.page` NOTRUN, so it can't go unseen.
+# deploys"). Too late a tag here leaves `anon.embed` out, and only `write.page` can
+# say so (NOTRUN): in production, when that check runs, gets to its end, and the page's
+# policy names another app. So only a passing `anon.embed` in the report is sure.
 FALCONER = "https://falconer.stridelabs.ai"
 EMBED_SINCE = "v2026.12.27"
 MCP_SCOPE = "openid parcel:read"  # whoami needs only read; no offline_access

@@ -1,71 +1,35 @@
-import { createServer, type Server } from 'node:http';
 import { type APIRequestContext, expect, type Frame, type Page, test } from '@playwright/test';
+import { type Elsewhere, escapeHtml, framed, pageAt, startElsewhere } from './elsewhere';
 import { createParcelViaApi, deleteParcelViaApi, parcelFrame, uniq } from './helpers';
 
 /**
  * Parcels in another app's frame (PLAN.md, "Parcels in other apps' frames"), in
  * three browsers with the headers they really send.
  *
- * The stack names one other app, at the port after its own
- * (`scripts/e2e-stack.sh`). This file serves that app's pages, and at the next
- * port those of a stranger. All are ports of one site, `localhost`, which is
- * what makes a stranger's request look like the app's but for its `Referer`.
- * The stack has no sign-in: its one user counts only where a session would.
+ * The stack names one other app. `elsewhere.ts` serves that app's pages and a
+ * stranger's. All are ports of one site, `localhost`, which is what makes a
+ * stranger's request look like the app's but for its `Referer`. The stack has no
+ * sign-in: its one user counts only where a session would.
  *
  * So the base URL has to be `http://localhost:<port>`: beside an HTTPS stack
  * with a name of its own these pages are of another site, and of no named app.
  */
 
-const SANDBOX =
-  'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads';
-
 let app = '';
 let stranger = '';
-const servers: Server[] = [];
+let elsewhere: Elsewhere | undefined;
 /** The markers of the parcels whose script has run, wherever that was. */
 const ran: string[] = [];
 const ids: string[] = [];
 
-const escapeHtml = (html: string) =>
-  html.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
-
-/** A frame as a named app writes it. */
-function framed(src: string, attributes = `sandbox="${SANDBOX}" referrerpolicy="origin"`): string {
-  return `<iframe id="parcel" src="${escapeHtml(src)}" ${attributes} width="600" height="300"></iframe>`;
-}
-
-/** The address of a page with this body, at one of the two servers. */
-function pageAt(origin: string, body: string): string {
-  return `${origin}/page?body=${encodeURIComponent(body)}`;
-}
-
-function serve(port: number): Promise<Server> {
-  const server = createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost');
-    if (url.pathname === '/ran') ran.push(url.searchParams.get('marker') ?? '');
-    res.setHeader('access-control-allow-origin', '*');
-    res.setHeader('content-type', 'text/html; charset=utf-8');
-    res.end(`<!doctype html><title>page</title>${url.searchParams.get('body') ?? '<p>elsewhere'}`);
-  });
-  servers.push(server);
-  return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, () => resolve(server));
-  });
-}
+/** How often this parcel's script has run. */
+const runs = (marker: string) => ran.filter((m) => m === marker).length;
 
 test.beforeAll(async ({ baseURL, request }) => {
-  const base = new URL(baseURL ?? '');
-  const port = Number(base.port);
-  if (base.protocol !== 'http:' || base.hostname !== 'localhost' || !port) {
-    throw new Error(
-      `embed.spec.ts runs at http://localhost:<port> only, not at ${base.origin}: ` +
-        'start `scripts/e2e-stack.sh` and set PARCEL_E2E_BASE_URL=http://localhost:18110',
-    );
-  }
-  [app, stranger] = [`http://localhost:${port + 1}`, `http://localhost:${port + 2}`];
-  await serve(port + 1);
-  await serve(port + 2);
+  elsewhere = await startElsewhere('embed.spec.ts', baseURL, (url) => {
+    if (url.pathname === '/ran') ran.push(url.searchParams.get('marker') ?? '');
+  });
+  ({ app, stranger } = elsewhere);
   // Off, the address is unknown, or the web app's shell.
   const answer = await request.get('/embed/', { headers: { referer: `${app}/` } });
   expect(await answer.text(), `the server needs PARCEL_EMBED_ORIGINS=${app}`).toContain(
@@ -73,12 +37,7 @@ test.beforeAll(async ({ baseURL, request }) => {
   );
 });
 
-test.afterAll(async () => {
-  for (const server of servers.splice(0)) {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-  }
-});
+test.afterAll(() => elsewhere?.close());
 
 test.afterEach(async ({ request }) => {
   for (const id of ids.splice(0)) await deleteParcelViaApi(request, id);
@@ -140,13 +99,13 @@ test('a named app shows a parcel, which works as in Parcel', async ({ page, requ
     await moved;
   });
 
-  // and not when the tab leaves and comes back by history.
-  const before = ran.filter((m) => m === marker).length;
+  // and not when the tab leaves and comes back by history. (Once its report is
+  // here: a page that is left at once may never send it.)
+  await expect.poll(() => runs(marker)).toBe(1);
   await page.goto(`${app}/other`);
   await page.goBack();
   await expect(frame.getByRole('heading', { name: marker })).toBeVisible();
   await expect(frame.locator('#data')).toHaveText('saved');
-  expect(before).toBe(1);
 
   // Nor when the app puts something else in its frame. (Of a message sent while
   // the whole tab is left, as above, browsers say nothing.)
@@ -243,11 +202,12 @@ for (const { who, body } of [
       expect(await showing(page, marker)).toEqual([]);
       expect(ran).not.toContain(marker);
     }
-    // The same parcel, by the same two ways, in the named app's own page.
-    for (const src of [`${baseURL}/embed/p/${id}`, grant.content_url as string]) {
+    // The same parcel, by the same two ways, in the named app's own page. Its
+    // report is waited for each time, before the page is left.
+    for (const [i, src] of [`${baseURL}/embed/p/${id}`, grant.content_url as string].entries()) {
       await page.goto(pageAt(app, framed(src)));
       await expect.poll(() => showing(page, marker)).toHaveLength(1);
+      await expect.poll(() => runs(marker)).toBe(i + 1);
     }
-    expect(ran.filter((m) => m === marker)).toHaveLength(2);
   });
 }
