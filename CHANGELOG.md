@@ -50,6 +50,16 @@ saved is no longer used. The server has to offer the new sign-in first (below).
   `docker compose rm -sf keycloak`.
 
 ### Changes
+- A page of another site that opens Parcel in a window no longer keeps hold of it
+  (`Cross-Origin-Opener-Policy: same-origin-allow-popups` on the web app). It could
+  post messages to the parcel in the viewer, and one that does what any message says
+  would have obeyed. Windows a parcel opens itself work as before, except that it
+  loses its hold of one that shows Parcel.
+  **A link to Parcel inside a sandboxed frame needs
+  `allow-popups-to-escape-sandbox`** in that frame's `sandbox`: without it the
+  browser now shows an error page in the new tab. Before, Parcel opened there, and
+  worked if the sandbox had `allow-scripts allow-same-origin`. Parcel's own viewer
+  and the frame that deploy/README.md describes have it.
 - The command line refuses a server address with a user name or password in it, and
   its "run `parcel login`" advice names the server where a plain one would sign in
   somewhere else.

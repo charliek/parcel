@@ -1,7 +1,7 @@
 //! What the built-SPA mount (`http::spa`) answers: hashed assets cached
 //! forever, the app shell revalidated on every load, client-side routes
-//! served the shell, and unknown `/api/*` paths kept as JSON 404s. Pinned
-//! since tower-http 0.7, whose `ServeDir` adds strong `ETag`s and 304s.
+//! served the shell, and unknown `/api/*` paths kept as JSON 404s; and that
+//! each says who may keep hold of its window. Pinned since tower-http 0.7, whose `ServeDir` adds strong `ETag`s and 304s.
 
 mod common;
 
@@ -25,6 +25,7 @@ async fn spa() -> Spa {
     std::fs::write(dir.path().join("index.html"), SHELL).unwrap();
     std::fs::create_dir(dir.path().join("assets")).unwrap();
     std::fs::write(dir.path().join("assets/app-abc123.js"), ASSET).unwrap();
+    std::fs::write(dir.path().join("robots.txt"), "robots").unwrap();
     let static_dir = dir.path().to_str().unwrap().to_string();
     let app = TestApp::with_config(|c| c.static_dir = Some(static_dir)).await;
     Spa { app, _dir: dir }
@@ -112,6 +113,55 @@ async fn a_trailing_slash_never_serves_the_file() {
     let response = get(app, &format!("{ASSET_PATH}/"), None).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body_bytes(response).await, SHELL.as_bytes());
+}
+
+/// No page of another origin keeps hold of a window with the web app in it.
+/// One header, on every answer that comes from the static directory; what
+/// doesn't have it is in `embed_routes.rs` and `embed.rs`.
+#[tokio::test]
+async fn nobody_else_keeps_hold_of_the_web_app() {
+    let only_popups_of_its_own = |r: &Response, what: &str| {
+        let found: Vec<_> = r
+            .headers()
+            .get_all("cross-origin-opener-policy")
+            .iter()
+            .collect();
+        assert_eq!(found, ["same-origin-allow-popups"], "{what}");
+    };
+    let spa = spa().await;
+    let app = &spa.app;
+    let ask = |method: Method, path: &str| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "parcel.test")
+            .body(Body::empty())
+            .unwrap();
+        app.send(request)
+    };
+    for path in [
+        "/",
+        "/p/abc123",
+        "/signin",
+        // Nobody's address: the app's script says so, in a 200.
+        "/no/such/page",
+        // Embedding is off here, so this is another of those.
+        "/embed/p/abc123",
+        ASSET_PATH,
+        "/robots.txt",
+    ] {
+        let whole = expect_status(get(app, path, None).await, StatusCode::OK).await;
+        only_popups_of_its_own(&whole, path);
+        // A browser that has the page from before the header takes it from the 304.
+        let again = get(app, path, Some(header_of(&whole, header::ETAG))).await;
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED, "{path}");
+        only_popups_of_its_own(&again, path);
+        let head = expect_status(ask(Method::HEAD, path).await, StatusCode::OK).await;
+        only_popups_of_its_own(&head, path);
+    }
+    let refused = ask(Method::POST, "/").await;
+    assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+    only_popups_of_its_own(&refused, "the static service's own refusal");
 }
 
 #[tokio::test]

@@ -69,6 +69,19 @@ User HTML is untrusted. It is never served from the app origin.
 - `Referrer-Policy: no-referrer` so the capability token in the URL never leaks to
   sites a parcel links to; `Access-Control-Allow-Origin: *` so module scripts,
   fonts and `fetch()` of sibling files work from the opaque origin.
+- The web app's own answers carry `Cross-Origin-Opener-Policy:
+  same-origin-allow-popups`: a page of another origin that opens the viewer, or that
+  a tab with the viewer came from, loses its hold of the window. With one it could
+  post messages to the parcel in the frame, and a parcel that does what any message
+  says would act for the person looking. The windows a parcel opens itself still
+  answer to it, pages of Parcel's excepted. Everything the static directory answers
+  has the header (the shell at any address, assets, 304s); no route has it, `/embed`
+  included, and nothing on the content host: by the HTML standard a document with a
+  `sandbox` policy doesn't load with it in a tab of its own. For the same reason a link to Parcel
+  opens the browser's error page from a sandboxed frame without
+  `allow-popups-to-escape-sandbox`. What it doesn't stop: messages from whoever
+  opens or frames a content link, and from windows the parcel opened. A page that
+  listens has to check who speaks.
 - `{token}` is an HMAC-SHA256 capability (`PARCEL_CONTENT_SIGNING_KEY`) over
   `(parcel id, version, expiry)`. Relative URLs inside a parcel resolve under the
   same token prefix, so multi-file parcels just work with no cookies.

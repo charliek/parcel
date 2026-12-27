@@ -57,7 +57,10 @@ PARCEL_E2E_BASE_URL=http://localhost:18110 make e2e   # Playwright
    `Referrer-Policy: no-referrer`, and `frame-ancestors <app>` plus the origins
    in `PARCEL_EMBED_ORIGINS` (none by default; exact origins, never a wildcard).
    The app-origin raw-file API is `Content-Disposition: attachment` + sandbox
-   CSP; the viewer iframe repeats the sandbox. Don't weaken any of these.
+   CSP; the viewer iframe repeats the sandbox. The web app's own answers
+   (`http/spa.rs`), and no others, have `Cross-Origin-Opener-Policy:
+   same-origin-allow-popups`, so no other site keeps hold of a window with the
+   viewer in it. Don't weaken any of these.
 2. **Host dispatch happens before routing** (`http::server::HostDispatch`): no
    API route on the content host, no file on the app host.
 3. **Parcels are 404 to anyone without access** (never 403), so ids can't be

@@ -7,7 +7,7 @@
 
 use axum::extract::Request;
 use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY};
-use axum::http::HeaderValue;
+use axum::http::{HeaderName, HeaderValue};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::any;
@@ -33,6 +33,21 @@ pub fn install(app: Router<AppState>, dir: &str, config: &Config) -> Router<AppS
     app.route("/api/{*rest}", any(api_not_found))
         .fallback_service(static_service)
 }
+
+/// A page of another origin that opens the web app, or is where a tab came
+/// from, has no hold of its window. With one it could post messages to the
+/// parcel in the viewer's frame, and a parcel that does what any message says
+/// would act for the person looking at it. `same-origin` would also take away
+/// the windows a parcel opens itself; `-allow-popups` leaves those alone.
+///
+/// Only here. The content host's pages need their own windows, and have a
+/// `sandbox` policy, as `/embed` has: by the HTML standard such a page doesn't
+/// load with this header in a tab of its own. Other answers of the app host
+/// show no parcel.
+const OPENER_POLICY: (HeaderName, HeaderValue) = (
+    HeaderName::from_static("cross-origin-opener-policy"),
+    HeaderValue::from_static("same-origin-allow-popups"),
+);
 
 async fn api_not_found() -> AppError {
     AppError::NotFound("no such API route".into())
@@ -62,6 +77,7 @@ async fn with_static_headers(req: Request, next: Next, csp: &str) -> Response {
             "no-cache"
         }),
     );
+    headers.insert(OPENER_POLICY.0, OPENER_POLICY.1);
     if let Ok(v) = HeaderValue::from_str(csp) {
         headers.insert(CONTENT_SECURITY_POLICY, v);
     }
