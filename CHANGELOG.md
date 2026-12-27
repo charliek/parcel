@@ -38,6 +38,33 @@ signs with ML-DSA-44, below).
   and at `/mcp`. slauth must not switch before this release is deployed, nor
   Parcel go back past it afterwards (`deploy/README.md`).
 
+### Maintenance
+- stridelabs-rust v0.15.0, which has the ML-DSA-44 check.
+
+## v0.3.0
+
+`parcel` signs in at the server's sign-in provider, no longer with an API token that
+Parcel made.
+
+**After the upgrade, run `parcel login` once on each machine. If `PARCEL_TOKEN` holds
+an old `pcl_` token, unset it first,** and take it out of the shell's start file: it
+would go on being sent instead of the new login. Until then a command that needs you
+signed in stops with exit 3 and says so, because the token an older `parcel` saved is
+no longer used.
+
+- `parcel login` needs a server from v2026.12.27 on, with command-line sign-in set up.
+- The first server release after v2026.12.27 takes no `pcl_` tokens: `parcel` before
+  0.3 can't sign in to it.
+
+### Added
+- `parcel login` in the browser on this machine; with a short code to type into a
+  browser anywhere (`--device`, where the provider offers it; over SSH it is chosen by
+  itself); or by pasting back the address a browser elsewhere ended on
+  (`--no-browser`). It shows the account and asks before using it (`--yes` doesn't
+  ask), and `--provider` chooses among several.
+- The login is kept fresh by every command that uses it, and any number of them can
+  run at once. Don't copy it to another machine: using both copies can end both.
+
 ### Changes
 - `parcel login`: Ctrl-C while it waits for a browser, a short code or an address, at
   "Use this account?" or while the server is asked stops it with exit 3. As after "n",
@@ -47,9 +74,21 @@ signs with ML-DSA-44, below).
   given too long ago, the login says so and stops with exit 3 too.
 - A `PARCEL_TOKEN` that can't be a token, with a space or a line break inside it, is
   refused with exit 3 before anything is sent.
-
-### Maintenance
-- stridelabs-rust v0.15.0, which has the ML-DSA-44 check.
+- `parcel login --token` and `--with-token` are gone. `PARCEL_TOKEN` stays, for an
+  access token from the provider: it is sent as it is, before any login, and never
+  renewed. Such a token lasts minutes: an unattended job that needs more has to run on
+  a machine where a person has run `parcel login`.
+- `parcel login` without a terminal stops with exit 3, unless `--yes` comes with
+  `--device` or `--no-browser`; a person still has to sign in.
+- `parcel logout` ends the login at the provider and forgets it here. When it can't be
+  ended there, it says so and still forgets it. An API token that an older `parcel`
+  saved is removed but, unlike before, not revoked.
+- The logins are in `credentials/` in the config directory, one file per profile and
+  server. `parcel config show` has a `login` line in the place of `token`.
+- A redirect is followed only within the server's own address, and a server address
+  with a user name or password in it is refused.
+- The skill for agents (`parcel skill install`) describes the new sign-in, and tells
+  pages to check who sends them a message.
 
 ## v2026.12.27
 
