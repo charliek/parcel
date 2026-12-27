@@ -19,6 +19,8 @@ pub const EXIT_USAGE: u8 = 2;
 pub const EXIT_AUTH: u8 = 3;
 /// The parcel, version or file does not exist (HTTP 404).
 pub const EXIT_NOT_FOUND: u8 = 4;
+/// Ended by a second Ctrl-C, as a shell counts a program that the first one ended.
+pub const EXIT_INTERRUPTED: u8 = 130;
 
 /// A failure detected by the CLI itself, with the exit code it maps to.
 #[derive(Debug)]

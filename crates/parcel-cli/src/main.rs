@@ -12,6 +12,7 @@ mod credential;
 mod error;
 mod files;
 mod git;
+mod interrupt;
 mod output;
 mod sign_in;
 mod skill;

@@ -581,6 +581,30 @@ async fn ctrl_c_is_a_no_wherever_a_login_waits() {
     assert!(credentials(&sandbox).is_empty());
 }
 
+/// The first Ctrl-C is heard out, which can take a while. Another one isn't.
+#[tokio::test]
+async fn a_second_ctrl_c_ends_the_command() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    provider.state().ending_delay = Duration::from_secs(60);
+    let mut cmd = sandbox.parcel(&provider.parcel().uri());
+    let mut login = Terminal::run(cmd.args(["login", "--no-browser"]));
+    let screen = login.wait_for("Address: ");
+    let authorize = screen.lines().find(|l| l.contains("/authorize?")).unwrap();
+    login.type_line(&provider.browse(authorize.trim()));
+    login.wait_for(QUESTION);
+    login.interrupt();
+    let first = Instant::now();
+    while !provider.state().asked.contains(&"revoke".to_string()) {
+        assert!(first.elapsed().as_secs() < 20, "{}", login.screen());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    login.wait_for("Ctrl-C again ends this at once");
+    login.interrupt();
+    let (code, screen) = login.finish();
+    assert_eq!(code, Some(130), "{screen}");
+    assert!(credentials(&sandbox).is_empty());
+}
+
 /// A provider that let an earlier sign-in of the browser through: the new one is
 /// refused before anybody holds it, ended, and told of when it can't be.
 #[tokio::test]

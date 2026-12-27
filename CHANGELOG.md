@@ -86,7 +86,7 @@ saved is no longer used. The server has to offer the new sign-in first (below).
 - `parcel login`: Ctrl-C while a short code is waited for, at "Use this account?" or
   while the server is asked stops it with exit 3. As after "n", the new sign-in is
   ended at the provider where that ends no other, and the login says so if it lives
-  on. When the answer with a short code's tokens is lost, or the password was given
+  on. Ctrl-C once more, after a second, ends the command at once, with exit 130. When the answer with a short code's tokens is lost, or the password was given
   too long ago, the login says so and stops with exit 3 too.
 - The command line refuses a server address with a user name or password in it, and
   its "run `parcel login`" advice names the server where a plain one would sign in

@@ -26,6 +26,7 @@ from conftest import (
     MockIdp,
     Server,
     Tenant,
+    Terminal,
     _b64url,
     _start_server,
     _stop,
@@ -576,8 +577,45 @@ def test_ctrl_c_leaves_no_sign_in(cli: Cli, two: MockIdp, monkeypatch, when: str
     begun = two.cli_sign_ins[before:]
     assert len(begun) == (when != "waiting")
     assert all(sign_in.over for sign_in in begun)
-    assert "lives on" not in terminal.screen and "could not be ended" not in terminal.screen
+    assert "live on" not in terminal.screen and "could not be ended" not in terminal.screen
     assert cli.credentials() == []
+
+
+def test_ctrl_c_after_a_lost_answer_tells_what_may_be_left(cli: Cli, two: MockIdp, monkeypatch):
+    """Where to end one sign-in would end others, nothing is asked any more."""
+    monkeypatch.setattr(two.tenants["all"], "device", "on")
+    email = unique_email("May Bee")
+    terminal = cli.at_a_terminal("login", "--device", "--provider", "all")
+    code = terminal.wait_for(r"\b[A-Z]{4}-[A-Z]{4}\b")[0]
+    two.lose_the_answer = True
+    two.approve_code(code, email)
+    deadline = time.time() + 20
+    while two.lose_the_answer:
+        assert time.time() < deadline, terminal.screen
+        time.sleep(0.02)
+    terminal.process.send_signal(2)
+    assert terminal.finish() == 3, terminal.screen
+    assert "the sign-in was stopped" in terminal.screen
+    assert "note: a sign-in may live on at" in terminal.screen
+    [sign_in] = sign_ins(two, email)
+    assert not sign_in.over
+
+
+def test_ctrl_c_that_was_ignored_stays_ignored(cli: Cli, two: MockIdp, monkeypatch):
+    """A script's `parcel login … &`: a Ctrl-C there is meant for the script."""
+    monkeypatch.setattr(two.tenants["one"], "device", "on")
+    email = unique_email("Igor Ignored")
+    login = [str(cli.binary), "login", "--device", "--provider", "one"]
+    deaf = ["sh", "-c", "trap '' INT; exec \"$@\"", "sh", *login]
+    terminal = Terminal(deaf, cli.env(None), cli.home)
+    code = terminal.wait_for(r"\b[A-Z]{4}-[A-Z]{4}\b")[0]
+    terminal.process.send_signal(2)
+    two.approve_code(code, email)
+    terminal.wait_for(QUESTION)
+    terminal.process.send_signal(2)
+    terminal.type("y")
+    assert terminal.finish() == 0, terminal.screen
+    assert cli.json("whoami")["email"] == email
 
 
 def test_a_lost_answer_is_told(cli: Cli, two: MockIdp, monkeypatch):

@@ -20,6 +20,7 @@ use crate::client::Api;
 use crate::config::{shell_quoted, Settings};
 use crate::credential::Credential;
 use crate::error::{self, ApiError, CliError, EXIT_AUTH, EXIT_ERROR};
+use crate::interrupt::{ctrl_c, listen};
 use crate::output::{self, format_size, inline};
 use crate::sign_in::SignIn;
 
@@ -219,7 +220,7 @@ fn sign_in_by(
             Way::Code => {
                 let done = here.run(async {
                     let pending = begin_device(here.http(), config).await?;
-                    here.listen_for_ctrl_c().await;
+                    listen();
                     eprintln!(
                         "To sign in, open this address in any browser and type the code:\n\n  \
                          {}\n  {}\n\nThe code is good for {}. Waiting for you to approve it \
@@ -228,14 +229,19 @@ fn sign_in_by(
                         pending.user_code(),
                         minutes(pending.expires_in())
                     );
-                    pending.wait_or_stop(here.ctrl_c()).await
+                    pending.wait_or_stop(ctrl_c()).await
                 });
                 match done {
                     Ok(done) => return Ok(done),
                     Err(why) => match why.instead(place) {
                         Ok(None) => {
+                            // There may be none: that is what an answer that
+                            // was lost leaves open.
                             if let Some(why) = why.not_revoked() {
-                                say_it_lives_on("the new sign-in", issuer, why);
+                                say(&format!(
+                                    "note: a sign-in may live on at {issuer} ({why}); it runs out \
+                                     by itself"
+                                ));
                             }
                             return Err(here.device_error(config, why));
                         }

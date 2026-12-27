@@ -46,6 +46,8 @@ pub struct State {
     pub password_age: u64,
     /// How long the tokens are on their way.
     pub token_delay: Duration,
+    /// How long it takes to end a sign-in.
+    pub ending_delay: Duration,
     /// What the token endpoint answers instead of doing its work.
     pub token_answer: Option<(u16, Value)>,
     /// What `/me` answers instead of the person.
@@ -160,6 +162,7 @@ impl Provider {
             life: 900,
             password_age: 0,
             token_delay: Duration::ZERO,
+            ending_delay: Duration::ZERO,
             token_answer: None,
             me_answer: None,
             accepted: Vec::new(),
@@ -205,7 +208,7 @@ impl Provider {
                     let ended = state.refresh.remove(at);
                     state.revoked.push(ended);
                 }
-                ResponseTemplate::new(200)
+                ResponseTemplate::new(200).set_delay(state.ending_delay)
             }),
             answer("POST", "/device", |state, request| {
                 state.asked.push("device".into());

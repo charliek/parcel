@@ -68,6 +68,8 @@ walkdir = "3"
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
+# Whether Ctrl-C's signal was ignored when we were started.
+libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
@@ -76,7 +78,7 @@ stridelabs-login = { git = "https://github.com/charliek/stridelabs-rust.git", re
 base64 = "0.22"
 # A terminal for the tests that need one.
 rustix = { version = "1", features = ["fs", "process", "pty"] }
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 # Whether a sign-in was dropped: `stridelabs-login` says so in its log.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 wiremock = "0.6"
