@@ -12,7 +12,17 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import LOCAL_CLIENT_KEY, ROOT, SERVER_BIN, Backing, _free_port
+from conftest import (
+    LOCAL_CLIENT_KEY,
+    ROOT,
+    SERVER_BIN,
+    Backing,
+    MockIdp,
+    Server,
+    _free_port,
+    _start_server,
+    _stop,
+)
 
 PASSWORD = "startup-canary-pw"
 POOLED = (
@@ -94,6 +104,26 @@ def test_an_unusable_client_key_is_refused_by_name(backing: Backing, tmp_path: P
         assert result.returncode != 0, output
         assert "AUTH_SLAUTH_CLIENT_KEY" in output and why in output, output
         assert body not in output, output
+
+
+def test_a_server_no_command_line_can_sign_in_to_says_so(
+    idp: MockIdp, server: Server, backing: Backing, tmp_path: Path
+) -> None:
+    """Once, as it starts, which it still does: the web works without."""
+    says_so = "no command line can sign in to this server"
+    off = {"AUTH_TEST_CLI_CLIENT_ID": "", "AUTH_TEST_CLI_AUDIENCE": ""}
+    # An older release's setting may still be there; nobody reads it.
+    gone = {"PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS": "a month"}
+    without = _start_server(idp, backing.database_url, backing.bucket, tmp_path, {**off, **gone})
+    _stop(without)
+    [line] = [l for l in without.log_path.read_text().splitlines() if says_so in l]
+    assert "WARN" in line and "AUTH_<ID>_CLI_CLIENT_ID" in line, line
+
+    assert says_so not in server.log_path.read_text(), "one provider with a command line will do"
+    # With a fixed user there is nothing to sign in to.
+    dev = run("serve", CHANNEL_BINDING, tmp_path)
+    assert "starting parcel" in dev.stdout + dev.stderr
+    assert says_so not in dev.stdout + dev.stderr
 
 
 def test_version_reports_this_checkout(server) -> None:

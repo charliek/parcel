@@ -13,11 +13,10 @@ pub struct User {
     pub email: String,
     pub name: String,
     pub session_epoch: i32,
-    pub last_login_at: OffsetDateTime,
     pub disabled_at: Option<OffsetDateTime>,
 }
 
-const USER_COLUMNS: &str = "id, email, name, session_epoch, last_login_at, disabled_at";
+const USER_COLUMNS: &str = "id, email, name, session_epoch, disabled_at";
 
 pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<User>> {
     sqlx::query_as::<_, User>(AssertSqlSafe(format!(
@@ -134,6 +133,8 @@ pub async fn sign_in(
     .await
     .db_context("stamping identity")?;
     // Keep a name the provider didn't send rather than blanking it.
+    // `last_login_at` is for a rollback: the release before pauses its API
+    // tokens by it.
     let user = sqlx::query_as::<_, User>(AssertSqlSafe(format!(
         "UPDATE users SET email = $2, name = CASE WHEN $3 = '' THEN name ELSE $3 END,
                 last_login_at = now(), last_seen_at = now()

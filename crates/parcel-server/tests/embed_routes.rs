@@ -13,7 +13,7 @@ use axum::http::{Method, StatusCode};
 use common::frame::*;
 use common::*;
 use parcel_server::config::McpConfig;
-use parcel_types::{DeviceStartResponse, PublishResult};
+use parcel_types::PublishResult;
 use serde_json::{json, Value};
 
 struct World {
@@ -93,7 +93,7 @@ impl Use {
     }
 }
 
-fn uses(id: &str, token: &str, codes: &[DeviceStartResponse; 2]) -> Vec<Use> {
+fn uses(id: &str) -> Vec<Use> {
     let json = |v: Value| Some(("application/json".to_string(), v.to_string().into_bytes()));
     let form = |metadata: Value| {
         let form = Form::new().metadata(metadata).file("index.html", PAGE);
@@ -101,7 +101,6 @@ fn uses(id: &str, token: &str, codes: &[DeviceStartResponse; 2]) -> Vec<Use> {
     };
     let friend = "friend@example.com";
     let p = format!("/api/v1/parcels/{id}");
-    let (first, second) = (&codes[0].user_code, &codes[1].user_code);
     let handle = format!("h{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
     // In an order in which each finds what it needs, deletions last.
     #[rustfmt::skip]
@@ -139,14 +138,6 @@ fn uses(id: &str, token: &str, codes: &[DeviceStartResponse; 2]) -> Vec<Use> {
         ("GET", "/api/v1/parcels/{id}/versions/{version}", format!("{p}/versions/1"), None, 404, 200),
         ("POST", "/api/v1/parcels/{id}/versions/{version}/restore", format!("{p}/versions/1/restore"), None, 401, 201),
         ("GET", "/api/v1/parcels/{id}/versions/{version}/files/{path}", format!("{p}/versions/1/files/index.html"), None, 404, 200),
-        ("GET", "/api/v1/tokens", "/api/v1/tokens".into(), None, 401, 200),
-        ("POST", "/api/v1/tokens", "/api/v1/tokens".into(), json(json!({"name": "t"})), 401, 201),
-        // A session has no token of its own to end: past the sign-in, all the same.
-        ("DELETE", "/api/v1/tokens/current", "/api/v1/tokens/current".into(), None, 401, 400),
-        ("DELETE", "/api/v1/tokens/{id}", format!("/api/v1/tokens/{token}"), None, 401, 204),
-        ("GET", "/api/v1/cli/device/{user_code}", format!("/api/v1/cli/device/{first}"), None, 401, 200),
-        ("POST", "/api/v1/cli/device/{user_code}/approve", format!("/api/v1/cli/device/{first}/approve"), None, 401, 204),
-        ("POST", "/api/v1/cli/device/{user_code}/deny", format!("/api/v1/cli/device/{second}/deny"), None, 401, 204),
         ("DELETE", "/api/v1/parcels/{id}", p.clone(), None, 401, 204),
     ];
     list.into_iter()
@@ -161,17 +152,8 @@ fn uses(id: &str, token: &str, codes: &[DeviceStartResponse; 2]) -> Vec<Use> {
         .collect()
 }
 
-/// Two routes that write for anybody: they never look at a session.
-const FOR_ANYBODY: [(&str, &str); 2] = [
-    ("POST", "/api/v1/cli/device"),
-    ("POST", "/api/v1/cli/device/token"),
-];
-
-async fn device_code(app: &TestApp) -> DeviceStartResponse {
-    let body = json!({"client_name": "t"});
-    let r = app.post_json("/api/v1/cli/device", None, &body).await;
-    expect_json(r, StatusCode::OK).await
-}
+/// The route with one answer for everybody: it never looks at a session.
+const FOR_ANYBODY: (&str, &str) = ("POST", "/api/v1/cli/device");
 
 /// Every documented route: in a frame the session is nobody's, and nothing is
 /// written. The control is the same request from Parcel's own page, which does
@@ -192,22 +174,12 @@ async fn api_routes_in_a_frame(w: World) {
         .post_multipart("/api/v1/parcels", Some(&w.owner.token), &form)
         .await;
     let made: PublishResult = expect_json(r, StatusCode::CREATED).await;
-    let codes = [device_code(&w.app).await, device_code(&w.app).await];
-    let r = w
-        .app
-        .post_json(
-            "/api/v1/tokens",
-            Some(&w.owner.token),
-            &json!({"name": "old"}),
-        )
-        .await;
-    let token: parcel_types::CreatedToken = expect_json(r, StatusCode::CREATED).await;
-    let uses = uses(&made.parcel.id, &token.token.id, &codes);
+    let uses = uses(&made.parcel.id);
 
     let listed: BTreeSet<(String, String)> = uses
         .iter()
         .map(|u| (u.method.to_string(), u.route.to_string()))
-        .chain(FOR_ANYBODY.map(|(m, r)| (m.to_string(), r.to_string())))
+        .chain([(FOR_ANYBODY.0.to_string(), FOR_ANYBODY.1.to_string())])
         .collect();
     let documented: BTreeSet<(String, String)> =
         stridelabs_http::openapi::documented_pairs(&parcel_server::openapi::spec())
@@ -233,28 +205,21 @@ async fn api_routes_in_a_frame(w: World) {
         assert_eq!(r.status.as_u16(), u.owner, "{what}: {}", r.body);
     }
 
-    // Those for anybody work the same with the cookie and without.
-    for cookie in [None, Some(w.cookie.as_str())] {
-        let ask = |path: &str, body: Value| {
-            let mut ask = Ask::frame(path)
-                .method(Method::POST)
-                .and("origin", APP_ORIGIN)
-                .and("content-type", "application/json");
-            if let Some(cookie) = cookie {
-                ask = ask.cookie(cookie);
-            }
-            ask.request(Body::from(body.to_string()))
-        };
-        let r = w
-            .app
-            .send(ask("/api/v1/cli/device", json!({"client_name": "t"})))
-            .await;
-        assert!(r.headers().get("set-cookie").is_none());
-        let started: DeviceStartResponse = expect_json(r, StatusCode::OK).await;
-        let body = json!({"device_code": started.device_code});
-        let r = w.app.send(ask("/api/v1/cli/device/token", body)).await;
-        let polled: Value = expect_json(r, StatusCode::OK).await;
-        assert_eq!(polled["status"], "pending");
+    // The one for anybody, with the cookie and without, framed and not.
+    let (method, path) = FOR_ANYBODY;
+    let asks = [
+        Ask::frame(path),
+        Ask::plain(path).and("sec-fetch-site", "same-origin"),
+    ];
+    for request in asks {
+        let request = request
+            .method(method.parse().unwrap())
+            .and("origin", APP_ORIGIN);
+        let nobody = ask(&w.app, &request).await;
+        assert_eq!(nobody.status, StatusCode::UNAUTHORIZED);
+        assert!(nobody.body.contains("too old"), "{}", nobody.body);
+        assert!(cookies_set(&nobody).is_empty());
+        assert_eq!(ask(&w.app, &request.cookie(&w.cookie)).await, nobody);
     }
 }
 

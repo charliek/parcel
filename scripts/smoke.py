@@ -6,9 +6,10 @@ vendored kit (`scripts/slsmoke.py`, pinned by `scripts/slsmoke.pin`; never edit 
 
 Tiers: build, health, anon, signin (session shape: parcel's own `/auth/login` with its
 client `parcel`; the command line's shape: `parcel-cli` on a loopback redirect, its token
-at `/api/v1/me`, revoked at the end), mcp (the connector `parcel-claude-code`), pat
-(parcel's own `pcl_` API token, the credential field `token`), write, logs. The web
-sign-in runs before `mcp`, which refuses an identity that has never signed in on the web.
+at `/api/v1/me`, revoked at the end), mcp (the connector `parcel-claude-code`), write,
+logs. The web sign-in runs before `mcp`, which refuses an identity that has never signed in
+on the web. A `token` field left in smoke-users.toml is unused; the kit still keeps it out
+of all output.
 
 `signin.cli` and its two controls (that token is refused at `/mcp`, and a connector's at
 the API) start with the first release that takes a command line's token: a smoke of an
@@ -59,8 +60,8 @@ disables a user, so this step is the owner's. After disabling the user at slauth
 sessions and refuse its tokens in parcel's production (Neon) database:
   UPDATE users SET disabled_at = now(), session_epoch = session_epoch + 1
    WHERE email = '<smoke email>';
-which ends its 7-day web session and refuses every `pcl_` token it holds and every
-access token a provider gave it (crates/parcel-server/src/auth/mod.rs). Then replace the user, and delete what it made.
+which ends its 7-day web session and refuses every access token a provider gave it
+(crates/parcel-server/src/auth/mod.rs). Then replace the user, and delete what it made.
 
 Rollback: the ROLLBACK declaration below, and the "Rollback" section of deploy/README.md.
 """
@@ -109,7 +110,6 @@ MCP_SCOPE = "openid parcel:read"  # whoami needs only read; no offline_access
 SESSION_COOKIES = ("__Host-parcel_session", "parcel_session")
 SWEEP_AGE = 15 * 60  # parcel has no feature, so its longest run is the 15-minute margin
 SWEEP_MAX = 5
-TOKENS_PAGE = "parcel's /tokens page"  # where a person revokes a `pcl_` token
 JSON_ACCEPT = {"Accept": "application/json"}
 HTML_ACCEPT = {"Accept": "text/html"}
 NO_PARCEL = "a" * 12  # well formed, and nobody's: ids are random
@@ -307,102 +307,22 @@ def connector_tokens(run):
     return run.state["mcp_tokens"]
 
 
-def me_with_token(run, value: str):
-    """GET /api/v1/me with a `pcl_` token, bound to parcel's origin only."""
-    return run.call(
-        "GET", "/api/v1/me", bearer=run.bind(value, run.url), headers=JSON_ACCEPT
-    )
-
-
-def token_valid(run, value: str) -> bool:
-    answer = me_with_token(run, value)
-    body = answer.json() if answer.status == 200 else None
-    return isinstance(body, dict) and same_email(body.get("email"), run)
-
-
-def revoke_token(run, token_id: str) -> None:
-    path = "/api/v1/tokens/" + urllib.parse.quote(token_id, safe="")
-    run.expect(run.call("DELETE", path), 204, what="DELETE /api/v1/tokens/{id}")
-
-
 def setup(run):
-    """--setup: the first web sign-in (so parcel has the user's row, with the same exact
-    checks as signin.session), then a `pcl_` token minted with that session, unless the
-    one on file still answers for the smoke user. A token that can't be written is
-    revoked. A replaced token is revoked by hand on parcel's own Tokens page."""
+    """--setup: the first web sign-in, so parcel has the user's row, with the same exact
+    checks as signin.session."""
     sign_in_web(run)
-    held = run.credential.get("token")
-    if held and token_valid(run, held):
-        run.pass_("the parcel token on file is still valid; nothing minted")
-        return
-    answer = run.call(
-        "POST", "/api/v1/tokens", json={"name": "smoke"}, headers=JSON_ACCEPT
-    )
-    created = run.expect(answer, 201, what="POST /api/v1/tokens").obj(
-        "POST /api/v1/tokens"
-    )
-    value = created.get("secret")
-    if isinstance(value, str) and value:
-        run.bind(value, run.url)  # a secret from here on, before anything else
-    token_id = (created.get("token") or {}).get("id")
-    if not (isinstance(value, str) and value.startswith("pcl_")) or not isinstance(
-        token_id, str
-    ):
-        run.fail("POST /api/v1/tokens: the answer has no token and id")
-    grant = f'the parcel API token "smoke" (id {token_id})'
-    # Proved before it is written, so the file never holds a token that can't sign in.
-    try:
-        proved = token_valid(run, value)
-    except BaseException:
-        # The proof itself failed (a network error, an unexpected answer, Ctrl-C): the
-        # minted token is still live, so revoke it before the failure goes on.
-        try:
-            revoke_token(run, token_id)
-        except slsmoke.Outcome:
-            run.fail(
-                "the token just minted couldn't be proved against GET /api/v1/me, "
-                f"and revoking it failed: revoke {grant} by hand on {TOKENS_PAGE}; "
-                "nothing written"
-            )
-        raise
-    if not proved:
-        try:
-            revoke_token(run, token_id)
-        except slsmoke.Outcome:
-            run.fail(
-                "the token just minted doesn't answer GET /api/v1/me for the smoke user, "
-                f"and revoking it failed: revoke {grant} by hand on {TOKENS_PAGE}; "
-                "nothing written"
-            )
-        run.fail(
-            "the token just minted doesn't answer GET /api/v1/me for the smoke user: "
-            "revoked; nothing written"
-        )
-    run.save_credential(
-        {"token": value},
-        revoke=lambda: revoke_token(run, token_id),
-        # Named if the revocation fails too, with parcel's page, not the kit's default
-        # (slauth's).
-        grant=grant,
-        where=TOKENS_PAGE,
-    )
-    run.pass_("a parcel API token minted and written (token)")
+    run.pass_("signed in on the web: parcel has the smoke user's row")
 
 
 APP = slsmoke.App(
     "parcel",
     envs={"local": local_env(os.environ), "production": PRODUCTION},
     adopted=ADOPTED,
-    # `token`, not `pat`: the kit's `run.pat` binds a PAT to slauth's origin too and
-    # `run.pat_refused` asks slauth, and a `pcl_` token is parcel's, never slauth's. The
-    # kit registers a field named `token` with the redactor when it loads the credential.
-    fields={"pat": ["token"]},
     rollback=ROLLBACK,
     setup=setup,
     impact={
         "signin": "users or `parcel login` can't sign in, or a token works where it mustn't",
         "write": "users can't publish or update pages in parcel, or their pages don't serve",
-        "pat": "older CLIs' and scripts' API tokens stop working",
     },
     # Never a content path: a content URL's path holds a capability (content/token.rs).
     routes=(
@@ -413,10 +333,7 @@ APP = slsmoke.App(
         "/auth/login",
         "/auth/callback",
         "/auth/logout",
-        "/tokens",
         "/api/v1/me",
-        "/api/v1/tokens",
-        "/api/v1/tokens/{id}",
         "/api/v1/parcels",
         "/api/v1/parcels/{id}",
         "/api/v1/parcels/{id}/view",
@@ -615,52 +532,6 @@ def mcp_control_id_token(run):
     )
     run.expect(answer, 401, what="POST /mcp (an ID token)")
     run.pass_("the connector's ID token is refused at /mcp")
-
-
-@APP.check("pat.me", tier="pat")
-def pat_me(run):
-    value = run.credential["token"]
-    answer = me_with_token(run, value)
-    if answer.status == 401:
-        token_refused(run, value, answer)
-    body = run.expect(answer, 200, what="GET /api/v1/me (parcel token)")
-    if not same_email(body.obj("GET /api/v1/me").get("email"), run):
-        run.fail("GET /api/v1/me: the parcel token answers for another identity")
-    run.pass_("GET /api/v1/me with the parcel token")
-
-
-def token_refused(run, value: str, answer) -> None:
-    """parcel refused the token: FAIL if it still lists it as active and doesn't say it
-    is paused, else NOTRUN ("token not usable"), in the style of the kit's
-    `run.pat_refused`. The list exposes each token's non-secret display prefix (`pcl_` +
-    8), which identifies it without its value."""
-    listed = run.call("GET", "/api/v1/tokens", headers=JSON_ACCEPT)
-    body = listed.json() if listed.status == 200 else None
-    tokens = body.get("tokens") if isinstance(body, dict) else None
-    if not isinstance(tokens, list):
-        run.notrun(
-            "GET /api/v1/me refused the parcel token, and GET /api/v1/tokens couldn't say "
-            "whether it is active",
-            code="pat",
-        )
-    active = any(isinstance(t, dict) and t.get("prefix") == value[:12] for t in tokens)
-    # A token unused by a web sign-in for 30 days is paused (auth/mod.rs): the 401 says so.
-    paused = "paused" in error_message(answer)
-    if active and not paused:
-        run.fail("GET /api/v1/me: parcel refused a token it still lists as active")
-    why = "says it is paused" if active else "no longer lists it (revoked or expired)"
-    run.notrun(
-        f"token not usable: GET /api/v1/me refused it, and parcel {why}: re-run --setup",
-        code="pat",
-    )
-
-
-def error_message(answer) -> str:
-    """parcel's error body's message (`{"error": {"message", "type"}}`): read to classify
-    a refusal, never printed."""
-    body = answer.json()
-    error = body.get("error") if isinstance(body, dict) else None
-    return str(error.get("message", "")) if isinstance(error, dict) else ""
 
 
 # --- write --------------------------------------------------------------------------------

@@ -9,15 +9,16 @@ use std::future::Future;
 
 use anyhow::{anyhow, Context, Result};
 use stridelabs_login::cli::{
-    CallbackError, ClientConfig, DeviceError, LoginDetails, NotRevoked, Replaced, Session,
-    SessionError, SignInError, SignedIn, SignedOut, StoreError,
+    CallbackError, ClientConfig, Credential, DeviceError, Kept, LoginDetails, NotKept, Replaced,
+    Session, SessionError, SignInError, SignedIn, SignedOut, StoreError, Tokens,
 };
-use stridelabs_login::{Secret, TokenError};
+use stridelabs_login::TokenError;
 use tokio::runtime::Runtime;
 
 use crate::client::{bundled_roots, CONNECT_TIMEOUT, USER_AGENT};
 use crate::config::Settings;
 use crate::error::{self, ApiError};
+use crate::interrupt::ctrl_c;
 
 /// One profile's sign-in at one server, whether or not there is one yet.
 pub struct SignIn {
@@ -25,6 +26,7 @@ pub struct SignIn {
     login_command: String,
     http: reqwest::Client,
     session: Session,
+    credential: Credential,
     runtime: Runtime,
 }
 
@@ -44,22 +46,47 @@ impl SignIn {
             .tls_certs_merge(bundled_roots()?)
             .build()
             .context("building the HTTP client")?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .context("starting the sign-in's runtime")?;
+        let session = Session::new(http.clone(), settings.login_file());
         Ok(SignIn {
             server: settings.server_display(),
             login_command: settings.login_command(),
-            session: Session::new(http.clone(), settings.login_file()),
+            credential: Credential::stored(session.clone()),
+            session,
             http,
-            runtime,
+            runtime: runtime()?,
         })
     }
 
     /// Run one of the crate's calls to its end.
     pub fn run<F: Future>(&self, call: F) -> F::Output {
         self.runtime.block_on(call)
+    }
+
+    /// `ask`, or `None` when Ctrl-C comes before the answer, or came before.
+    pub fn unless_ctrl_c<T: Send + 'static>(
+        &self,
+        ask: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let answer = async {
+            let (tell, told) = tokio::sync::oneshot::channel();
+            // Not one of the runtime's, which would wait for it at the end.
+            std::thread::spawn(move || tell.send(ask()));
+            told.await.ok()
+        };
+        self.run_unless_ctrl_c(answer)?
+    }
+
+    /// [`SignIn::run`], or `None` when Ctrl-C comes before the end, or came before.
+    /// The call is then dropped: only for one that begins nothing.
+    pub fn run_unless_ctrl_c<T>(&self, call: impl Future<Output = T>) -> Option<T> {
+        self.run(async {
+            tokio::select! {
+                // First, so that nothing is asked or called once it has come.
+                biased;
+                () = ctrl_c() => None,
+                done = call => Some(done),
+            }
+        })
     }
 
     pub fn http(&self) -> &reqwest::Client {
@@ -84,25 +111,20 @@ impl SignIn {
         }
     }
 
-    pub fn access_token(&self) -> Result<Secret> {
-        self.run(self.session.access_token())
-            .map_err(|e| self.error(e))
+    /// The tokens for one request.
+    pub fn request(&self) -> Tokens<'_> {
+        self.credential.request()
     }
 
-    pub fn access_token_after_refusal(&self, refused: &Secret) -> Result<Secret> {
-        self.run(self.session.access_token_after_refusal(refused))
-            .map_err(|e| self.error(e))
-    }
-
-    /// Store a new sign-in in the place of the one that is there.
-    pub fn adopt(&self, new: SignedIn, replaced: Replaced) -> Result<()> {
-        self.run(self.session.adopt(new, replaced))
-            .map_err(|e| self.error(e))
-    }
-
-    /// End a new sign-in that is not to be stored.
-    pub fn discard(&self, new: SignedIn) -> Result<(), NotRevoked> {
-        self.run(self.session.discard(new))
+    /// Store a new sign-in in the place of the one that is there, or give it
+    /// up. `ending` is asked about the one that goes.
+    pub fn settle<T>(
+        &self,
+        new: SignedIn,
+        ending: impl Fn(&ClientConfig) -> Replaced,
+        agreed: Result<T>,
+    ) -> Result<Kept<T>, NotKept<anyhow::Error>> {
+        self.run(self.session.settle(new, ending, agreed))
     }
 
     pub fn sign_out(&self) -> Result<Option<SignedOut>> {
@@ -119,7 +141,7 @@ impl SignIn {
 
     /// Exit 3 when the sign-in is over; for anything else it is kept, and the
     /// message says what is in the way.
-    fn error(&self, err: SessionError) -> anyhow::Error {
+    pub fn error(&self, err: SessionError) -> anyhow::Error {
         let (server, login) = (&self.server, &self.login_command);
         match err {
             SessionError::NotSignedIn => {
@@ -143,7 +165,7 @@ impl SignIn {
                 )
             }
             SessionError::Store(why @ StoreError::Unusable { .. }) => {
-                anyhow!("{why}; run `{login}` to replace it")
+                error::auth(format!("{why}; run `{login}` to replace it"))
             }
             other => other.into(),
         }
@@ -155,9 +177,9 @@ impl SignIn {
     pub fn sign_in_error(&self, config: &ClientConfig, err: SignInError) -> anyhow::Error {
         let (issuer, server) = (config.issuer(), self.server.as_str());
         match err {
-            SignInError::Callback(why @ (CallbackError::Denied | CallbackError::Timeout(_))) => {
-                error::auth(why.to_string())
-            }
+            SignInError::Callback(
+                why @ (CallbackError::Denied { .. } | CallbackError::Timeout(_)),
+            ) => error::auth(why.to_string()),
             SignInError::Callback(CallbackError::Authorization { error, .. })
                 if about_the_client(Some(&error)) =>
             {
@@ -171,6 +193,12 @@ impl SignIn {
             SignInError::Discovery(why) if why.is_transient() => {
                 unavailable(issuer, &why.to_string())
             }
+            SignInError::PasswordTooOld { .. } | SignInError::Stopped { .. } => {
+                error::auth(err.to_string())
+            }
+            SignInError::AnswerLost { .. } => {
+                error::auth(format!("{err}: run `{}` again", self.login_command))
+            }
             SignInError::Exchange(why) => token_error(issuer, server, why),
             other => anyhow!("could not sign in at {issuer}: {other}"),
         }
@@ -180,7 +208,12 @@ impl SignIn {
     pub fn device_error(&self, config: &ClientConfig, err: DeviceError) -> anyhow::Error {
         let (issuer, server) = (config.issuer(), self.server.as_str());
         match err {
-            DeviceError::Denied | DeviceError::Expired => error::auth(err.to_string()),
+            DeviceError::Denied { .. } | DeviceError::Expired | DeviceError::Stopped { .. } => {
+                error::auth(err.to_string())
+            }
+            DeviceError::AnswerLost { .. } => {
+                error::auth(format!("{err}: run `{}` again", self.login_command))
+            }
             DeviceError::Refused(why) if about_the_resource(why.oauth_error()) => {
                 resource_refused(config, server, why.oauth_error().unwrap_or_default())
             }
@@ -232,4 +265,12 @@ fn client_refused(issuer: &str, server: &str, oauth_error: Option<&str>) -> anyh
 /// an outage.
 fn unavailable(issuer: &str, why: &str) -> anyhow::Error {
     anyhow!("the sign-in provider {issuer} can't be reached ({why}); try again later")
+}
+
+/// What the crate's calls run on.
+pub fn runtime() -> Result<Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("starting the sign-in's runtime")
 }

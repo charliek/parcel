@@ -1,5 +1,5 @@
 //! The MCP server at `/mcp`: its metadata and challenge, who a token acts
-//! as, scopes, `pcl_` tokens, and the tools end to end.
+//! as, scopes, and the tools end to end.
 
 mod common;
 
@@ -7,9 +7,8 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use common::*;
 use parcel_server::config::{CliConfig, Config, McpConfig};
-use parcel_types::CreatedToken;
 use serde_json::{json, Value};
-use stridelabs_auth::test_support::{TestClaims, TestKey};
+use stridelabs_auth::test_support::{MlDsaTestKey, TestClaims, TestKey};
 use stridelabs_mcp::test_support::{access_token, AccessToken};
 use stridelabs_mcp::ProtectedResource;
 use wiremock::matchers::{method, path};
@@ -226,6 +225,112 @@ async fn only_tokens_typed_as_access_tokens_are_accepted() {
         let (status, body, _) = post_mcp(&app, "parcel.test", Some(&token), list.clone()).await;
         assert_eq!(status, StatusCode::OK, "{typ}: {body}");
     }
+}
+
+/// slauth's tokens may be signed with ML-DSA-44 as well as RS256. Each bad one
+/// here is good in every way but one.
+#[tokio::test(flavor = "current_thread")]
+async fn slauths_tokens_may_be_signed_either_way() {
+    let app = mcp_app(|c| {
+        with_command_lines(c);
+        c.providers[0].id = "slauth".into();
+        c.providers[0].trust_email = true;
+        c.mcp.as_mut().unwrap().provider = "slauth".into();
+    })
+    .await;
+    publish_both_keys(&app.idp).await;
+    let base = || connector_claims(&app, "sub-pq");
+    let (ml_dsa, rsa) = (MlDsaTestKey::primary(), TestKey::primary());
+    let at = Some("at+jwt");
+
+    let rs256 = rsa.mint_with_typ(at, &base().build());
+    let good = ml_dsa.mint(&base().build());
+    let mut people = Vec::new();
+    for token in [rs256, good] {
+        let (err, me) = call(&app, &token, "whoami", json!({})).await;
+        assert!(!err, "{me}");
+        assert_eq!(me["email"], "sub-pq@example.com");
+        people.push(me["id"].clone());
+    }
+    assert_eq!(people[0], people[1]);
+
+    for (what, token, reason) in [
+        (
+            "another key",
+            MlDsaTestKey::secondary().mint_with_kid(ml_dsa.kid(), &base().build()),
+            "signature is invalid",
+        ),
+        (
+            "the RSA key named",
+            ml_dsa.mint_with_kid(rsa.kid(), &base().build()),
+            "algorithm is not accepted",
+        ),
+        (
+            "RS256, the ML-DSA key named",
+            rsa.mint_with_kid_and_typ(ml_dsa.kid(), at, &base().build()),
+            "algorithm is not accepted",
+        ),
+        (
+            "an ID token",
+            ml_dsa.mint_with_typ(Some("JWT"), &base().build()),
+            "token type is not accepted",
+        ),
+        (
+            "the API's",
+            ml_dsa.mint(&base().claim("aud", json!(API_RESOURCE)).build()),
+            "audience is not accepted",
+        ),
+        (
+            "expired",
+            ml_dsa.mint(&base().expires_in(-120).build()),
+            "token has expired",
+        ),
+        (
+            "a command line's",
+            ml_dsa.mint(&base().claim("client_id", json!("parcel-cli")).build()),
+            "it is a command line's",
+        ),
+    ] {
+        let (status, logs) = refusal(&app, &token).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{what}");
+        assert!(logs.contains(reason), "{what}: {logs}");
+        assert!(!logs.contains(&token), "{what}: the token is logged");
+    }
+}
+
+/// The configured id decides, whatever the token and the published keys say.
+#[tokio::test(flavor = "current_thread")]
+async fn no_other_providers_tokens_may_be_ml_dsa() {
+    let app = mcp_app(|c| c.providers[0].trust_email = true).await;
+    publish_both_keys(&app.idp).await;
+    let claims = connector_claims(&app, "sub-other").build();
+    let (status, logs) = refusal(&app, &MlDsaTestKey::primary().mint(&claims)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(logs.contains("malformed token"), "{logs}");
+    assert!(jwks_user_agents(&app.idp).await.is_empty());
+
+    let rs256 = TestKey::primary().mint_with_typ(Some("at+jwt"), &claims);
+    let (err, me) = call(&app, &rs256, "whoami", json!({})).await;
+    assert!(!err, "{me}");
+}
+
+/// A good connector token's claims, for either kind of key.
+fn connector_claims(app: &TestApp, sub: &str) -> TestClaims {
+    TestClaims::new(app.idp.uri(), RESOURCE)
+        .subject(sub)
+        .email(format!("{sub}@example.com"))
+        .claim("scope", json!("parcel:read parcel:write"))
+        .claim("client_id", json!("parcel-claude"))
+}
+
+/// The answer to `token`, and what was logged meanwhile. For a test on one
+/// thread.
+async fn refusal(app: &TestApp, token: &str) -> (StatusCode, String) {
+    let logs = Captured::default();
+    let _guard = logs.install();
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let (status, _, _) = post_mcp(app, "parcel.test", Some(token), list).await;
+    (status, logs.text())
 }
 
 /// The key fetches name parcel to the provider, so slauth's log shows which
@@ -792,45 +897,38 @@ async fn oversized_requests_are_refused() {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
-#[tokio::test]
-async fn api_tokens_work_as_mcp_credentials() {
-    let app = mcp_app(|_| {}).await;
-    let web = user_token();
-    let created: CreatedToken = json(
-        expect_status(
-            app.post_json("/api/v1/tokens", Some(&web), &json!({"name": "cursor"}))
-                .await,
-            StatusCode::CREATED,
-        )
-        .await,
-    )
-    .await;
-
-    let (err, published) = call(
-        &app,
-        &created.secret,
-        "publish_parcel",
-        json!({"files": [{"path": "index.html", "content": "<title>T</title>"}]}),
-    )
-    .await;
-    assert!(!err, "{published}");
-    // The same person, through the REST API.
-    let list: parcel_types::ParcelList = json(app.get("/api/v1/parcels", Some(&web)).await).await;
-    assert_eq!(list.total, 1);
-
-    let r = app
-        .delete(&format!("/api/v1/tokens/{}", created.token.id), Some(&web))
-        .await;
-    assert_eq!(r.status(), StatusCode::NO_CONTENT);
-    let (status, _, challenge) = post_mcp(
-        &app,
-        "parcel.test",
-        Some(&created.secret),
-        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(challenge.unwrap().contains(r#"error="invalid_token""#));
+/// parcel's own API tokens are none here either. A connector signs in again on
+/// the usual challenge, and the advice about updating a command line isn't for
+/// it. Nobody is asked, and nothing of the token is logged.
+#[tokio::test(flavor = "current_thread")]
+async fn an_old_api_token_is_answered_with_the_usual_challenge() {
+    let old = "pcl_0123456789abcdefghijABCDEFGHIJ42";
+    for app in [
+        mcp_app(|_| {}).await,
+        mcp_app(with_command_lines).await,
+        mcp_app(|c| c.auth_mode = parcel_server::config::AuthMode::Dev).await,
+    ] {
+        app.pool.close().await;
+        let logs = Captured::default();
+        let guard = logs.install();
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let (status, body, challenge) = post_mcp(&app, "parcel.test", Some(old), list).await;
+        drop(guard);
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        let challenge = challenge.unwrap_or_else(|| panic!("no challenge: {body}"));
+        for part in [
+            r#"error="invalid_token""#,
+            r#"resource_metadata="https://parcel.test/.well-known/oauth-protected-resource/mcp""#,
+            r#"scope="parcel:read parcel:write""#,
+        ] {
+            assert!(challenge.contains(part), "{challenge}");
+        }
+        assert_eq!(body["error"], "invalid_token");
+        assert!(!body.to_string().contains("brew"), "{body}");
+        let logs = logs.text();
+        assert!(!logs.contains("pcl_") && !logs.contains("0123456789"));
+        assert!(app.idp.received_requests().await.unwrap().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -959,40 +1057,6 @@ async fn another_providers_address_does_not_decide_the_domain() {
     }
 }
 
-/// Which client still brings a `pcl_` token here is in the log too.
-#[tokio::test(flavor = "current_thread")]
-async fn an_old_tokens_use_is_logged_with_its_client() {
-    let app = mcp_app(|_| {}).await;
-    let created: CreatedToken = json(
-        app.post_json("/api/v1/tokens", Some(&user_token()), &json!({"name": "a"}))
-            .await,
-    )
-    .await;
-    let request = Request::builder()
-        .method(Method::POST)
-        .uri("/mcp")
-        .header(header::HOST, "parcel.test")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "application/json, text/event-stream")
-        .header(header::USER_AGENT, "cursor/1.2")
-        .header(header::AUTHORIZATION, format!("Bearer {}", created.secret))
-        .body(Body::from(
-            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string(),
-        ))
-        .unwrap();
-    let logs = Captured::default();
-    let guard = logs.install();
-    let r = app.send(request).await;
-    drop(guard);
-    assert_eq!(r.status(), StatusCode::OK);
-    let logs = logs.text();
-    let line = logs.lines().find(|l| l.contains("old token used"));
-    let line = line.unwrap_or_else(|| panic!("{logs}"));
-    assert!(line.contains(&created.token.id.to_string()), "{line}");
-    assert!(line.contains(r#"user_agent="cursor/1.2""#), "{line}");
-    assert!(!logs.contains(&created.secret));
-}
-
 #[tokio::test]
 async fn other_hosts_are_refused() {
     let app = mcp_app(|_| {}).await;
@@ -1006,35 +1070,6 @@ async fn other_hosts_are_refused() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
-async fn paused_api_tokens_are_refused() {
-    let app = mcp_app(|_| {}).await;
-    let web = token_for("sub-p", "p@example.com");
-    let created: CreatedToken = json(
-        expect_status(
-            app.post_json("/api/v1/tokens", Some(&web), &json!({"name": "agent"}))
-                .await,
-            StatusCode::CREATED,
-        )
-        .await,
-    )
-    .await;
-    sqlx::query("UPDATE users SET last_login_at = now() - interval '400 days' WHERE email = $1")
-        .bind("p@example.com")
-        .execute(&app.pool)
-        .await
-        .unwrap();
-    let (status, _, challenge) = post_mcp(
-        &app,
-        "parcel.test",
-        Some(&created.secret),
-        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(challenge.unwrap().contains(r#"error="invalid_token""#));
 }
 
 /// Publish a one-page parcel through MCP as `token`; returns its id.

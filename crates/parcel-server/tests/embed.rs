@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::Response;
+use common::access::{cli_provider, cli_token};
 use common::frame::*;
 use common::*;
 use parcel_server::auth::cookie::{self, Session};
@@ -24,9 +25,14 @@ const POLICY_OFF: &str = "sandbox allow-scripts allow-forms allow-popups \
     allow-popups-to-escape-sandbox allow-modals allow-downloads; \
     frame-ancestors https://parcel.test";
 
-/// A server with the setting on, without a web app and with one.
+/// A server with the setting on, without a web app and with one. It takes a
+/// command line's tokens too, so that there is a good credential to ignore.
 async fn both_apps() -> Vec<(TestApp, Option<tempfile::TempDir>)> {
-    twice(|c| c.embed_origins = vec![NAMED.into(), SECOND.into()]).await
+    twice(|c| {
+        c.embed_origins = vec![NAMED.into(), SECOND.into()];
+        cli_provider(c);
+    })
+    .await
 }
 
 /// A parcel with a Markdown entry, a page, a stylesheet and a further
@@ -821,17 +827,14 @@ async fn the_cookie_counts_only_for_a_named_apps_frame() {
         let (_, reason) = refused(&app, &sandboxed).await;
         assert_eq!(reason, "not a frame request");
 
-        // Another credential, and no cookie.
+        // Another credential, good at the API for this parcel, and no cookie.
+        let token = cli_token(&app, &owner.person);
         let r = app
-            .post_json(
-                "/api/v1/tokens",
-                Some(&owner.person.token),
-                &json!({"name": "t"}),
-            )
+            .get(&format!("/api/v1/parcels/{id}"), Some(&token))
             .await;
-        let made: parcel_types::CreatedToken = expect_json(r, StatusCode::CREATED).await;
-        let bearer = Ask::frame(&format!("/embed/p/{id}"))
-            .and("authorization", format!("Bearer {}", made.secret));
+        assert_eq!(r.status(), StatusCode::OK);
+        let bearer =
+            Ask::frame(&format!("/embed/p/{id}")).and("authorization", format!("Bearer {token}"));
         let (_, reason) = refused(&app, &bearer).await;
         assert_eq!(reason, "signed out");
 

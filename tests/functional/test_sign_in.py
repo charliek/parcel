@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import time
 from collections.abc import Iterator
@@ -200,53 +201,35 @@ def test_a_login_that_is_not_finished_changes_nothing(
         terminal.wait_for(QUESTION)
         if how == "no":
             terminal.type("n")
-            assert terminal.finish() == 3, terminal.screen
         else:
             terminal.process.send_signal(2)
-            assert terminal.finish() != 0
+        assert terminal.finish() == 3, terminal.screen
         said = terminal.screen
 
     assert (file.read_bytes(), config.read_bytes()) == before
     first, second = sign_ins(two, email)
     assert not first.over
-    if how != "ctrl-c":
-        # The new one is ended where that ends nothing else.
-        assert second.over == (provider == "one")
-        assert ("left to run out" in said) == (provider == "all"), said
+    # The new one is ended where that ends nothing else.
+    assert second.over == (provider == "one")
+    assert ("left to run out" in said) == (provider == "all"), said
     assert_still_renews(cli, email)
 
     ok(cli.login(email, *named))
     assert "pcl_old" not in config.read_text()
 
 
-@pytest.mark.parametrize("provider", ["one", "all"])
-def test_a_new_login_leaves_the_one_it_replaces(cli: Cli, two: MockIdp, provider: str):
-    """At either provider: a login from ``all`` could be stored in the moment
-    between, and ending that one would end others."""
+@pytest.mark.parametrize("new", ["one", "all"])
+@pytest.mark.parametrize("old", ["one", "all"])
+def test_a_new_login_ends_the_one_it_replaces(cli: Cli, two: MockIdp, old: str, new: str):
+    """Where that ends no other, which the replaced one's own provider decides."""
     email = unique_email("Rita Replaced")
-    ok(cli.login(email, "--provider", provider))
-    done = ok(cli.login(email, "--provider", provider))
+    ok(cli.login(email, "--provider", old))
+    done = ok(cli.login(email, "--provider", new))
     first, second = sign_ins(two, email)
-    assert (first.over, second.over) == (False, False)
-    assert "left to run out" in done.stderr
+    assert (first.over, second.over) == (old == "one", False)
+    left = f"replaces was not ended at {two.tenants[old].issuer}, "
+    assert (left in done.stderr) == (old == "all"), done.stderr
     assert_still_renews(cli, email)
-
-
-def test_a_new_login_ends_the_one_it_replaces(two: MockIdp, backing: Backing, tmp_path: Path):
-    """Where every provider ends one sign-in alone, as slauth does."""
-    only_one = {**TRUSTED, "AUTH_PROVIDERS": "one"}
-    server = _start_server(two, backing.database_url, backing.bucket, tmp_path, only_one)
-    try:
-        cli = Cli(server=server, home=tmp_path)
-        email = unique_email("Rolf Replaced")
-        ok(cli.login(email))
-        done = ok(cli.login(email))
-        first, second = sign_ins(two, email)
-        assert (first.over, second.over) == (True, False)
-        assert "left to run out" not in done.stderr
-        assert_still_renews(cli, email)
-    finally:
-        _stop(server)
 
 
 def test_a_server_that_leaves_the_resource_out_gets_no_token(
@@ -430,7 +413,7 @@ def test_logout(cli: Cli, two: MockIdp, monkeypatch, reachable: bool):
 
     assert cli.credentials() == [], "the file is gone"
     assert "pcl_old" not in config.read_text(), "the old token is gone"
-    assert "It is not revoked" in out.stderr
+    assert "It was not revoked: if " in out.stderr
     says_so = f"could not be ended at {two.tenants['one'].issuer}"
     assert (says_so in out.stderr) == (not reachable), out.stderr
     [sign_in] = sign_ins(two, email)
@@ -566,3 +549,128 @@ def test_the_mock_provider_is_strict_with_a_command_line(two: MockIdp, at_two: S
     assert exchange(code(), code_verifier="w" * 43) == "PKCE verifier does not match the challenge"
     moved = exchange(code(), redirect_uri="http://127.0.0.1:50124/callback")
     assert moved == "redirect_uri differs from /authorize"
+
+
+@pytest.mark.parametrize("when", ["waiting", "answer lost", "asked"])
+def test_ctrl_c_leaves_no_sign_in(cli: Cli, two: MockIdp, monkeypatch, when: str):
+    monkeypatch.setattr(two.tenants["one"], "device", "on")
+    before = len(two.cli_sign_ins)
+    terminal = cli.at_a_terminal("login", "--device", "--provider", "one")
+    code = terminal.wait_for(r"\b[A-Z]{4}-[A-Z]{4}\b")[0]
+    if when == "answer lost":
+        two.lose_the_answer = True
+    if when != "waiting":
+        two.approve_code(code, unique_email("Cee"))
+    if when == "asked":
+        terminal.wait_for(QUESTION)
+    if when == "answer lost":
+        deadline = time.time() + 20
+        while two.lose_the_answer:
+            assert time.time() < deadline, terminal.screen
+            time.sleep(0.02)
+    terminal.process.send_signal(2)
+    assert terminal.finish() == 3, terminal.screen
+    # And by that, not by what the wait would have come to.
+    ended_by = "the login was cancelled" if when == "asked" else "the sign-in was stopped"
+    assert ended_by in terminal.screen
+    begun = two.cli_sign_ins[before:]
+    assert len(begun) == (when != "waiting")
+    assert all(sign_in.over for sign_in in begun)
+    assert "live on" not in terminal.screen and "could not be ended" not in terminal.screen
+    assert cli.credentials() == []
+
+
+def test_ctrl_c_after_a_lost_answer_tells_what_may_be_left(cli: Cli, two: MockIdp, monkeypatch):
+    """Where to end one sign-in would end others, nothing is asked any more."""
+    monkeypatch.setattr(two.tenants["all"], "device", "on")
+    email = unique_email("May Bee")
+    terminal = cli.at_a_terminal("login", "--device", "--provider", "all")
+    code = terminal.wait_for(r"\b[A-Z]{4}-[A-Z]{4}\b")[0]
+    two.lose_the_answer = True
+    two.approve_code(code, email)
+    deadline = time.time() + 20
+    while two.lose_the_answer:
+        assert time.time() < deadline, terminal.screen
+        time.sleep(0.02)
+    terminal.process.send_signal(2)
+    assert terminal.finish() == 3, terminal.screen
+    assert "the sign-in was stopped" in terminal.screen
+    assert "note: a sign-in may live on at" in terminal.screen
+    [sign_in] = sign_ins(two, email)
+    assert not sign_in.over
+
+
+def test_ctrl_c_is_heard_at_a_terminal_that_has_stalled(cli: Cli, two: MockIdp, monkeypatch):
+    """Nothing the command writes arrives, its last words included."""
+    monkeypatch.setattr(two.tenants["one"], "device", "on")
+    terminal = cli.at_a_terminal("login", "--device", "--provider", "one")
+    try:
+        terminal.wait_for(r"Waiting for you to approve it \(Ctrl-C to cancel\)")
+        terminal.stall()
+        presses = 0
+        while terminal.process.poll() is None and presses < 20:
+            terminal.process.send_signal(2)
+            presses += 1
+            time.sleep(0.5)
+        assert terminal.process.poll() == 130, f"after {presses} presses"
+    finally:
+        terminal.close()
+
+
+def test_a_lost_answer_is_told(cli: Cli, two: MockIdp, monkeypatch):
+    """The code was good only once: signing in again is all that helps."""
+    monkeypatch.setattr(two.tenants["one"], "device", "on")
+    email = unique_email("Lost Lea")
+    terminal = cli.at_a_terminal("login", "--device", "--provider", "one")
+    code = terminal.wait_for(r"\b[A-Z]{4}-[A-Z]{4}\b")[0]
+    two.lose_the_answer = True
+    two.approve_code(code, email)
+    assert terminal.finish() == 3, terminal.screen
+    assert "an answer of the provider's was lost" in terminal.screen
+    assert re.search(r"run `parcel login.*` again", terminal.screen), terminal.screen
+    [sign_in] = sign_ins(two, email)
+    assert sign_in.over
+    assert cli.credentials() == []
+
+
+@pytest.mark.parametrize("provider", ["one", "all"])
+@pytest.mark.parametrize("way", ["browser", "paste"])
+def test_a_lost_answer_to_the_browsers_code_is_told(
+    cli: Cli, two: MockIdp, tmp_path: Path, way: str, provider: str
+):
+    email = unique_email("Lost Lou")
+    if way == "browser":
+        cli.bin_dir = tmp_path / "bin"
+        stand_in_openers(cli.bin_dir)
+        terminal = cli.at_a_terminal("login", "--provider", provider, DISPLAY=":0")
+    else:
+        terminal = cli.at_a_terminal("login", "--no-browser", "--provider", provider)
+    authorize = terminal.wait_for(r"http\S+/authorize\?\S+")[0]
+    two.lose_the_answer = True
+    back = two.browse(authorize, email)
+    if way == "browser":
+        httpx.get(back)
+    else:
+        terminal.type(back)
+    assert terminal.finish() == 3, terminal.screen
+    assert not two.lose_the_answer
+    assert "an answer of the provider's was lost" in terminal.screen
+    assert re.search(r"run `parcel login.*` again", terminal.screen), terminal.screen
+    [sign_in] = sign_ins(two, email)
+    # Ended where that ends nothing else, and told of where it isn't.
+    assert sign_in.over == (provider == "one")
+    told = "note: a sign-in may live on at" in terminal.screen
+    assert told == (provider == "all"), terminal.screen
+    assert cli.credentials() == []
+
+
+def test_ctrl_c_while_the_browser_is_waited_for(cli: Cli, two: MockIdp, tmp_path: Path):
+    cli.bin_dir = tmp_path / "bin"
+    stand_in_openers(cli.bin_dir)
+    before = len(two.cli_sign_ins)
+    terminal = cli.at_a_terminal("login", "--provider", "one", DISPLAY=":0")
+    terminal.wait_for("Waiting for you to sign in")
+    terminal.process.send_signal(2)
+    assert terminal.finish() == 3, terminal.screen
+    assert "the sign-in was stopped" in terminal.screen
+    assert len(two.cli_sign_ins) == before

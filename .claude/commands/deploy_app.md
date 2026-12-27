@@ -176,7 +176,7 @@ environment (`deploy/env.staging` is prepared, but nothing exists in GCP).
    **The rollback is held** when that finds `database error SQLSTATE 53000
    (insufficient resources)` (a plan quota) or `database error SQLSTATE 53100
    (insufficient resources)` (storage), every `FAIL` is one the database can
-   explain (`health.ready`, `signin.session`, `signin.cli`, `mcp.whoami`, `pat.me`,
+   explain (`health.ready`, `signin.session`, `signin.cli`, `mcp.whoami`,
    `write.page`, `cleanup.page`, `cleanup.session`), and no line in the window
    shows another cause for one of them (another SQLSTATE, a
    blob storage error, a refused sign-in or token). Timeouts and
@@ -266,7 +266,3 @@ The convention: https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-con
   resource for that environment. If slauth issues the token and parcel answers
   401 or 403, check `AUTH_SLAUTH_CLI_CLIENT_ID` and `_AUDIENCE` on the service
   (`deploy/cloud-run-service.yaml`).
-- If `pat.me` is `NOTRUN` with code `pat`, the token was refused and parcel
-  either no longer lists it, says it is paused, or the token list couldn't be
-  read. Report the printed cause. When the token is revoked or paused, the
-  owner re-runs `scripts/smoke.py production --setup`.

@@ -48,15 +48,8 @@ fn the_documented_path_method_set_is_exact() {
                 "GET",
                 "/api/v1/parcels/{id}/versions/{version}/files/{path}"
             ),
-            ("GET", "/api/v1/tokens"),
-            ("POST", "/api/v1/tokens"),
-            ("DELETE", "/api/v1/tokens/current"),
-            ("DELETE", "/api/v1/tokens/{id}"),
+            // Only a 401, for a command line from before 0.3.
             ("POST", "/api/v1/cli/device"),
-            ("POST", "/api/v1/cli/device/token"),
-            ("GET", "/api/v1/cli/device/{user_code}"),
-            ("POST", "/api/v1/cli/device/{user_code}/approve"),
-            ("POST", "/api/v1/cli/device/{user_code}/deny"),
         ]),
     );
 }

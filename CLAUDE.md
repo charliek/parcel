@@ -11,8 +11,8 @@ The [smoke convention](https://github.com/stridelabs-ai/slauth/blob/main/docs/sm
 Parcel publishes HTML pages (plus files) to private, sandboxed URLs. One Rust
 server answers the **app** origin (SPA, `/api/v1`, `/mcp`) and the **content
 origin** (user files behind HMAC capability URLs, always CSP-sandboxed).
-Sign-in is server-side OIDC (slauth, Okta, Keycloak…); the CLI uses a device
-flow and `pcl_` tokens. Parcels have tags, an optional slug, searchable text.
+Sign-in is server-side OIDC (slauth, Okta, Keycloak…); the CLI signs in at
+the same provider. Parcels have tags, an optional slug, searchable text.
 
 Layout: `crates/parcel-{types,server,cli}` (server: `migrations/`, committed
 `openapi.json`, `tests/` on real Postgres; the CLI embeds `skills/parcel`),
@@ -110,18 +110,17 @@ PARCEL_E2E_BASE_URL=http://localhost:18110 make e2e   # Playwright
    can ask for it (`EmbedRoute`); keep it that way: made once, in the one
    handler, never handed on, and no second route or handler under `/embed`.
    `check_session` is for `session_user` and `frame_caller` alone. Never use it
-   for another route. `/api/v1` takes two bearer
-   credentials: a `pcl_` token, and an access token a provider issued to its
-   command-line client (`auth/bearer.rs`: `AUTH_<ID>_CLI_CLIENT_ID` and
-   `_AUDIENCE`, `parcel:read` to read, `parcel:write` for the rest). The second
-   makes nothing that outlives it: no `pcl_` token, no approved device login, and
-   a page link that ends with it. `/mcp` takes a `pcl_` token and the MCP
-   provider's access tokens minted for its resource (`aud` = `<app>/mcp`), which
-   work nowhere else and are stripped before any tool runs; it refuses a
-   command-line client's by name, whatever its audiences. A provider that can't
-   be asked is a 503, never a 401. Every sign-in (an access token's
-   first use too) needs a provider-verified email (or `TRUST_EMAIL`) in that
-   provider's allowed domains, because shares and account linking go by email.
+   for another route. `/api/v1` takes one bearer
+   credential: an access token a provider issued to its command-line client
+   (`auth/bearer.rs`: `AUTH_<ID>_CLI_CLIENT_ID` and `_AUDIENCE`, `parcel:read`
+   to read, `parcel:write` for the rest). It makes nothing that outlives it: a
+   page link ends with it. `/mcp` takes only the MCP provider's access tokens
+   minted for its resource (`aud` = `<app>/mcp`), which work nowhere else and
+   are stripped before any tool runs; it refuses a command-line client's by
+   name, whatever its audiences. A provider that can't be asked is a 503, never
+   a 401. Every sign-in (an access token's first use too) needs a
+   provider-verified email (or `TRUST_EMAIL`) in that provider's allowed
+   domains, because shares and account linking go by email.
 
 Also (PLAN.md, "Tags, slugs, archive and search"):
 

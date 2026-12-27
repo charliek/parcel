@@ -7,7 +7,7 @@ from pathlib import Path
 
 import httpx
 
-from conftest import Browser, Cli, Server, content_token, unique_email
+from conftest import OLD_TOKEN, Browser, Cli, Server, content_token, unique_email
 from test_api import PAGE, publish
 
 CORS = {"Origin": "null"}  # what a sandboxed page's fetches carry
@@ -194,7 +194,7 @@ def test_public_links_can_be_turned_off(
     home = tmp_path / "home"
     home.mkdir()
     cli = Cli(server=off, home=home)
-    token = owner.token()
+    token = owner.cli_token()
     updated = cli.run("update", pid, "--public", token=token, check=False)
     assert updated.returncode == 1
     assert updated.stderr == f"error: {message}\n"
@@ -225,7 +225,7 @@ def test_sharing_from_the_cli(
     assert [s["email"] for s in cli.json("shares", pid, token=user)["shares"]] == [bea_email]
 
     bea = people("Bea Cli", email=bea_email)
-    bea_token = bea.token()
+    bea_token = bea.cli_token()
     assert "Bea Cli" in cli.run("shares", pid, token=user).stdout
 
     listed = cli.run("list", "--shared", token=bea_token).stdout.splitlines()
@@ -260,22 +260,13 @@ def test_sharing_from_the_cli(
 
     # Internal: anyone signed in, no share needed.
     assert cli.json("update", pid, "--internal", token=user)["visibility"] == "internal"
-    seen = cli.run("info", pid, token=stranger.token()).stdout
+    seen = cli.run("info", pid, token=stranger.cli_token()).stdout
     assert "visibility:  internal" in seen and "access:      commenter" in seen
     assert cli.run("info", pid, check=False).returncode == 4  # signed out
 
 
-def test_a_paused_token_from_the_cli(cli: Cli, server: Server, people, tmp_path: Path):
-    person = people("Pia Paused")
-    token = person.token()
-    assert cli.json("whoami", token=token)["email"] == person.email
-    server.sql(
-        "UPDATE users SET last_login_at = now() - interval '45 days' "
-        f"WHERE email = '{person.email}'"
-    )
-    paused = cli.run("list", token=token, check=False)
-    assert paused.returncode == 3
-    # What to do now, not what would bring the old token back.
-    assert paused.stderr == "error: PARCEL_TOKEN was refused: unset it and run `parcel login`\n"
-    server.sign_in(person.email, browser=person)
-    assert cli.run("list", token=token).returncode == 0
+def test_an_old_token_from_the_cli(cli: Cli):
+    refused = cli.run("list", token=OLD_TOKEN, check=False)
+    assert refused.returncode == 3
+    # What helps this one, and not the server's advice to an older parcel.
+    assert refused.stderr == "error: PARCEL_TOKEN was refused: unset it and run `parcel login`\n"

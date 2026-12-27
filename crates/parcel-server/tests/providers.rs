@@ -14,7 +14,7 @@ use common::sign_in::*;
 use common::*;
 use parcel_server::auth::provider::Provider;
 use serde_json::{json, Value};
-use stridelabs_auth::test_support::TestKey;
+use stridelabs_auth::test_support::{MlDsaTestKey, TestKey};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{crypto::aws_lc_rs, ServerConfig};
@@ -169,8 +169,9 @@ async fn a_redirected_code_exchange_makes_no_second_request() {
         let (landed, log) = attempt(&app, json!({}), "").await;
         assert_eq!(requests_at(&elsewhere).await, 0, "{status}");
         assert_eq!(landed, signin_error("failed"), "{status}");
-        let why = "127.0.0.1 sent the request on to another address";
-        assert!(log.contains(why), "{status}: {log}");
+        let provider = app.idp.address();
+        let why = format!("{provider} sent the request on to another address");
+        assert!(log.contains(&why), "{status}: {log}");
         assert_eq!(token_requests(&app.idp).await, 1);
     }
 }
@@ -367,6 +368,35 @@ async fn an_id_token_is_signed_with_rs256() {
             assert_eq!(location(&r), signin_error("failed"));
             let log = log.text();
             assert!(log.contains("algorithm is not accepted"), "{log}");
+        }
+    }
+}
+
+/// slauth's too: only its access tokens may be ML-DSA-44.
+#[tokio::test]
+async fn slauths_id_tokens_are_signed_with_rs256_too() {
+    let app = TestApp::with_config(|c| c.providers[0].id = "slauth".into()).await;
+    publish_both_keys(&app.idp).await;
+    for signs_in in [true, false] {
+        let login = start_login(&app, "?return_to=/p/abc").await;
+        let good = id_token(&app.idp.uri(), &login.nonce, &new_sub(), json!({}));
+        let claims = jsonwebtoken::dangerous::insecure_decode::<Value>(&good).unwrap();
+        let token = match signs_in {
+            true => good,
+            false => MlDsaTestKey::primary().mint_with_typ(Some("JWT"), &claims.claims),
+        };
+        mount_token(&app.idp, &token).await;
+        let log = Captured::default();
+        let _guard = log.install();
+        let r = callback(&app, &login, &format!("?code=c0de&state={}", login.state)).await;
+        if signs_in {
+            assert_eq!(location(&r), "/p/abc");
+        } else {
+            let refused = "/signin?return_to=%2Fp%2Fabc&error=failed&provider=slauth";
+            assert_eq!(location(&r), refused);
+            let log = log.text();
+            assert!(log.contains("the ID token was refused"), "{log}");
+            assert!(log.contains("malformed token"), "{log}");
         }
     }
 }

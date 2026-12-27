@@ -14,10 +14,10 @@ parcel whoami        # exit 0 = signed in; exit 3 = not logged in
 ```
 
 - **Exit 3 (not logged in):** ask the user to run `parcel login` in their own terminal. They have to sign in themselves, so **do not run it yourself**, with any flags, and above all from a shell that has no terminal. Continue once `parcel whoami` succeeds. A newly upgraded CLI may ask for this once more.
-- **Exit 3 saying `PARCEL_TOKEN was refused`:** the token in that environment variable no longer works. Ask the user to unset it and run `parcel login`.
-- **Exit 3 with `this token is paused: sign in to Parcel on the web (<url>)`:** an API token, and the user hasn't signed in to the web app for a while. Ask them to open that URL and sign in; the same token then works again.
+- **Exit 3 naming `PARCEL_TOKEN`:** what that environment variable holds is no token, or no longer works. Ask the user to unset it and run `parcel login`.
 - **`parcel: command not found`:** ask the user to install it (`brew install charliek/tap/parcel`, or the `parcel` package from the charliek apt repository). Refresh this skill with the installer that provided it. For a CLI-managed copy, rerun `parcel skill install` with the original scope and link flags after upgrading.
 - Never print or echo a token, never put one on a command line, and don't open the CLI's saved logins. The CLI reads the saved login (or `PARCEL_TOKEN` from the environment) by itself.
+- **No credential for unattended runs:** `PARCEL_TOKEN` takes an access token from the sign-in provider, sends it as it is for that run, and it is good for minutes. There is no lasting credential for a CI job or anything else without a person's login, so don't look for one or ask the user for one.
 
 ## When to publish
 

@@ -307,7 +307,7 @@ export interface Me {
   name: string;
   usage: Usage;
   limits: Limits;
-  /** Label of the provider this web session signed in with (absent for API tokens and dev mode). */
+  /** Label of the provider this web session signed in with (absent in dev mode). */
   signed_in_with?: string | null;
   /** The `@<handle>` in the user's clean parcel URLs. */
   handle?: string;
@@ -347,80 +347,6 @@ export interface ServerInfo {
   features?: string[];
 }
 
-/** How a token was minted. */
-export type TokenCreatedVia = 'web' | 'device' | (string & {});
-
-/** An API token as listed (never includes the secret). */
-export interface ApiToken {
-  id: string;
-  name: string;
-  /** Non-secret display prefix, e.g. `pcl_a1b2c3d4`. */
-  prefix: string;
-  /** `web` (minted on the Tokens page) or `device` (CLI login). */
-  created_via: TokenCreatedVia;
-  created_at: string;
-  last_used_at: string | null;
-  expires_at: string | null;
-}
-
-/** `POST /api/v1/tokens`. */
-export interface CreateTokenRequest {
-  name: string;
-  /** Days until expiry; omit for a token that never expires. */
-  expires_in_days?: number;
-}
-
-/** A freshly minted token. `secret` is shown exactly once. */
-export interface CreatedToken {
-  token: ApiToken;
-  secret: string;
-}
-
-/** `GET /api/v1/tokens`. */
-export interface TokenList {
-  tokens: ApiToken[];
-}
-
-/** `POST /api/v1/cli/device` — start a CLI device login. */
-export interface DeviceStartRequest {
-  /** Shown on the approval page, e.g. `parcel CLI on laptop`. */
-  client_name?: string;
-}
-
-export interface DeviceStartResponse {
-  /** Secret the CLI polls with. Never shown to the user. */
-  device_code: string;
-  /** Short code the user confirms in the browser, e.g. `BCDF-GHJK`. */
-  user_code: string;
-  verification_uri: string;
-  verification_uri_complete: string;
-  /** Seconds until the codes expire. */
-  expires_in: number;
-  /** Minimum seconds between polls. */
-  interval: number;
-}
-
-/** `POST /api/v1/cli/device/token`. */
-export interface DevicePollRequest {
-  device_code: string;
-}
-
-export type DeviceStatus = 'pending' | 'slow_down' | 'approved' | 'denied' | 'expired';
-
-export interface DevicePollResponse {
-  status: DeviceStatus;
-  token?: string;
-  email?: string;
-}
-
-/** `GET /api/v1/cli/device/{user_code}` — what the approval page shows. */
-export interface DeviceInfo {
-  user_code: string;
-  client_name: string;
-  created_at: string;
-  expires_at: string;
-}
-
 // ---- comments (crates/parcel-types/src/comments.rs) -------------------------
 
 /** Where on the page a comment points, as recorded by the page helper. */
@@ -437,7 +363,7 @@ export interface CommentAnchor {
   y?: number;
 }
 
-/** Where a comment was written: the web viewer, or a `pcl_` token (CLI or agent). */
+/** Where a comment was written: the web viewer, the CLI, or an agent over MCP. */
 export type CommentVia = 'web' | 'cli' | 'mcp' | (string & {});
 
 /** Who wrote a comment, from the caller's point of view. */

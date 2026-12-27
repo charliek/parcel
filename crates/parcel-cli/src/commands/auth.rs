@@ -1,17 +1,17 @@
 //! `login`, `logout`, `whoami`, `handle`.
 
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use parcel_types::slugs::normalize_handle;
 use parcel_types::{CliSignIn, Me, ServerInfo, UpdateMeRequest};
 use reqwest::Url;
 use serde::Serialize;
 use stridelabs_login::cli::{
-    begin_device, begin_pasted, local_browser, sign_in, Account, BrowserOpener, CallbackError,
-    ClientConfig, DeviceError, ListenerOptions, LoginDetails, Pages, Replaced, SignInError,
-    SignedIn, SystemOpener,
+    begin_device, begin_pasted, sign_in_or_stop, Account, BrowserOpener, CallbackError,
+    ClientConfig, DeviceError, Kept, ListenerOptions, LocalNames, NobodyHere, NotKept, NotRevoked,
+    Pages, Place, Replaced, ResourceError, SignInError, SignedIn, SystemOpener, Way, Wishes,
 };
 
 use super::{ask, authed_api, confirm};
@@ -20,6 +20,7 @@ use crate::client::Api;
 use crate::config::{shell_quoted, Settings};
 use crate::credential::Credential;
 use crate::error::{self, ApiError, CliError, EXIT_AUTH, EXIT_ERROR};
+use crate::interrupt::{ctrl_c, listen};
 use crate::output::{self, format_size, inline};
 use crate::sign_in::SignIn;
 
@@ -42,55 +43,60 @@ pub fn login(mut settings: Settings, args: &LoginArgs) -> Result<()> {
     if info.auth.mode == "dev" {
         return output::print(&format!(
             "{server} runs without sign-in (AUTH_MODE=dev): no login is needed. Set PARCEL_TOKEN \
-             to anything and every command works.\n"
+             to any word and every command works.\n"
         ));
     }
     let offer = offer(info, args.provider.as_deref())?;
     let config = client_config(offer, &settings.server)?;
-    let place = Here::look();
-    let way = Way::choose(args, &place)?;
+    let config = config.with_ending(ending(info, &offer.issuer));
+    let place = Place::look();
+    let way = choose(args, &place)?;
 
     let here = SignIn::of(&settings)?;
-    let signed_in = way.sign_in(&here, &config, args, &place)?;
-    // From here on, whatever goes wrong has to end the new sign-in: dropped, it
-    // would live on at the provider with nobody holding it.
-    let new = New {
-        here: &here,
-        issuer: config.issuer(),
-        revokes_one: offer.revokes_one,
-    };
-    let account = describe(&signed_in.account);
-    if args.yes {
-        say(&format!("Signed in at {} as {account}.", config.issuer()));
-    } else if !confirm(&format!(
-        "Signed in at {} as {account}. Use this account at {server}?",
-        config.issuer()
-    ))
-    // An answer that can't be read is no yes.
-    .unwrap_or(false)
-    {
-        new.give_up(signed_in);
-        return Err(error::auth("the login was cancelled; nothing was changed"));
-    }
-
-    let trial = Credential::Trial(signed_in.access_token().clone());
-    let asked =
-        Api::new(&settings.server, trial).and_then(|api| api.get::<Me>(api.endpoint(["me"])));
-    let me = match asked {
-        Ok(me) => me.value,
-        Err(err) => {
-            new.give_up(signed_in);
-            return Err(not_taken(&server, err));
-        }
-    };
-
-    let replaced = here.details().ok().flatten();
-    new.adopt(signed_in, replaced, info)?;
-    settings.update_profile(|profile| {
+    let signed_in = sign_in_by(way, &here, &config, args, &place)?;
+    // This only borrows the sign-in: dropped on the way, it would live on at the
+    // provider with nobody holding it.
+    let agreed = agree(&here, &settings, args, &config, &signed_in);
+    let settled = here.settle(signed_in, |made| ending(info, made.issuer()), agreed);
+    let me = say_what_became(&here, config.issuer(), settled)?;
+    let saved = settings.update_profile(|profile| {
         profile.server = Some(server.clone());
         profile.token = None;
-    })?;
+    });
+    saved.with_context(|| format!("signed in to {server}, but the settings could not be saved"))?;
     output::print(&format!("Logged in to {server} as {}\n", inline(&me.email)))
+}
+
+/// Is it the right account, and does the server take it?
+fn agree(
+    here: &SignIn,
+    settings: &Settings,
+    args: &LoginArgs,
+    config: &ClientConfig,
+    signed_in: &SignedIn,
+) -> Result<Me> {
+    let (server, issuer) = (settings.server_display(), config.issuer());
+    let account = describe(&signed_in.account);
+    if args.yes {
+        say(&format!("Signed in at {issuer} as {account}."));
+    } else {
+        let question = format!("Signed in at {issuer} as {account}. Use this account at {server}?");
+        // An answer that can't be read is no yes, and nor is Ctrl-C.
+        let answer = here.unless_ctrl_c(move || confirm(&question).unwrap_or(false));
+        if answer != Some(true) {
+            return Err(cancelled());
+        }
+    }
+    let trial = Credential::trial(signed_in.access_token().clone())?;
+    let api = Api::new(&settings.server, trial)?;
+    // The last moment for Ctrl-C: a login that the server takes is stored.
+    let me = here.unless_ctrl_c(move || api.get::<Me>(api.endpoint(["me"])));
+    let me = me.ok_or_else(cancelled)?;
+    Ok(me.map_err(|err| not_taken(&server, err))?.value)
+}
+
+fn cancelled() -> anyhow::Error {
+    error::auth("the login was cancelled; nothing was changed")
 }
 
 /// Tell the person something while a new sign-in is in hand. `eprintln!` would
@@ -150,92 +156,73 @@ fn client_config(offer: &CliSignIn, server: &Url) -> Result<ClientConfig> {
         // From the address the person chose, not from anything `/info` says.
         None => format!("{}/api", server.origin().ascii_serialization()),
     };
-    if !Url::parse(&resource).is_ok_and(|r| r.origin() == server.origin()) {
-        bail!(
-            "refusing to sign in: {} asks for a sign-in to {}, which is another server",
-            crate::config::server_string(server),
-            inline(&resource)
-        );
-    }
-    config.with_resource(resource).map_err(set_up_wrong)
-}
-
-/// Where this command runs.
-struct Here {
-    /// Somebody can read a question here and answer it.
-    terminal: bool,
-    /// A browser opened here is one they see.
-    browser: bool,
-}
-
-impl Here {
-    fn look() -> Self {
-        let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-        Here {
-            terminal,
-            browser: terminal && local_browser(|name| std::env::var(name).ok()),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Way {
-    /// The browser on this machine.
-    Browser,
-    /// A short code, typed into a browser anywhere.
-    Code,
-    /// A browser anywhere, whose last address is pasted here.
-    Paste,
-}
-
-impl Way {
-    fn choose(args: &LoginArgs, here: &Here) -> Result<Self> {
-        let named = args.device || args.no_browser;
-        if !here.terminal && !(named && args.yes) {
-            return Err(error::auth(
-                "there is no terminal here to sign in from: run `parcel login` in one yourself \
-                 (or pass --yes with --device or --no-browser)",
-            ));
-        }
-        Ok(if args.no_browser {
-            Way::Paste
-        } else if args.device || !here.browser {
-            Way::Code
-        } else {
-            Way::Browser
+    let server = crate::config::server_string(server);
+    config
+        .with_resource_at(&server, Some(&resource), LocalNames::Distinct)
+        .map_err(|why| match why {
+            ResourceError::Malformed(e) => set_up_wrong(e),
+            why => anyhow!("refusing to sign in to {server}: {why}"),
         })
-    }
+}
 
-    fn sign_in(
-        self,
-        here: &SignIn,
-        config: &ClientConfig,
-        args: &LoginArgs,
-        place: &Here,
-    ) -> Result<SignedIn> {
-        let issuer = config.issuer();
-        if self == Way::Browser {
-            let opener = |url: &str| {
-                SystemOpener.open(url)?;
+fn choose(args: &LoginArgs, place: &Place) -> Result<Way> {
+    let wishes = Wishes {
+        device: args.device,
+        no_browser: args.no_browser,
+        yes: args.yes,
+    };
+    Way::choose(&wishes, place).map_err(|_| {
+        error::auth(
+            "there is no terminal here to sign in from: run `parcel login` in one yourself \
+             (or pass --yes with --device or --no-browser)",
+        )
+    })
+}
+
+/// Sign in this way, or in the next one where it won't do.
+fn sign_in_by(
+    mut way: Way,
+    here: &SignIn,
+    config: &ClientConfig,
+    args: &LoginArgs,
+    place: &Place,
+) -> Result<SignedIn> {
+    let issuer = config.issuer();
+    loop {
+        way = match way {
+            Way::Browser => {
+                // First, since the opener watches the browser start for a moment.
                 // One that was started can still show nothing.
-                eprintln!(
-                    "Opening your browser to sign in at {issuer}. If none opens, open this \
-                     address on this machine:\n\n  {url}\n\nWaiting for you to sign in (Ctrl-C \
-                     to cancel; for a browser elsewhere, use --no-browser)…"
-                );
-                Ok(())
-            };
-            let options = ListenerOptions::new(Pages::new("Parcel"));
-            match here.run(sign_in(here.http(), config, &opener, &options)) {
-                Err(SignInError::Opener(why)) => {
-                    eprintln!("note: could not open a browser ({why})");
+                let opener = |url: &str| {
+                    eprintln!(
+                        "Opening your browser to sign in at {issuer}. If none opens, open this \
+                         address on this machine:\n\n  {url}\n"
+                    );
+                    SystemOpener.open(url)?;
+                    eprintln!(
+                        "Waiting for you to sign in (Ctrl-C to cancel; for a browser elsewhere, \
+                         use --no-browser)…"
+                    );
+                    Ok(())
+                };
+                let options = ListenerOptions::new(Pages::new("Parcel"));
+                listen()?;
+                let done = sign_in_or_stop(here.http(), config, &opener, &options, ctrl_c());
+                match here.run(done) {
+                    Ok(done) => return Ok(done),
+                    Err(why) => match why.instead() {
+                        None => return Err(no_sign_in(here, config, why)),
+                        Some(next) => {
+                            eprintln!("note: {why}, and the address above no longer works");
+                            next
+                        }
+                    },
                 }
-                done => return done.map_err(|e| here.sign_in_error(config, e)),
             }
-        }
-        if self != Way::Paste {
-            match here.run(begin_device(here.http(), config)) {
-                Ok(pending) => {
+            Way::Code => {
+                listen()?;
+                let begun = here.run_unless_ctrl_c(begin_device(here.http(), config));
+                let done = begun.ok_or_else(cancelled)?.and_then(|pending| {
                     eprintln!(
                         "To sign in, open this address in any browser and type the code:\n\n  \
                          {}\n  {}\n\nThe code is good for {}. Waiting for you to approve it \
@@ -244,49 +231,70 @@ impl Way {
                         pending.user_code(),
                         minutes(pending.expires_in())
                     );
-                    return here
-                        .run(pending.wait())
-                        .map_err(|e| here.device_error(config, e));
+                    here.run(pending.wait_or_stop(ctrl_c()))
+                });
+                match done {
+                    Ok(done) => return Ok(done),
+                    Err(why) => match why.instead(place) {
+                        Ok(None) => {
+                            if let Some(why) = why.not_revoked() {
+                                say_one_may_live_on(issuer, why);
+                            }
+                            return Err(here.device_error(config, why));
+                        }
+                        Ok(Some(next)) => {
+                            // Nobody asked for a code, so nobody misses it.
+                            if args.device || !matches!(why, DeviceError::NotOffered) {
+                                eprintln!("note: {why} ({issuer}): paste an address instead");
+                            }
+                            next
+                        }
+                        Err(NobodyHere) => {
+                            let provider = args.provider.as_ref().map(|id| {
+                                // Without it the advice would end at "several providers".
+                                format!(" --provider {}", shell_quoted(id))
+                            });
+                            return Err(error::auth(format!(
+                                "{why} ({issuer}): run `{}{} --no-browser` in a terminal yourself",
+                                here.login_command(),
+                                provider.unwrap_or_default()
+                            )));
+                        }
+                    },
                 }
-                // Nobody asked for a code, so nobody misses it.
-                Err(DeviceError::NotOffered) if !args.device => {}
-                // Nobody is there to paste, and an agent's stdin may stay open
-                // for ever: say what helps, and don't wait.
-                Err(why @ (DeviceError::NotOffered | DeviceError::ClientNotAllowed))
-                    if !place.terminal =>
-                {
-                    let provider = args.provider.as_ref().map(|id| {
-                        // Without it the advice would end at "several providers".
-                        format!(" --provider {}", shell_quoted(id))
-                    });
-                    return Err(error::auth(format!(
-                        "{why} ({issuer}): run `{}{} --no-browser` in a terminal yourself",
-                        here.login_command(),
-                        provider.unwrap_or_default()
-                    )));
-                }
-                Err(why @ (DeviceError::NotOffered | DeviceError::ClientNotAllowed)) => {
-                    eprintln!("note: {why} ({issuer}): paste an address instead");
-                }
-                Err(e) => return Err(here.device_error(config, e)),
             }
+            Way::Paste => return paste(here, config),
         }
-        paste(here, config)
     }
 }
 
+/// How a new sign-in failed, once it is said if the provider still has one.
+fn no_sign_in(here: &SignIn, config: &ClientConfig, why: SignInError) -> anyhow::Error {
+    match (why.not_revoked(), &why) {
+        (Some(left), SignInError::AnswerLost { .. }) => say_one_may_live_on(config.issuer(), left),
+        (Some(left), _) => say_it_lives_on("the new sign-in", config.issuer(), left),
+        (None, _) => {}
+    }
+    here.sign_in_error(config, why)
+}
+
 fn paste(here: &SignIn, config: &ClientConfig) -> Result<SignedIn> {
-    let failed = |e| here.sign_in_error(config, e);
-    let pending = here
-        .run(begin_pasted(here.http(), config))
-        .map_err(failed)?;
+    listen()?;
+    let failed = |e| no_sign_in(here, config, e);
+    let begun = here.run_unless_ctrl_c(begin_pasted(here.http(), config));
+    let pending = begun.ok_or_else(cancelled)?.map_err(failed)?;
     eprintln!(
         "To sign in, open this address in any browser:\n\n  {}\n\nIt ends on a page that can't be \
          shown, which is expected: copy that page's whole address and paste it here.",
         pending.authorize_url().expose()
     );
     let code = loop {
-        let Some(address) = ask("Address: ")? else {
+        // From here on Ctrl-C ends the login, and no longer the command: it may
+        // come while the code is exchanged.
+        let Some(address) = here.unless_ctrl_c(|| ask("Address: ")) else {
+            return Err(cancelled());
+        };
+        let Some(address) = address? else {
             return Err(error::auth("no address was pasted; nothing was changed"));
         };
         if address.is_empty() {
@@ -303,74 +311,71 @@ fn paste(here: &SignIn, config: &ClientConfig) -> Result<SignedIn> {
     here.run(pending.exchange(code)).map_err(failed)
 }
 
-/// A sign-in that isn't stored yet, and what may be done with it.
-struct New<'a> {
-    here: &'a SignIn,
-    issuer: &'a str,
-    /// Where revoking one ends others too (Keycloak), nothing is revoked but
-    /// by `logout`: ending this one could end the login that is to stay.
-    revokes_one: bool,
-}
-
-impl New<'_> {
-    fn give_up(&self, signed_in: SignedIn) {
-        if !self.revokes_one {
-            say(&format!(
-                "note: the new sign-in was not kept. Ending it at {} could end your others there, \
-                 so it is left to run out",
-                self.issuer
-            ));
-        } else if let Err(why) = self.here.discard(signed_in) {
-            say(&format!(
-                "note: the new sign-in was not kept, and could not be ended at {} ({why}); it runs \
-                 out by itself",
-                self.issuer
-            ));
+/// Tell what became of a new sign-in, and of the login it replaced, where one
+/// lives on.
+fn say_what_became(
+    here: &SignIn,
+    issuer: &str,
+    settled: Result<Kept<Me>, NotKept<anyhow::Error>>,
+) -> Result<Me> {
+    let new_one_lives = |not_revoked: Option<NotRevoked>| {
+        if let Some(why) = not_revoked {
+            say_it_lives_on("the new sign-in", issuer, &why);
         }
-    }
-
-    /// Store it in the place of `replaced`.
-    fn adopt(
-        &self,
-        signed_in: SignedIn,
-        replaced: Option<LoginDetails>,
-        info: &ServerInfo,
-    ) -> Result<()> {
-        let revoke = may_end_the_replaced(info, replaced.as_ref().map(|old| old.config.issuer()));
-        let how = if revoke {
-            Replaced::Revoke
-        } else {
-            Replaced::Leave
-        };
-        if let Err(why) = self.here.adopt(signed_in, how) {
-            if !revoke {
-                say(&format!(
-                    "note: the new sign-in was not ended at {}; it is left to run out",
-                    self.issuer
-                ));
+    };
+    match settled {
+        Ok(kept) => {
+            if let Some(why) = kept.adopted.not_revoked {
+                let old = kept.adopted.replaced.as_ref();
+                let at = old.map_or("its provider", |old| old.config.issuer());
+                say_it_lives_on("the login this one replaces", at, &why);
             }
-            return Err(why);
+            Ok(kept.answer)
         }
-        if let Some(old) = replaced.filter(|_| !revoke) {
-            say(&format!(
-                "note: the login this one replaces was not ended at {}, since that could end \
-                 others; it is left to run out",
-                old.config.issuer()
-            ));
+        Err(NotKept::Refused {
+            why, not_revoked, ..
+        }) => {
+            new_one_lives(not_revoked);
+            Err(why)
         }
-        Ok(())
+        Err(NotKept::NotStored(failed)) => {
+            new_one_lives(failed.not_revoked);
+            Err(here.error(failed.why.into()))
+        }
     }
 }
 
-/// Whether the login that a new one replaces may be ended at its provider.
-/// `replaced` is the issuer of the one seen here, but another `parcel login`
-/// may store its own before this one does, and that one is then replaced. It
-/// can be from any provider the server offers, so all of them must be ones
-/// where ending a sign-in ends nothing else.
-fn may_end_the_replaced(info: &ServerInfo, replaced: Option<&str>) -> bool {
-    let offers = || info.auth.providers.iter().filter_map(|p| p.cli.as_ref());
-    offers().all(|cli| cli.revokes_one)
-        && replaced.is_none_or(|issuer| offers().any(|cli| cli.issuer == issuer))
+/// What may be done with a sign-in made at `issuer` that nobody holds any more:
+/// it is ended only where the server says that this ends no other. A provider
+/// that the server doesn't offer (any more), or of which it says both, may be
+/// one where it does.
+fn ending(info: &ServerInfo, issuer: &str) -> Replaced {
+    let offers = info.auth.providers.iter().filter_map(|p| p.cli.as_ref());
+    let mut offers = offers.filter(|cli| cli.issuer == issuer).peekable();
+    if offers.peek().is_some() && offers.all(|cli| cli.revokes_one) {
+        Replaced::Revoke
+    } else {
+        Replaced::Leave
+    }
+}
+
+/// After an answer that was lost there may be a sign-in to end, or none.
+fn say_one_may_live_on(issuer: &str, why: &NotRevoked) {
+    say(&format!(
+        "note: a sign-in may live on at {issuer} ({why}); it runs out by itself"
+    ));
+}
+
+fn say_it_lives_on(which: &str, issuer: &str, why: &NotRevoked) {
+    say(&match why {
+        NotRevoked::Left => format!(
+            "note: {which} was not ended at {issuer}, since that could end others; it is left to \
+             run out"
+        ),
+        why => {
+            format!("note: {which} could not be ended at {issuer} ({why}); it runs out by itself")
+        }
+    });
 }
 
 /// The server's reason for not taking a sign-in the provider gave.
@@ -438,8 +443,8 @@ pub fn logout(mut settings: Settings) -> Result<()> {
     if old_token {
         settings.update_profile(|profile| profile.token = None)?;
         eprintln!(
-            "note: removed the API token an older parcel saved in {}. It is not revoked: do that \
-             in the web app",
+            "note: removed the API token an older parcel saved in {}. It was not revoked: if \
+             its server still accepts such tokens, do that on the web app's Tokens page",
             settings.store.path().display()
         );
     }
@@ -553,7 +558,8 @@ mod tests {
     #[test]
     fn the_way_follows_the_flags_and_the_place() {
         let choose = |argv: &[&str], terminal, browser| {
-            Way::choose(&args(argv), &Here { terminal, browser }).map_err(|e| error::exit_code(&e))
+            super::choose(&args(argv), &Place { terminal, browser })
+                .map_err(|e| error::exit_code(&e))
         };
         for (argv, way) in [
             (&[][..], Way::Browser),
@@ -684,21 +690,90 @@ mod tests {
     }
 
     #[test]
-    fn a_replaced_login_is_ended_only_where_no_provider_ends_more() {
-        let mut offered = info(&[("one", true), ("web-only", false), ("two", true)], true);
-        for (provider, issuer) in offered.auth.providers.iter_mut().zip(["o", "w", "t"]) {
+    fn a_sign_in_is_ended_where_its_own_provider_ends_no_other() {
+        let mut offered = info(&[("one", true), ("web-only", false), ("all", true)], true);
+        for provider in &mut offered.auth.providers {
             if let Some(cli) = &mut provider.cli {
-                cli.issuer = issuer.into();
+                cli.issuer = provider.id.clone();
+                cli.revokes_one = provider.id == "one";
             }
         }
-        assert!(may_end_the_replaced(&offered, None));
-        assert!(may_end_the_replaced(&offered, Some("o")));
-        assert!(!may_end_the_replaced(&offered, Some("no longer offered")));
-        // Whatever is seen here, one from `t` may be there when it is stored.
-        offered.auth.providers[2].cli.as_mut().unwrap().revokes_one = false;
-        for replaced in [None, Some("o"), Some("t")] {
-            assert!(!may_end_the_replaced(&offered, replaced), "{replaced:?}");
+        assert_eq!(ending(&offered, "one"), Replaced::Revoke);
+        for issuer in ["all", "web-only", "no longer offered"] {
+            assert_eq!(ending(&offered, issuer), Replaced::Leave, "{issuer}");
         }
+        // No server of ours offers one twice, but this one is only its word.
+        for provider in &mut offered.auth.providers {
+            if let Some(cli) = &mut provider.cli {
+                cli.issuer = "both".into();
+            }
+        }
+        assert_eq!(ending(&offered, "both"), Replaced::Leave, "true, false");
+        offered.auth.providers.reverse();
+        assert_eq!(ending(&offered, "both"), Replaced::Leave, "false, true");
+    }
+
+    /// The library warns of a sign-in that is dropped with nothing decided about
+    /// it. One given up on purpose isn't that.
+    #[test]
+    fn a_sign_in_left_on_purpose_is_not_one_that_was_dropped() {
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::util::SubscriberInitExt;
+
+        #[derive(Clone, Default)]
+        struct Log(Arc<Mutex<Vec<u8>>>);
+        impl Write for Log {
+            fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend(line);
+                Ok(line.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone());
+        let _logging = subscriber.set_default();
+        let warnings = || {
+            let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+            log.matches("neither kept nor ended").count()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::config::ConfigStore::new(dir.path());
+        let server = Some("https://parcel.example");
+        let settings = Settings::resolve(server, "default", None, store).unwrap();
+        let here = SignIn::of(&settings).unwrap();
+
+        // Its provider, where ending one sign-in ends others.
+        let mut info = info(&[("all", true)], true);
+        let offer = info.auth.providers[0].cli.as_mut().unwrap();
+        offer.revokes_one = false;
+        let config = client_config(offer, &settings.server).unwrap();
+        let sign_in = || {
+            let account = Account {
+                subject: "u-1".into(),
+                email: Some("ada@example.com".into()),
+                name: None,
+            };
+            SignedIn::for_test(config.clone(), account)
+        };
+        drop(sign_in());
+        assert_eq!(warnings(), 1, "it would be noticed here");
+        let no = here.settle(
+            sign_in(),
+            |made| ending(&info, made.issuer()),
+            Err::<(), _>(anyhow!("a no")),
+        );
+        assert!(matches!(
+            no,
+            Err(NotKept::Refused {
+                not_revoked: Some(NotRevoked::Left),
+                ..
+            })
+        ));
+        assert_eq!(warnings(), 1);
     }
 
     #[test]

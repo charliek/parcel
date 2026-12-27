@@ -7,7 +7,7 @@
 | 0 | Success | — |
 | 1 | Error (validation, limits, conflict, server or network failure) | Read the `error:` line; fix and retry only if the fix is clear |
 | 2 | Bad arguments (unknown flag, malformed ref, missing `--yes`) | Fix the command; `parcel <command> --help` |
-| 3 | Not logged in, or the server refused the login or token (every `comments` command needs a login) | Ask the user to run `parcel login` themselves, unless the message says the token is paused (below) |
+| 3 | Not logged in, or the server refused the login or token (every `comments` command needs a login) | Ask the user to run `parcel login` themselves |
 | 4 | Not found (parcel, version, file, comment or data item) | Check the id/URL; a private parcel also returns 4 to anyone it isn't shared with, signed in or not |
 
 Errors print one line (sometimes followed by an indented list) on stderr as
@@ -19,12 +19,13 @@ Errors print one line (sometimes followed by an indented list) on stderr as
 |---|---|---|
 | `not logged in to <server> …; run parcel login` | No login for this server/profile, or a CLI upgraded to 0.3 that still has only its old token | User runs `parcel login` (add `--profile`/`--server` if they use one) |
 | `the sign-in to <server> has ended; run parcel login …` | The sign-in provider ended it (sign-out, password change, long unused) | User runs `parcel login` again |
-| `PARCEL_TOKEN was refused: unset it and run parcel login` | The environment variable holds a token that no longer works | User unsets it and runs `parcel login` |
+| `PARCEL_TOKEN was refused: unset it and run parcel login` | The environment variable holds no current access token (one lasts minutes) | User unsets it and runs `parcel login` |
+| `PARCEL_TOKEN holds no token: unset it and run parcel login` | What is in it can't be a token (a space, a line break, `Bearer …`). Nothing was sent | User unsets it, or sets it to the token alone |
+| `… run parcel login to replace it` (exit 3) | The saved login is damaged, or other users can read it | User runs `parcel login` again |
 | `there is no terminal here to sign in from: …` | `parcel login` was run by something that can't answer it | Don't retry; ask the user to run it in their own terminal |
 | `the sign-in provider <url> can't be reached …` (exit 1) | The provider is down, or its address is wrong. The login is kept | Retry later |
 | `… (profile "default" is logged in to <other>)` | `--server`/`PARCEL_SERVER` points somewhere else than the login | Drop the override, or log in to that server |
-| `invalid, revoked or expired token (run parcel login to sign in)` | An older CLI's token was revoked or expired | User runs `parcel login` again |
-| `this token is paused: sign in to Parcel on the web (<url>) to keep using it …` (exit 3) | An API token, and the user hasn't signed in to the web app within the server's window | Ask the user to open that URL and sign in once. The same token works again right away |
+| `this parcel is too old to sign in to this server: …` (exit 3) | A CLI older than 0.3, whose tokens the server no longer takes | User updates `parcel` (brew, apt or pacman), then runs `parcel login` (and unsets `PARCEL_TOKEN` if they set it) |
 | `public links are turned off on <server>; publish with --internal …` / `… on this server; use "internal" …` | This server doesn't allow public parcels | Use `--internal` (everyone signed in), or keep it private and `parcel share` it. Tell the user which |
 | `<config> holds an API token but is accessible by other users` | `config.toml` still has a token from an older CLI and others can read it | `chmod 600 <path>` |
 | `cannot publish N files: … file type not allowed` | Extension not in the allow-list | Convert (e.g. `.jsx` → bundled `.js`), rename, or leave the file out |
@@ -107,7 +108,7 @@ From a page, `window.parcel.data` calls reject with an `Error` carrying `.status
 ## Checking state
 
 ```bash
-parcel config show            # profile, server, whether a token is set (never the token)
+parcel config show            # profile, server, who is signed in (never a token)
 parcel whoami                 # account and storage; exit 3 if not logged in
 parcel info <ref> --json      # what the server has for a parcel
 parcel versions <ref>         # history; restore with: parcel restore <ref> --version N

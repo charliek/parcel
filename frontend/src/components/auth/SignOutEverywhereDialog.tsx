@@ -26,8 +26,8 @@ export function SignOutEverywhereDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Sign out everywhere?</AlertDialogTitle>
           <AlertDialogDescription>
-            This ends your Parcel sessions in every browser, this one included. API tokens keep
-            working; revoke them separately.
+            This ends your Parcel sessions in every browser, this one included. It ends web sessions
+            only: command-line sign-ins keep working.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

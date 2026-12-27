@@ -4,21 +4,22 @@
 //! outlast an access token, which lives minutes.
 
 use anyhow::Result;
+use stridelabs_login::cli::{self, NotAToken, Tokens};
 use stridelabs_login::Secret;
 
 use crate::config::Settings;
 use crate::error::{self, ApiError};
-use crate::sign_in::SignIn;
+use crate::sign_in::{runtime, SignIn};
 
 pub enum Credential {
     /// Signed out. Public parcels can still be read.
     None,
-    /// `PARCEL_TOKEN`: sent as it is for this run, whatever it is.
-    Env(Secret),
+    /// `PARCEL_TOKEN`: sent as it is for this run, whoever issued it.
+    Env(cli::Credential),
     /// A new sign-in's token, while the server is asked whether it takes it.
-    Trial(Secret),
+    Trial(cli::Credential),
     /// This profile's sign-in at this server.
-    SignIn(SignIn),
+    SignIn(Box<SignIn>),
 }
 
 impl Credential {
@@ -26,32 +27,31 @@ impl Credential {
     /// parcel left in `config.toml` is never one.
     pub fn of(settings: &Settings) -> Result<Self> {
         Ok(match &settings.env_token {
-            Some(token) => Credential::Env(token.clone()),
-            None if settings.has_login() => Credential::SignIn(SignIn::of(settings)?),
+            Some(token) => Credential::Env(cli::Credential::given(token.clone()).map_err(
+                // Not what is in it: it may be a token with something around it.
+                |_| error::auth("PARCEL_TOKEN holds no token: unset it and run `parcel login`"),
+            )?),
+            None if settings.has_login() => Credential::SignIn(Box::new(SignIn::of(settings)?)),
             None => Credential::None,
         })
+    }
+
+    pub fn trial(token: Secret) -> Result<Self, NotAToken> {
+        Ok(Credential::Trial(cli::Credential::given(token)?))
     }
 
     pub fn is_none(&self) -> bool {
         matches!(self, Credential::None)
     }
 
-    /// The token for the next request.
-    pub fn token(&self) -> Result<Option<Secret>> {
-        match self {
-            Credential::None => Ok(None),
-            Credential::Env(token) | Credential::Trial(token) => Ok(Some(token.clone())),
-            Credential::SignIn(sign_in) => sign_in.access_token().map(Some),
-        }
-    }
-
-    /// Another token to send a request with once more, after the server
-    /// answered 401 to `refused`; `None` when there is no other.
-    pub fn after_refusal(&self, refused: &Secret) -> Result<Option<Secret>> {
-        match self {
-            Credential::SignIn(sign_in) => sign_in.access_token_after_refusal(refused).map(Some),
-            _ => Ok(None),
-        }
+    /// The tokens for one request: at most two, and none when signed out.
+    pub fn request(&self) -> Request<'_> {
+        let tokens = match self {
+            Credential::None => None,
+            Credential::Env(given) | Credential::Trial(given) => Some(given.request()),
+            Credential::SignIn(sign_in) => Some(sign_in.request()),
+        };
+        Request { of: self, tokens }
     }
 
     /// The server's last word is a 401. It never ends a stored sign-in: only
@@ -65,6 +65,25 @@ impl Credential {
             }
             Credential::Trial(_) => answer.into(),
             Credential::SignIn(sign_in) => sign_in.refused(answer),
+        }
+    }
+}
+
+/// The tokens for one request, as [`Api`](crate::client::Api) sends it.
+pub struct Request<'a> {
+    of: &'a Credential,
+    tokens: Option<Tokens<'a>>,
+}
+
+impl Request<'_> {
+    /// The first, and after a 401 to that another, if there is one.
+    pub fn next(&mut self) -> Result<Option<Secret>> {
+        let Some(tokens) = &mut self.tokens else {
+            return Ok(None);
+        };
+        match self.of {
+            Credential::SignIn(sign_in) => sign_in.run(tokens.next()).map_err(|e| sign_in.error(e)),
+            _ => Ok(runtime()?.block_on(tokens.next())?),
         }
     }
 }

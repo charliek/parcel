@@ -9,7 +9,7 @@
 |---|---|---|
 | `--server <URL>` | `PARCEL_SERVER` | Server to talk to. Default: the profile's server, else `https://parcel.stridelabs.ai` |
 | `--profile <NAME>` | `PARCEL_PROFILE` | Config profile (default `default`) |
-| — | `PARCEL_TOKEN` | A token to send as it is, instead of the saved login |
+| — | `PARCEL_TOKEN` | An access token from the sign-in provider, sent as it is for this run instead of the saved login. Never renewed, and good for minutes |
 | — | `PARCEL_CONFIG_DIR` | Directory holding `config.toml` and the saved logins (default `$XDG_CONFIG_HOME/parcel` or the OS config dir) |
 | `--project <NAME>` (`publish`) | `PARCEL_PROJECT` | Name for a new parcel's `project:<name>` tag (default: the current directory's git repository) |
 
@@ -24,7 +24,11 @@ The CLI keeps each login in its config directory, readable by its owner alone;
 don't open or copy those files. A login is only ever sent to the server it was
 made for; with `--server` pointing elsewhere the CLI behaves as signed out.
 (`parcel` 0.2 kept an API token in `config.toml` itself; from 0.3 that token is
-not sent, and `parcel login` takes its place.)
+not sent, the server no longer takes it, and `parcel login` takes its place.)
+
+Nothing gives a lasting credential for unattended use: a CI job has no way to
+sign in, and `PARCEL_TOKEN` expires within minutes. Use a machine where a person
+has run `parcel login`.
 
 ## Refs
 

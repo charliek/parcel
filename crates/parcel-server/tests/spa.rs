@@ -91,7 +91,7 @@ async fn the_shell_is_revalidated_on_every_load() {
     for path in [
         "/",
         "/p/abc123",
-        "/tokens",
+        "/account",
         // In the place of a file: one that isn't there, as an old release's
         // is, and one that is (tower-http 0.7 has no file with a slash after
         // it; 0.6 served the file).

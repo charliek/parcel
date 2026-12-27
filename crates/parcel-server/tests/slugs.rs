@@ -91,6 +91,7 @@ async fn sign_in_gives_a_handle_from_the_email() {
     let app = TestApp::new().await;
     let grace = Person {
         token: token_for("sub-grace", "Grace.Hopper+navy@example.com"),
+        sub: "sub-grace".into(),
         email: "grace.hopper+navy@example.com".into(),
     };
     assert_eq!(me(&app, &grace).await.handle, "grace-hopper");
@@ -98,6 +99,7 @@ async fn sign_in_gives_a_handle_from_the_email() {
     assert_eq!(me(&app, &grace).await.handle, "grace-hopper");
     let other = Person {
         token: token_for("sub-grace-2", "grace_hopper@other.example"),
+        sub: "sub-grace-2".into(),
         email: "grace_hopper@other.example".into(),
     };
     assert_eq!(me(&app, &other).await.handle, "grace-hopper-2");

@@ -48,6 +48,12 @@ impl CliVerifier {
         }
     }
 
+    /// What can be said against `raw` before anybody is asked for a key, by the
+    /// rules the verifier will hold it to.
+    fn screen(&self, raw: &str) -> Result<(), AuthError> {
+        screen::check_with(raw, ScreenPolicy::Strict, self.checks.algorithms())
+    }
+
     /// The verifier for keys at `keys_at`: the one there is, with the keys it
     /// has fetched, unless the provider has moved them.
     fn at(&self, keys_at: &str) -> Verifier {
@@ -124,8 +130,8 @@ fn unverified<T: serde::de::DeserializeOwned>(raw: &str) -> Option<T> {
 }
 
 /// Whether `raw` says it was issued to some provider's command line, or, where
-/// there is one, can't be read. `/mcp` refuses those by name and not by audience alone, because a
-/// token may carry several audiences.
+/// there is one, can't be read. `/mcp` refuses those by name and not by
+/// audience alone, because a token may carry several audiences.
 pub fn is_command_lines(raw: &str, providers: &[ProviderConfig]) -> bool {
     let clients = || providers.iter().filter_map(|p| p.cli.as_ref());
     clients().next().is_some()
@@ -144,23 +150,22 @@ pub(super) async fn cli_user(
 ) -> Result<AuthUser, AuthRejection> {
     if state.providers.iter().all(|p| p.config.cli.is_none()) {
         return Err(AppError::Unauthorized(
-            "unsupported bearer token: pass a parcel API token (pcl_…)".into(),
+            "this server has no command-line sign-in, so it takes no bearer token".into(),
         )
         .into());
     }
     let refused = |reason: &str| {
         tracing::info!(reason, "access token refused");
         AppError::Unauthorized(
-            "this access token is not accepted: pass one from `parcel login`, or a parcel \
-             API token (pcl_…)"
-                .into(),
+            "this access token is not accepted: sign in with `parcel login`".into(),
         )
     };
-    // What is wrong with the token itself is said before the provider is
-    // needed, so an outage can't turn it into a 503.
-    screen::check(raw, ScreenPolicy::Strict).map_err(|e| refused(&e.to_string()))?;
     let (provider, cli, verifier) =
         issuer(state, raw).ok_or_else(|| refused("no command-line client at its issuer"))?;
+    // What is wrong with the token itself is said before the provider is
+    // needed, so an outage can't turn it into a 503. Only now, because the
+    // signature types are the provider's.
+    verifier.screen(raw).map_err(|e| refused(&e.to_string()))?;
     let unavailable = |error: &dyn std::fmt::Display| {
         tracing::warn!(provider = %provider.config.id, %error, "access token could not be checked");
         AuthRejection::unavailable()

@@ -149,9 +149,8 @@ and reach the service as `AUTH_<ID>_CLIENT_SECRET` through `secretKeyRef`,
 like `DATABASE_URL`. A person who signs in through two providers with the
 same email is one Parcel user. Removing someone at the provider ends their
 access when their session lapses (`PARCEL_SESSION_TTL_SECS`, default 7 days;
-shorten it for work setups), ends their command-line login when its access
-token does (minutes), and pauses their API tokens after
-`PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS`. To cut someone off at once:
+shorten it for work setups), and ends their command-line login when its access
+token does (minutes). To cut someone off at once:
 `UPDATE users SET disabled_at = now() WHERE lower(email) = '…';`.
 
 ## Command-line sign-in
@@ -169,7 +168,7 @@ tokens"). Per provider:
 
 The first two turn it on, together. `cloud-run-service.yaml` sets them for
 slauth and `prox.yaml` for the local stack; unsetting both turns it off, and
-`pcl_` tokens are unaffected either way.
+then no command line can sign in at slauth.
 
 At the provider the client is public, with the authorization code flow and PKCE,
 the redirect `http://127.0.0.1/callback` (on any port), refresh tokens, access
@@ -204,17 +203,75 @@ A provider with none of this set keeps the web-only rules.
 3. Then the CLI release (parcel 0.3.0: Homebrew, apt, pacman, both plugins), and
    on each machine an upgrade and `parcel login`.
 
-`pcl_` tokens are ended by a later server release, not by this one.
+The server release after that ends `pcl_` tokens (below).
+
+### The release that ends `pcl_` tokens
+
+It takes no `pcl_` token any more, so deploying it ends every one of them. An older
+command line is told to update, and a new one with such a token in `PARCEL_TOKEN` to
+unset it (both exit 3); any other program that sends one gets a 401. A `pcl_`
+token at `/mcp` gets the usual 401, and the connector has to sign in. Signing in
+with the new command line isn't proof that nothing else holds one, so before the
+deploy, in this order:
+
+1. On every machine, unset `PARCEL_TOKEN` first where it holds a `pcl_` token: it goes
+   before the saved login, and the checks after `parcel login` could pass using only
+   that token. Then, with the new command line (0.3.0 or later): `parcel login`,
+   `parcel whoami`, a publish, an update of that parcel, and one command more than
+   15 minutes later, which renews the login for the first time.
+2. Note the time when the last machine has done that.
+3. Only then look in the log, from that time on, for `old token used`. The release
+   before writes it, with the token's id and the caller's user agent, each time one
+   is used:
+
+   ```bash
+   gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND "old token used" AND timestamp>="2026-01-31T18:00:00Z"' \
+     --project projects-413401
+   ```
+
+   Put your time (UTC) in the place of that one. Set no `--limit`: the newest lines
+   come first, so it would hide the oldest. A job that hasn't run since then doesn't
+   show up: move the ones you know of by hand.
+4. That release's own smoke uses one (user agent `slsmoke/…`), so those lines are
+   expected. Any other is a machine, a script or a person still to move. Decide
+   about each before you deploy.
+
+A provider without a command-line client leaves its people with no command line;
+with no such provider at all, the server says so in a warning as it starts.
+
+Rolling back to the release before brings the old tokens back, since their
+tables are still there.
 
 ### Going back
 
 - **The server:** move traffic to the previous revision ([Rollback](#rollback)).
-  Web sessions keep working. A CLI that signed in the new way is refused (exit 3)
-  until the server is forward again, and keeps its login; meanwhile the older CLI
+  Web sessions keep working. If that release is from before the command-line
+  sign-in, a CLI that signed in the new way is refused (exit 3) until the server is
+  forward again, and keeps its login; meanwhile the older CLI
   works, after its own `parcel login` if 0.3.0 has signed in on that machine.
-  Narrower: unset the two `AUTH_SLAUTH_CLI_*` settings.
+  Unsetting the two `AUTH_SLAUTH_CLI_*` settings is a narrower way back only on a
+  release that still takes `pcl_` tokens: on a later one, people who sign in at
+  slauth then have no command line.
 - **The CLI:** install the older version again and run its `parcel login`. This
   works only while the server still takes `pcl_` tokens.
+
+### ML-DSA-44 access tokens from slauth
+
+slauth can sign its access tokens with ML-DSA-44, a post-quantum signature, in the
+place of RS256. Parcel takes both kinds, at the API and at `/mcp`, from the
+release whose CHANGELOG entry says so; there is no setting. So:
+
+- slauth must not switch Parcel's tokens to ML-DSA-44 before that release is in
+  production;
+- once it has, Parcel must not go back to a release before it, which would refuse
+  the command lines and MCP connections. First slauth has to switch back, for the
+  API and for `/mcp`, and then the last ML-DSA-44 token has to run out: wait an
+  access token's lifetime at slauth, and five minutes more.
+
+Only the provider with the id `slauth` may send them; every other one, slauth
+under another id included, is held to RS256. ID tokens stay RS256, so signing in
+on the web doesn't change. Such an access token is about 4 KiB: a proxy in front
+of Parcel has to allow a request header of that size.
 
 ### The slauth client key
 
@@ -222,7 +279,7 @@ With `AUTH_SLAUTH_CLIENT_KEY` set, Parcel signs its code exchange at slauth
 (`private_key_jwt`). Unset, it doesn't. slauth ignores the signature while it
 registers `parcel` as a public client; once a slauth release registers it as
 confidential, **a Parcel that doesn't sign can't sign anyone in** (existing
-sessions, `pcl_` tokens and MCP connections keep working). So the order is:
+sessions, command-line logins and MCP connections keep working). So the order is:
 this key in place and deployed, then slauth's release. From then on, no
 rollback may go to a revision without the key.
 
@@ -423,8 +480,8 @@ smoke, on the vendored kit (`scripts/slsmoke.py`). It is part of
 [stridelabs-ai/slauth `docs/smoke-convention.md`](https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-convention.md).
 
 Tiers: build, health, anon, signin (parcel's own `/auth/login`, and the command
-line's client `parcel-cli`), mcp (the connector `parcel-claude-code`), pat
-(parcel's `pcl_` API token), write, logs. `signin.cli` signs the smoke user in as
+line's client `parcel-cli`), mcp (the connector `parcel-claude-code`), write,
+logs. `signin.cli` signs the smoke user in as
 `parcel-cli`, asks `/api/v1/me` and revokes; in production two controls check
 that this token is refused at `/mcp` and a connector's at the API. They are left
 out on a tag older than `CLI_SINCE`. `anon.embed` (production, from
@@ -470,17 +527,16 @@ convention's "Making and keeping a user":
 4. `scripts/smoke.py production --setup`.
 5. `envsecrets push`, in the main checkout.
 
-The credential fields are `email`, `password`, `subject` (written by setup)
-and `token` (parcel's `pcl_` token, minted by setup). Agents never open the
-file; `.claude/settings.json` denies the Read and Edit tools on it. A run on a
-tag older than the smoke's `adopted` release (`ADOPTED` in `scripts/smoke.py`),
-after a rollback say, still signs in, so it needs `email` and `password` there
-and is not a pass while slauth's login is down.
+The credential fields are `email`, `password` and `subject` (written by setup).
+A `token` line from an earlier setup is unused and can be deleted by hand.
+Agents never open the file; `.claude/settings.json` denies the Read and Edit
+tools on it. A run on a tag older than the smoke's `adopted` release (`ADOPTED`
+in `scripts/smoke.py`), after a rollback say, still signs in, so it needs `email`
+and `password` there and is not a pass while slauth's login is down.
 
 **Local** runs against the owner's prox stack and uses a `[local]` table in
-the same file, made the same way against the local slauth (`--setup` mints
-its `token`; `SMOKE_EMAIL` / `SMOKE_PASSWORD` can't stand in, since `pat.me`
-needs one). For a stack not under prox these
+the same file, made the same way against the local slauth (`SMOKE_EMAIL` and
+`SMOKE_PASSWORD` may stand in for a missing one). For a stack not under prox these
 override the local profile: `PARCEL_SMOKE_ISSUER`, `PARCEL_SMOKE_CONTENT_URL`,
 `PARCEL_SMOKE_BACKEND_URL`, `PARCEL_SMOKE_SLAUTH_COOKIE`. A bare backend
 (`--url`) needs the built SPA, since sign-in ends on `/`: `cd frontend && bun run build`,
@@ -519,6 +575,9 @@ gcloud run services update-traffic parcel --region us-central1 \
 The previous revision boots without a ledger check (`RUN_MIGRATIONS=false` in
 `cloud-run-service.yaml`), and migrations are additive (CLAUDE.md), so it runs
 on the newer schema.
+
+**Not to a release that can't read slauth's tokens:** once slauth signs them with
+ML-DSA-44, see [that section](#ml-dsa-44-access-tokens-from-slauth) first.
 
 **A redeploy of an older tag is not a rollback.** `deploy.yml` runs that
 tag's `parcel-server migrate` first, and sqlx refuses a ledger holding a

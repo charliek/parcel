@@ -53,16 +53,15 @@ _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 class FakeParcel(FakeServer):
     """parcel's surface, as the smoke reaches it: `/version`, `/health/ready`, the SPA and
     one asset, `/auth/login` -> slauth -> `/auth/callback` (a `parcel_session` cookie),
-    `/auth/logout`, `/api/v1/me`, `/api/v1/tokens`, `/api/v1/parcels` (multipart publish,
+    `/auth/logout`, `/api/v1/me`, `/api/v1/parcels` (multipart publish,
     list, get, delete, versions, view) and `/mcp`; `content` is the second origin that
     serves a view's capability URL. Knobs: `version`, `ready`, `login` (overrides of the
-    authorize query, None drops one), `session_other`, `anon_open`, `refuse_pcl`,
-    `pause_pcl`, `logout_noop`, `mcp_other`, `mcp_is_error`, `mcp_no_metadata`,
+    authorize query, None drops one), `session_other`, `anon_open`, `logout_noop`,
+    `mcp_other`, `mcp_is_error`, `mcp_no_metadata`,
     `mcp_takes_id_token`, `refuse_cli`, `cli_other`, `mcp_takes_cli`,
     `api_takes_connector`, `cookie_beats_bearer`, `fail_publish`, `publish_then_500`, `fail_update`, `no_csp`,
     `csp`, `embed_csp`, `framers`, `embed_header`, `embed_takes_anyone`, `embed_shows_another`,
-    `frame_session_everywhere`,
-    `delete_noop`, `on_mint`, `refuse_minted`, `fail_token_list`, `spa_asset`."""
+    `frame_session_everywhere`, `delete_noop`, `spa_asset`."""
 
     def __init__(self, slauth: FakeSlauth, clock: FakeClock):
         super().__init__(host="localhost")  # 127.0.0.1 redirects are slauth-screened
@@ -77,8 +76,6 @@ class FakeParcel(FakeServer):
         self.resource: str | None = None
         self.session_other = False
         self.anon_open = False
-        self.refuse_pcl = False
-        self.pause_pcl = False
         self.logout_noop = False
         self.mcp_other = False
         self.mcp_is_error = False
@@ -102,10 +99,6 @@ class FakeParcel(FakeServer):
         self.embed_shows_another = False  # a link to some other page
         self.frame_session_everywhere = False  # the frame rule on every route
         self.delete_noop = False
-        self.on_mint = None
-        self.throttle_token_delete = False
-        self.refuse_minted = False  # a token POST /api/v1/tokens mints answers 401
-        self.fail_token_list = False
         # The asset the SPA's index references; the built ones are in `assets`.
         self.spa_asset = "/assets/index-abc123.js"
         self.assets = {"index-abc123.js": "text/javascript"}
@@ -114,7 +107,6 @@ class FakeParcel(FakeServer):
         self.epochs: dict = {}
         self.logouts: list = []
         self.ended_cookie_answers: list = []
-        self.tokens: dict = {}  # secret -> {id, email, name, revoked}
         self.parcels: dict = {}
         self.grants: dict = {}  # content token -> (parcel id, version)
         self.capabilities: list = []  # every content URL path handed out
@@ -130,18 +122,6 @@ class FakeParcel(FakeServer):
         super().stop()
 
     # Helpers a test uses.
-
-    def mint(self, email: str, name: str = "smoke") -> tuple[str, str]:
-        value = "pcl_" + secrets.token_hex(16)
-        token_id = secrets.token_hex(8)
-        self.tokens[value] = {
-            "id": token_id,
-            "email": email,
-            "name": name,
-            "revoked": False,
-        }
-        self.slauth.issued.append(value)
-        return token_id, value
 
     def seed(self, title: str, age: float, naive: bool = False) -> str:
         parcel_id = secrets.token_hex(6)
@@ -174,24 +154,14 @@ class FakeParcel(FakeServer):
 
     def _who(self, request):
         """(email, refusal): parcel's order: any Authorization header is the bearer path
-        (a `pcl_` token, then a command line's access token), else the session cookie."""
+        (a command line's access token), else the session cookie."""
         if self.cookie_beats_bearer and self._session(request):
             return self._session(request), None
         if request.header("authorization"):
             claims = self.slauth.token_claims(request.bearer)
-            if claims is not None:
-                return self._api_access(claims)
-            entry = self.tokens.get(request.bearer or "")
-            if (
-                entry is None
-                or entry["revoked"]
-                or entry.get("refused")
-                or self.refuse_pcl
-            ):
-                return None, "invalid, revoked or expired token"
-            if self.pause_pcl:
-                return None, "this token is paused: sign in to Parcel on the web"
-            return entry["email"], None
+            if claims is None:
+                return None, "this access token is not accepted"
+            return self._api_access(claims)
         email = self._session(request)
         if email and self.session_other:
             email = "someone-else@example.test"
@@ -394,55 +364,6 @@ class FakeParcel(FakeServer):
             if refusal is not None:
                 return refusal
             return Reply.json(200, {"id": "u1", "email": email, "name": "Smoke"})
-
-        @self.route("GET", r"/api/v1/tokens")
-        def tokens(request):
-            email, refusal = self._auth(request)
-            if refusal:
-                return refusal
-            if self.fail_token_list:
-                return _error(500, "internal", "Internal Server Error")
-            rows = [
-                {
-                    "id": t["id"],
-                    "name": t["name"],
-                    "prefix": value[:12],
-                    "created_via": "web",
-                }
-                for value, t in self.tokens.items()
-                if t["email"] == email and not t["revoked"]
-            ]
-            return Reply.json(200, {"tokens": rows})
-
-        @self.route("POST", r"/api/v1/tokens")
-        def token_create(request):
-            email, refusal = self._auth(request, unsafe=True)
-            if refusal:
-                return refusal
-            token_id, value = self.mint(email, (request.json() or {}).get("name", ""))
-            self.tokens[value]["refused"] = self.refuse_minted
-            if self.on_mint is not None:
-                self.on_mint()
-            row = {
-                "id": token_id,
-                "name": "smoke",
-                "prefix": value[:12],
-                "created_via": "web",
-            }
-            return Reply.json(201, {"token": row, "secret": value})
-
-        @self.route("DELETE", r"/api/v1/tokens/([^/]+)")
-        def token_delete(request, token_id):
-            email, refusal = self._auth(request, unsafe=True)
-            if refusal:
-                return refusal
-            if self.throttle_token_delete:  # a 429: the kit reads it as NOTRUN
-                return _error(429, "slow down", "Too Many Requests")
-            for t in self.tokens.values():
-                if t["id"] == token_id and t["email"] == email and not t["revoked"]:
-                    t["revoked"] = True
-                    return Reply(204)
-            return _error(404, "token not found", "Not Found")
 
         @self.route("GET", r"/api/v1/parcels")
         def parcel_list(request):
@@ -763,8 +684,9 @@ class SmokeTest(unittest.TestCase):
         patcher = mock.patch.dict(smoke.APP.envs, envs, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.token_id, self.token = self.app.mint(EMAIL)
-        self.write_users(token=self.token)
+        # What an older smoke's --setup left in the file: unused now, and still secret.
+        self.old_token = "pcl_" + secrets.token_hex(16)
+        self.write_users()
 
     def write_users(self, *, token=None, tables=("production", "local")) -> Path:
         path = self.root / "smoke-users.toml"
@@ -819,8 +741,8 @@ class SmokeTest(unittest.TestCase):
 
     def assert_no_secret(self, ran: Ran) -> None:
         """Case 11, in every case: no value the fakes handed out (tokens, codes, sessions,
-        the parcel session cookie, `pcl_` tokens), no password and no content capability
-        path appears in stdout, stderr, the JSON summary or any `.smoke/` file."""
+        the parcel session cookie), no old `token` from the file, no password and no
+        content capability path appears in stdout, stderr, the JSON summary or any `.smoke/` file."""
         texts = [ran.out, ran.err]
         state = self.root / ".smoke"
         if state.is_dir():
@@ -829,7 +751,7 @@ class SmokeTest(unittest.TestCase):
             *self.slauth.issued,
             PASSWORD,
             *self.app.capabilities,
-            *self.app.tokens,
+            self.old_token,
         ]
         secrets_ += [path.split("/")[2] for path in self.app.capabilities]
         for text in texts:
@@ -903,7 +825,6 @@ class SmokeTest(unittest.TestCase):
             "signin.control.connector-api",
             "mcp.whoami",
             "mcp.control.id-token",
-            "pat.me",
             "write.page",
             "logs.errors",
             "cleanup.page",
@@ -1086,39 +1007,25 @@ class SmokeTest(unittest.TestCase):
             self.assertIn(ran.status(left_out), (None, "SKIP"), left_out)
         self.assertEqual(ran.status("mcp.whoami"), "PASS")
 
-    # 6. The parcel token refused.
+    # 6. A `token` left in the credentials file by an older smoke's --setup.
 
-    def test_token_refused_while_listed_fails(self):
-        self.app.refuse_pcl = True
-        ran = self.production()
-        self.assertEqual(ran.code, 1)
-        self.assertEqual(ran.status("pat.me"), "FAIL")
+    def test_a_leftover_token_field_is_unused_and_never_printed(self):
+        self.write_users(token=self.old_token)
+        check = next(c for c in smoke.APP.checks if c.id == "signin.session")
+        original = check.fn
 
-    def test_token_refused_and_not_listed_is_notrun(self):
-        self.app.tokens[self.token]["revoked"] = True
-        ran = self.production()
-        self.assertEqual(ran.code, 3, ran.out)
-        self.assertEqual(ran.status("pat.me"), "NOTRUN")
-        self.assertEqual(
-            [c["class"] for c in ran.summary["checks"] if c["id"] == "pat.me"], ["pat"]
-        )
+        def leaky(run):
+            run.info("token " + run.credential["token"])
+            original(run)
 
-    def test_token_refused_and_list_unreadable_is_notrun_pat(self):
-        self.app.refuse_pcl = True
-        self.app.fail_token_list = True
-        ran = self.production()
-        self.assertEqual(ran.code, 3, ran.out)
-        self.assertEqual(ran.status("pat.me"), "NOTRUN")
-        self.assertEqual(
-            [c["class"] for c in ran.summary["checks"] if c["id"] == "pat.me"], ["pat"]
-        )
-
-    def test_paused_token_is_notrun(self):
-        self.app.pause_pcl = True
-        ran = self.production()
-        self.assertEqual(ran.code, 3, ran.out)
-        self.assertEqual(ran.status("pat.me"), "NOTRUN")
-        self.assertIn("paused", ran.detail("pat.me"))
+        with mock.patch.object(check, "fn", leaky):
+            ran = self.production()
+        self.assertEqual(ran.code, 0, ran.out + ran.err)
+        self.assertIn("INFO    signin.session: token [redacted]", ran.out)
+        sent = [r["headers"].get("authorization", "") for r in self.app.requests()]
+        self.assertTrue(any(sent))  # the record does hold what was sent
+        self.assertFalse(any(self.old_token in value for value in sent))
+        self.assertIsNone(ran.status("pat.me"))
 
     # 7. The write.
 
@@ -1349,55 +1256,22 @@ class SmokeTest(unittest.TestCase):
 
     # 10. --setup.
 
-    def test_setup_mints_writes_and_is_idempotent(self):
-        path = self.write_users(token=None)
-        ran = self.run_smoke("production", "--setup")
-        self.assertEqual(ran.code, 0, ran.out + ran.err)
-        self.assertEqual(ran.status("setup.app"), "PASS")
-        minted = [v for v, t in self.app.tokens.items() if v != self.token]
-        self.assertEqual(len(minted), 1)
+    def test_setup_signs_in_on_the_web_and_mints_nothing(self):
+        path = self.write_users(token=self.old_token)
+        for _ in range(2):
+            ran = self.run_smoke("production", "--setup")
+            self.assertEqual(ran.code, 0, ran.out + ran.err)
+            self.assertEqual(ran.status("setup.app"), "PASS")
+            self.assertEqual(ran.status("cleanup.session"), "PASS")
         text = path.read_text()
-        self.assertIn(f'token = "{minted[0]}"', text)
+        # Left as it was, in both tables.
+        self.assertEqual(text.count(f'token = "{self.old_token}"'), 2)
         self.assertIn("# Smoke users for parcel", text)
         self.assertIn("# kept", text)
         self.assertIn("subject = ", text)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        self.assertEqual(ran.status("cleanup.session"), "PASS")
-
-        again = self.run_smoke("production", "--setup")
-        self.assertEqual(again.code, 0, again.out + again.err)
-        self.assertIn("still valid", again.detail("setup.app"))
-        self.assertEqual(len(self.app.tokens), 2)
-
-    def test_setup_revokes_a_token_it_cant_write(self):
-        path = self.write_users(token=None)
-        self.app.on_mint = lambda: os.chmod(path, 0o644)
-        ran = self.run_smoke("production", "--setup")
-        self.assertEqual(ran.code, 2, ran.out + ran.err)
-        minted = [t for v, t in self.app.tokens.items() if v != self.token]
-        self.assertEqual(len(minted), 1)
-        self.assertTrue(minted[0]["revoked"])
-        self.assertIn("the token just minted was revoked", ran.err)
-        self.assertNotRegex(path.read_text(), r"(?m)^token = ")
-
-    def test_setup_names_parcels_page_for_a_token_it_cant_write_or_revoke(self):
-        self.write_users(token=None)
-        self.app.throttle_token_delete = True
-        # A short cause: the kit cuts a line at 300 characters, and a long one (the file's
-        # path, three times over, for a wrong mode) pushes the page off the end.
-        update = slsmoke.SmokeUsersFile.update
-
-        def full(source, env, fields, table=None):
-            if "token" in fields:
-                raise slsmoke.KitError("the disk is full")
-            return update(source, env, fields, table)
-
-        with mock.patch.object(slsmoke.SmokeUsersFile, "update", full):
-            ran = self.run_smoke("production", "--setup")
-        self.assertEqual(ran.code, 2, ran.out + ran.err)
-        self.assertIn('REVOKE the parcel API token "smoke"', ran.err)
-        self.assertIn("by hand on parcel's /tokens page", ran.err)
-        self.assertNotIn("slauth's /tokens", ran.err)
+        posted = [r["path"] for r in self.app.requests("POST")]
+        self.assertEqual(set(posted), {"/auth/logout"})
 
     def test_deploy_runs_are_told_apart_by_their_titles(self):
         """The kit's reader against deploy.yml's own `run-name`: a title naming the
@@ -1439,61 +1313,6 @@ class SmokeTest(unittest.TestCase):
         self.runner.gh_runs([run("Deploy", "", "in_progress"), good])
         self.assertIsNone(reader.active(ops, "production"))
 
-    def test_setup_revokes_a_minted_token_that_doesnt_answer(self):
-        path = self.write_users(token=None)
-        self.app.refuse_minted = True
-        ran = self.run_smoke("production", "--setup")
-        self.assertEqual(ran.code, 2, ran.out + ran.err)
-        self.assertEqual(ran.status("setup.app"), "FAIL")
-        self.assertIn("revoked; nothing written", ran.detail("setup.app"))
-        minted = [t for v, t in self.app.tokens.items() if v != self.token]
-        self.assertEqual(len(minted), 1)
-        self.assertTrue(minted[0]["revoked"])
-        self.assertNotRegex(path.read_text(), r"(?m)^token = ")
-
-    def test_setup_revokes_a_minted_token_whose_proof_raises(self):
-        path = self.write_users(token=None)
-        # No answer at all (a 500 is an answer): the kit raises.
-        self.app.on_mint = lambda: self.app.drop.add("/api/v1/me")
-        ran = self.run_smoke("production", "--setup")
-        self.assertNotEqual(ran.code, 0, ran.out + ran.err)
-        minted = [t for v, t in self.app.tokens.items() if v != self.token]
-        self.assertEqual(len(minted), 1)
-        self.assertTrue(minted[0]["revoked"], ran.out + ran.err)
-        self.assertNotRegex(path.read_text(), r"(?m)^token = ")
-        for value in self.app.tokens:
-            self.assertNotIn(value, ran.out + ran.err)
-
-    def test_setup_names_a_minted_token_it_couldnt_prove_or_revoke(self):
-        """The proof raises and the revocation is refused as NOTRUN (a 429): the token
-        is still live, so setup fails naming it by its grant, never its value."""
-        path = self.write_users(token=None)
-        self.app.on_mint = lambda: self.app.drop.add("/api/v1/me")
-        self.app.throttle_token_delete = True
-        ran = self.run_smoke("production", "--setup")
-        self.assertEqual(ran.code, 2, ran.out + ran.err)
-        self.assertIn("FAIL    setup.app:", ran.out)
-        self.assertIn("revoke the parcel API token", ran.out)
-        self.assertNotRegex(path.read_text(), r"(?m)^token = ")
-        for value in self.app.tokens:
-            self.assertNotIn(value, ran.out + ran.err)
-
-    def test_loaded_token_is_redacted_before_any_bind(self):
-        """The kit registers the credential's `token` with the redactor when it loads it,
-        so a check that printed it before binding it still prints `[redacted]`."""
-        check = next(c for c in smoke.APP.checks if c.id == "pat.me")
-        original = check.fn
-
-        def leaky(run):
-            run.info("token " + run.credential["token"])  # before any run.bind
-            original(run)
-
-        with mock.patch.object(check, "fn", leaky):
-            ran = self.production()
-        self.assertEqual(ran.code, 0, ran.out)
-        self.assertIn("INFO    pat.me: token [redacted]", ran.out)
-        self.assertNotIn(self.token, ran.out)
-
     # 12. The local profile.
 
     def test_local_profile_leaves_out_what_a_local_stack_lacks(self):
@@ -1520,7 +1339,6 @@ class SmokeTest(unittest.TestCase):
                     "health.ready",
                     "signin.session",
                     "signin.cli",
-                    "pat.me",
                     "write.page",
                 ),
                 "PASS",

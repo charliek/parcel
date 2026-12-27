@@ -1,51 +1,6 @@
 {
   "components": {
     "schemas": {
-      "ApiToken": {
-        "description": "An API token as listed (never includes the secret).",
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "created_via": {
-            "description": "`web` (minted on the Tokens page) or `device` (CLI login).",
-            "type": "string"
-          },
-          "expires_at": {
-            "format": "date-time",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "id": {
-            "type": "string"
-          },
-          "last_used_at": {
-            "format": "date-time",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "name": {
-            "type": "string"
-          },
-          "prefix": {
-            "description": "Non-secret display prefix, e.g. `pcl_a1b2c3d4`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "prefix",
-          "created_via",
-          "created_at"
-        ],
-        "type": "object"
-      },
       "AuthInfo": {
         "description": "How the web app signs in.",
         "properties": {
@@ -333,44 +288,6 @@
         ],
         "type": "string"
       },
-      "CreateTokenRequest": {
-        "additionalProperties": false,
-        "description": "`POST /api/v1/tokens`.",
-        "properties": {
-          "expires_in_days": {
-            "description": "Days until expiry; omit for a token that never expires.",
-            "format": "int32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "name"
-        ],
-        "type": "object"
-      },
-      "CreatedToken": {
-        "description": "A freshly minted token. `secret` is shown exactly once.",
-        "properties": {
-          "secret": {
-            "type": "string"
-          },
-          "token": {
-            "$ref": "#/components/schemas/ApiToken"
-          }
-        },
-        "required": [
-          "token",
-          "secret"
-        ],
-        "type": "object"
-      },
       "DataCollection": {
         "description": "A collection as listed in a [`DataSummary`].",
         "properties": {
@@ -502,129 +419,6 @@
           "tag"
         ],
         "type": "object"
-      },
-      "DeviceInfo": {
-        "description": "`GET /api/v1/cli/device/{user_code}` — what the approval page shows.",
-        "properties": {
-          "client_name": {
-            "type": "string"
-          },
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "expires_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "user_code": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "user_code",
-          "client_name",
-          "created_at",
-          "expires_at"
-        ],
-        "type": "object"
-      },
-      "DevicePollRequest": {
-        "additionalProperties": false,
-        "description": "`POST /api/v1/cli/device/token`.",
-        "properties": {
-          "device_code": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "device_code"
-        ],
-        "type": "object"
-      },
-      "DevicePollResponse": {
-        "properties": {
-          "email": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "status": {
-            "$ref": "#/components/schemas/DeviceStatus"
-          },
-          "token": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "status"
-        ],
-        "type": "object"
-      },
-      "DeviceStartRequest": {
-        "additionalProperties": false,
-        "description": "`POST /api/v1/cli/device` — start a CLI device login.",
-        "properties": {
-          "client_name": {
-            "description": "Shown on the approval page, e.g. `parcel CLI on laptop`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "DeviceStartResponse": {
-        "properties": {
-          "device_code": {
-            "description": "Secret the CLI polls with. Never shown to the user.",
-            "type": "string"
-          },
-          "expires_in": {
-            "description": "Seconds until the codes expire.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "interval": {
-            "description": "Minimum seconds between polls.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "user_code": {
-            "description": "Short code the user confirms in the browser, e.g. `BCDF-GHJK`.",
-            "type": "string"
-          },
-          "verification_uri": {
-            "type": "string"
-          },
-          "verification_uri_complete": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "device_code",
-          "user_code",
-          "verification_uri",
-          "verification_uri_complete",
-          "expires_in",
-          "interval"
-        ],
-        "type": "object"
-      },
-      "DeviceStatus": {
-        "enum": [
-          "pending",
-          "slow_down",
-          "approved",
-          "denied",
-          "expired"
-        ],
-        "type": "string"
       },
       "ErrorBody": {
         "description": "The error envelope every non-2xx JSON response uses\n(`stridelabs_http::AppError`'s wire contract).",
@@ -1483,21 +1277,6 @@
         ],
         "type": "object"
       },
-      "TokenList": {
-        "description": "`GET /api/v1/tokens`.",
-        "properties": {
-          "tokens": {
-            "items": {
-              "$ref": "#/components/schemas/ApiToken"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "tokens"
-        ],
-        "type": "object"
-      },
       "UpdateComment": {
         "additionalProperties": false,
         "description": "`PATCH /api/v1/parcels/{id}/comments/{number}`.",
@@ -1773,7 +1552,7 @@
     },
     "securitySchemes": {
       "bearer": {
-        "description": "An access token from a sign-in provider that has `cli` in `/info`, issued to that client, with the scope `parcel:read` for GET and HEAD and `parcel:write` for everything else (403 without it; 503 when the provider can't be asked about the token: keep it and try again). Or a `pcl_` API token. (The web app sends its session cookie instead.)",
+        "description": "An access token from a sign-in provider that has `cli` in `/info`, issued to that client, with the scope `parcel:read` for GET and HEAD and `parcel:write` for everything else (403 without it; 503 when the provider can't be asked about the token: keep it and try again). (The web app sends its session cookie instead.)",
         "scheme": "bearer",
         "type": "http"
       }
@@ -1785,7 +1564,7 @@
       "name": "Charlie Knudsen",
       "url": "https://github.com/charliek/parcel"
     },
-    "description": "Publish HTML pages (with optional supporting files) to private, sandboxed URLs, manage their versions, visibility and sharing, and read them back. Authenticate with a bearer token: an access token a sign-in provider issued to the command-line client that `/info` names for it, or a `pcl_` API token. The web app uses the session cookie its server-side sign-in (`/auth/login`) sets. Health probes, sign-in, the sandboxed content origin (`/v/{token}/…`) and the web app itself are deliberately not part of this document.",
+    "description": "Publish HTML pages (with optional supporting files) to private, sandboxed URLs, manage their versions, visibility and sharing, and read them back. Authenticate with a bearer token: an access token a sign-in provider issued to the command-line client that `/info` names for it. The web app uses the session cookie its server-side sign-in (`/auth/login`) sets. Health probes, sign-in, the sandboxed content origin (`/v/{token}/…`) and the web app itself are deliberately not part of this document.",
     "license": {
       "identifier": "MIT",
       "name": "MIT"
@@ -1797,30 +1576,11 @@
   "paths": {
     "/api/v1/cli/device": {
       "post": {
-        "description": "Start a CLI login. Show `user_code` to the user and send them to `verification_uri_complete`, then poll `/cli/device/token`.",
+        "deprecated": true,
+        "description": "Where `parcel` before 0.3 begins its login. Always a 401 whose message says to update it: the command line now signs in at a provider that has `cli` in `/info`.",
         "operationId": "device_start",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DeviceStartRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceStartResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "400": {
+          "401": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1828,179 +1588,11 @@
                 }
               }
             },
-            "description": "Bad Request"
+            "description": "This command line is too old"
           }
         },
         "tags": [
-          "device"
-        ]
-      }
-    },
-    "/api/v1/cli/device/token": {
-      "post": {
-        "description": "Poll a CLI login. Returns `pending` (or `slow_down`) until the user decides; `approved` carries the new API token exactly once.",
-        "operationId": "device_poll",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DevicePollRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DevicePollResponse"
-                }
-              }
-            },
-            "description": "OK"
-          }
-        },
-        "tags": [
-          "device"
-        ]
-      }
-    },
-    "/api/v1/cli/device/{user_code}": {
-      "get": {
-        "description": "Describe a pending CLI login for the approval page.",
-        "operationId": "device_describe",
-        "parameters": [
-          {
-            "description": "The code shown in the terminal",
-            "in": "path",
-            "name": "user_code",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceInfo"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Found"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "tags": [
-          "device"
-        ]
-      }
-    },
-    "/api/v1/cli/device/{user_code}/approve": {
-      "post": {
-        "description": "Approve a pending CLI login as the signed-in user.",
-        "operationId": "device_approve",
-        "parameters": [
-          {
-            "description": "The code shown in the terminal",
-            "in": "path",
-            "name": "user_code",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Approved"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Signed in on the command line, through a provider"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Found"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "tags": [
-          "device"
-        ]
-      }
-    },
-    "/api/v1/cli/device/{user_code}/deny": {
-      "post": {
-        "description": "Deny a pending CLI login.",
-        "operationId": "device_deny",
-        "parameters": [
-          {
-            "description": "The code shown in the terminal",
-            "in": "path",
-            "name": "user_code",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Denied"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Found"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "tags": [
-          "device"
+          "account"
         ]
       }
     },
@@ -4372,185 +3964,6 @@
           "tags"
         ]
       }
-    },
-    "/api/v1/tokens": {
-      "get": {
-        "description": "The caller's active API tokens (secrets are never returned).",
-        "operationId": "list_tokens",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TokenList"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "tags": [
-          "tokens"
-        ]
-      },
-      "post": {
-        "description": "Mint an API token. The `secret` is returned exactly once.",
-        "operationId": "create_token",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateTokenRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreatedToken"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Signed in on the command line, through a provider"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "tags": [
-          "tokens"
-        ]
-      }
-    },
-    "/api/v1/tokens/current": {
-      "delete": {
-        "description": "Revoke the API token this request is authenticated with (an older `parcel logout`).",
-        "operationId": "revoke_current_token",
-        "responses": {
-          "204": {
-            "description": "Revoked"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "The request was not made with an API token"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "tags": [
-          "tokens"
-        ]
-      }
-    },
-    "/api/v1/tokens/{id}": {
-      "delete": {
-        "description": "Revoke one of the caller's tokens.",
-        "operationId": "revoke_token",
-        "parameters": [
-          {
-            "description": "Token id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Revoked"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Found"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "tags": [
-          "tokens"
-        ]
-      }
     }
   },
   "servers": [
@@ -4587,14 +4000,6 @@
     {
       "description": "JSON data a parcel keeps between visits: readable by its viewers, writable by its owner.",
       "name": "data"
-    },
-    {
-      "description": "API tokens, for older CLIs and scripts.",
-      "name": "tokens"
-    },
-    {
-      "description": "The device login flow of older CLIs.",
-      "name": "device"
     }
   ]
 }

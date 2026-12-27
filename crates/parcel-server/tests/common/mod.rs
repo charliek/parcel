@@ -15,6 +15,7 @@
 
 #![allow(dead_code)]
 
+pub mod access;
 pub mod frame;
 pub mod sign_in;
 
@@ -35,7 +36,7 @@ use parcel_types::{ErrorBody, ParcelSummary};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgPool};
-use stridelabs_auth::test_support::TestKey;
+use stridelabs_auth::test_support::{MlDsaTestKey, TestKey};
 use tower::ServiceExt;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -225,6 +226,18 @@ pub async fn mount_provider(server: &MockServer) {
         .await;
 }
 
+/// Have `server` (see [`mount_provider`]) publish an ML-DSA-44 key beside its
+/// RSA one, as a provider that signs with both does.
+pub async fn publish_both_keys(server: &MockServer) {
+    let keys = MlDsaTestKey::primary().jwks_json_with(TestKey::primary());
+    Mock::given(method("GET"))
+        .and(path("/jwks.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(keys, "application/json"))
+        .with_priority(1)
+        .mount(server)
+        .await;
+}
+
 /// Have `server` (see [`mount_provider`]) say this in its discovery document
 /// instead; `null` leaves a member out. Before the first sign-in: the document
 /// is kept for an hour.
@@ -366,6 +379,16 @@ impl TestApp {
             .expect("infallible")
     }
 
+    /// Serve this app on a real socket, as the binary does, for what `oneshot`
+    /// skips (reading a request off the wire). Ends with the test's runtime.
+    pub async fn listen(&self) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = self.router.clone();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        addr
+    }
+
     pub async fn get(&self, uri: &str, token: Option<&str>) -> Response {
         self.send(build(Method::GET, uri, token, Body::empty(), None))
             .await
@@ -498,9 +521,10 @@ pub fn token_for(sub: &str, email: &str) -> String {
     format!("{TEST_USER}{sub}:{email}")
 }
 
-/// A person: their stand-in credential and email.
+/// A person: their stand-in credential, provider subject and email.
 pub struct Person {
     pub token: String,
+    pub sub: String,
     pub email: String,
 }
 
@@ -510,6 +534,7 @@ pub fn person(name: &str) -> Person {
     let email = format!("{name}-{sub}@example.com");
     Person {
         token: token_for(&sub, &email),
+        sub,
         email,
     }
 }

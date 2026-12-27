@@ -191,7 +191,9 @@ async fn the_browser_way_stores_nothing_before_the_answer() {
     let screen = login.wait_for(QUESTION);
     // The address too, for a browser that was started and shows nothing.
     let asked = opened(&sandbox).remove(0);
-    assert!(screen.contains(&format!("\n  {asked}\n")), "{screen}");
+    let shown = format!("\n  {asked}\n\nWaiting for you to sign in");
+    assert!(screen.contains(&shown), "{screen}");
+    assert!(!screen.contains("note: "), "{screen}");
     let question = format!("as Ada <{EMAIL}>. {QUESTION} {server}? [y/N]");
     assert!(screen.contains(&question), "{screen}");
     // The server hasn't been asked, and nothing has changed here.
@@ -233,6 +235,40 @@ async fn the_browser_way_stores_nothing_before_the_answer() {
     let out = run(sandbox.parcel(&server).arg("whoami"));
     assert_code(&out, 0);
     assert!(stdout(&out).starts_with(&format!("Ada <{EMAIL}>\n")));
+}
+
+/// The opener is watched for a moment, and the address is there before that. If
+/// it fails, nothing listens at that address any more, and a code takes over.
+#[tokio::test]
+async fn the_address_is_shown_before_a_browser_fails_to_open() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    provider.state().offers_codes = true;
+    // No opener at all. One that fails would have to do so within that moment,
+    // and one that can't be run is passed over for the system's own.
+    let nothing = sandbox.root.join("nothing");
+    fs::create_dir(&nothing).unwrap();
+    let mut cmd = at_the_desk(&sandbox, &server);
+    let mut login = Terminal::run(cmd.env("PATH", nothing).arg("login"));
+    let screen = login.wait_for(QUESTION);
+    let at = |text: &str| {
+        let found = screen.find(text);
+        found.unwrap_or_else(|| panic!("no {text:?} on:\n{screen}"))
+    };
+    let address = at(&format!("\n  {}/authorize?", provider.state().issuer));
+    let note = at("note: could not open the browser: ");
+    let code = at("WDJB-MJHT");
+    assert!(address < note && note < code, "{screen}");
+    assert!(
+        screen[note..code].contains("the address above no longer works\n"),
+        "{screen}"
+    );
+    assert!(
+        !screen[..note].contains("Waiting for you to sign in"),
+        "{screen}"
+    );
+    login.type_line("y");
+    assert_eq!(login.finish().0, Some(0));
 }
 
 /// Without a terminal, over SSH, or with nowhere to show one, no browser is
@@ -471,6 +507,189 @@ async fn servers_that_have_no_sign_in_say_so() {
     assert_eq!(provider.state().asked, [""; 0]);
 }
 
+/// Ctrl-C ends a login wherever it is, as a "no" does, and leaves no sign-in at
+/// the provider.
+#[tokio::test]
+async fn ctrl_c_is_a_no_wherever_a_login_waits() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    let me = Mock::given(method("GET")).and(path("/api/v1/me"));
+    let late = ResponseTemplate::new(200).set_delay(Duration::from_secs(60));
+    let me = me.respond_with(late).with_priority(1);
+    me.mount(provider.parcel()).await;
+    let ends_in_a_no = |login: Terminal| {
+        login.interrupt();
+        let (code, screen) = login.finish();
+        assert_eq!(code, Some(3), "{screen}");
+        assert!(screen.contains("the login was cancelled"), "{screen}");
+        assert!(!screen.contains("note: the new"), "{screen}");
+    };
+    let pasted = |more: &[&str]| {
+        let mut cmd = sandbox.parcel(&server);
+        let mut login = Terminal::run(cmd.args(["login", "--no-browser"]).args(more));
+        let screen = login.wait_for("Address: ");
+        let authorize = screen.lines().find(|l| l.contains("/authorize?")).unwrap();
+        login.type_line(&provider.browse(authorize.trim()));
+        login
+    };
+    let to_the_question = || {
+        let login = pasted(&[]);
+        login.wait_for(QUESTION);
+        login
+    };
+
+    ends_in_a_no(to_the_question());
+    assert_eq!(provider.state().revoked.len(), 1);
+    assert_eq!(asked_of_parcel(&provider).await, []);
+
+    // While the server is asked whether it takes this person.
+    let mut login = to_the_question();
+    login.type_line("y");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while asked_of_parcel(&provider).await.is_empty() {
+        assert!(Instant::now() < deadline, "{}", login.screen());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ends_in_a_no(login);
+    assert_eq!(provider.state().revoked.len(), 2);
+
+    // While the code is exchanged, which is heard out: nobody is asked after that.
+    provider.state().token_delay = Duration::from_secs(1);
+    provider.state().asked.clear();
+    let login = pasted(&["--yes"]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !provider
+        .state()
+        .asked
+        .iter()
+        .any(|a| a.starts_with("token"))
+    {
+        assert!(Instant::now() < deadline, "{}", login.screen());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ends_in_a_no(login);
+    assert_eq!(provider.state().revoked.len(), 3);
+    assert_eq!(asked_of_parcel(&provider).await.len(), 1);
+
+    // A provider that refuses the code only when it is waited for: the login
+    // goes on to pasting, and has listened for Ctrl-C by then.
+    provider.state().offers_codes = true;
+    provider.state().token_answer = Some((400, json!({"error": "unauthorized_client"})));
+    let login = Terminal::run(sandbox.parcel(&server).args(["login", "--device"]));
+    login.wait_for("Address: ");
+    ends_in_a_no(login);
+    assert!(credentials(&sandbox).is_empty());
+}
+
+/// A script's `parcel login … &` is started with the key ignored: a Ctrl-C there
+/// is meant for the script.
+#[tokio::test]
+async fn ctrl_c_that_was_ignored_stays_ignored() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let mut cmd = sandbox.parcel(&provider.parcel().uri());
+    cmd.args(["login", "--no-browser"]);
+    let mut deaf = Command::new("sh");
+    deaf.args(["-c", "trap '' INT; exec \"$0\" \"$@\""]);
+    deaf.arg(cmd.get_program()).args(cmd.get_args());
+    for (name, value) in cmd.get_envs() {
+        match value {
+            Some(value) => deaf.env(name, value),
+            None => deaf.env_remove(name),
+        };
+    }
+    let mut login = Terminal::run(&mut deaf);
+    let screen = login.wait_for("Address: ");
+    login.interrupt();
+    let authorize = screen.lines().find(|l| l.contains("/authorize?")).unwrap();
+    login.type_line(&provider.browse(authorize.trim()));
+    login.wait_for(QUESTION);
+    login.interrupt();
+    login.type_line("y");
+    let (code, screen) = login.finish();
+    assert_eq!(code, Some(0), "{screen}");
+    assert_eq!(credentials(&sandbox).len(), 1);
+}
+
+/// Before a login has begun anything there is nothing to hear out.
+#[tokio::test]
+async fn ctrl_c_does_not_wait_for_a_slow_provider() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    provider.state().discovery_delay = Duration::from_secs(60);
+    for way in ["--no-browser", "--device"] {
+        provider.state().asked.clear();
+        let mut cmd = sandbox.parcel(&provider.parcel().uri());
+        let login = Terminal::run(cmd.args(["login", way]));
+        let start = Instant::now();
+        while provider.state().asked.is_empty() {
+            assert!(start.elapsed().as_secs() < 20, "{}", login.screen());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        login.interrupt();
+        let (code, screen) = login.finish();
+        assert_eq!(code, Some(3), "{way}: {screen}");
+        assert!(screen.contains("the login was cancelled"), "{screen}");
+    }
+}
+
+/// The first Ctrl-C is heard out, which can take a while. Another one isn't.
+#[tokio::test]
+async fn a_second_ctrl_c_ends_the_command() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    provider.state().ending_delay = Duration::from_secs(60);
+    let mut cmd = sandbox.parcel(&provider.parcel().uri());
+    let mut login = Terminal::run(cmd.args(["login", "--no-browser"]));
+    let screen = login.wait_for("Address: ");
+    let authorize = screen.lines().find(|l| l.contains("/authorize?")).unwrap();
+    login.type_line(&provider.browse(authorize.trim()));
+    login.wait_for(QUESTION);
+    login.interrupt();
+    let first = Instant::now();
+    while !provider.state().asked.contains(&"revoke".to_string()) {
+        assert!(first.elapsed().as_secs() < 20, "{}", login.screen());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    login.wait_for("Ctrl-C again ends this at once");
+    login.interrupt();
+    let (code, screen) = login.finish();
+    assert_eq!(code, Some(130), "{screen}");
+    assert!(credentials(&sandbox).is_empty());
+}
+
+/// A provider that let an earlier sign-in of the browser through: the new one is
+/// refused before anybody holds it, ended, and told of when it can't be.
+#[tokio::test]
+async fn a_password_given_too_long_ago_is_no_sign_in() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    provider.state().password_age = 3600;
+    for ends in [true, false] {
+        provider.state().ends_sign_ins = ends;
+        let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
+        assert_code(&out, 3);
+        let said = stderr(&out);
+        assert!(said.contains("given too long ago"), "{said}");
+        let told = said.contains("note: the new sign-in could not be ended");
+        assert_eq!(told, !ends, "{said}");
+        assert_eq!(provider.state().revoked.len(), 1);
+    }
+
+    // Where ending one would end others, it isn't asked to.
+    let mut info = provider.info();
+    info["auth"]["providers"][0]["cli"]["revokes_one"] = json!(false);
+    provider.say(info).await;
+    provider.state().ends_sign_ins = true;
+    provider.state().asked.clear();
+    let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
+    assert_code(&out, 3);
+    let said = stderr(&out);
+    assert!(
+        said.contains("note: the new sign-in was not ended"),
+        "{said}"
+    );
+    assert!(!provider.state().asked.contains(&"revoke".to_string()));
+    assert_eq!(asked_of_parcel(&provider).await, []);
+}
+
 /// Whatever stops a login after the provider has said yes, the new sign-in is
 /// ended there: nobody holds it any more.
 #[tokio::test]
@@ -504,7 +723,29 @@ async fn a_sign_in_that_is_not_kept_is_ended() {
             said.contains("did not take this sign-in: not you"),
             "{said}"
         );
+        assert!(!said.contains("note: "), "{said}");
         assert_eq!(provider.state().revoked.len(), n + 5, "{status}");
+    }
+
+    // One that lives on all the same is not kept quiet about: the provider
+    // doesn't end it, or could end others with it.
+    let issuer = provider.state().issuer.clone();
+    for (ends, note) in [
+        (false, format!("could not be ended at {issuer} (")),
+        (true, format!("was not ended at {issuer}, since")),
+    ] {
+        provider.state().ends_sign_ins = ends;
+        if ends {
+            let mut one_of_many = provider.info();
+            one_of_many["auth"]["providers"][0]["cli"]["revokes_one"] = json!(false);
+            provider.say(one_of_many).await;
+        }
+        let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
+        assert_code(&out, 1);
+        let said = stderr(&out);
+        let note = format!("\nnote: the new sign-in {note}");
+        assert!(said.contains(&note), "{said}");
+        assert_eq!(provider.state().revoked.len(), 7, "{said}");
     }
     assert!(credentials(&sandbox).is_empty());
 }
@@ -614,42 +855,152 @@ async fn a_login_that_cannot_be_stored_changes_nothing() {
     let dir = sandbox.config_dir().join("credentials");
     let allow = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
 
+    // Ended; one that the provider doesn't end; one that could take others with
+    // it. The one that stays is never touched.
+    let issuer = provider.state().issuer.clone();
+    let mut one_of_many = provider.info();
+    one_of_many["auth"]["providers"][0]["cli"]["revokes_one"] = json!(false);
+    for (ends, note) in [
+        (true, None),
+        (false, Some(format!("could not be ended at {issuer} ("))),
+        (true, Some(format!("was not ended at {issuer}, since"))),
+    ] {
+        provider.state().ends_sign_ins = ends;
+        if ends && note.is_some() {
+            provider.say(one_of_many.clone()).await;
+        }
+        allow(0o500);
+        let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
+        allow(0o700);
+        assert_code(&out, 1);
+        assert_eq!(stdout(&out), "");
+        let said = stderr(&out);
+        assert!(said.contains("\nerror: "), "{said}");
+        let notes: Vec<_> = said.lines().filter(|l| l.starts_with("note: ")).collect();
+        assert_eq!(notes.len(), usize::from(note.is_some()), "{said}");
+        if let Some(note) = note {
+            let note = format!("note: the new sign-in {note}");
+            assert!(notes[0].starts_with(&note), "{said}");
+        }
+        let after = (
+            fs::read(&file).unwrap(),
+            fs::read(sandbox.config_path()).unwrap(),
+        );
+        assert!(before == after, "a file changed");
+        let revoked = provider.state().revoked.clone();
+        assert_eq!(revoked.len(), 1, "the first new one, and it alone");
+        assert!(!String::from_utf8_lossy(&before.0).contains(&revoked[0]));
+    }
+    assert_code(&run(sandbox.parcel(&server).arg("whoami")), 0);
+}
+
+/// Once it is stored, the login is good, whatever becomes of the settings.
+#[tokio::test]
+async fn a_login_whose_settings_cannot_be_saved_says_that_it_is_one() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    log_in(&provider, &sandbox, &[]);
+    let old = stored(&sandbox, "refresh_token");
+    let allow = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(sandbox.config_dir(), mode).unwrap();
+    };
     allow(0o500);
     let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
     allow(0o700);
     assert_code(&out, 1);
-    assert_eq!(stdout(&out), "");
-    let after = (
-        fs::read(&file).unwrap(),
-        fs::read(sandbox.config_path()).unwrap(),
+    let said = stderr(&out);
+    let why = format!(
+        "\nerror: signed in to {server}, but the settings could not be saved: writing {}",
+        sandbox.config_path().display()
     );
-    assert!(before == after, "a file changed");
-    let revoked = provider.state().revoked.clone();
-    assert_eq!(revoked.len(), 1, "the new one, and it alone");
-    assert!(!String::from_utf8(before.0).unwrap().contains(&revoked[0]));
+    assert!(said.contains(&why), "{said}");
+    assert_ne!(stored(&sandbox, "refresh_token"), old);
     assert_code(&run(sandbox.parcel(&server).arg("whoami")), 0);
 }
 
-/// The login that is replaced is ended, unless some provider of this server
-/// ends more than one: a login from there can be stored while this one runs.
+/// The login that is replaced is ended where the server says that this ends no
+/// other, whatever it says of its other providers. One from anywhere else is
+/// left, and its provider isn't even asked.
 #[tokio::test]
-async fn a_replaced_login_is_ended_where_that_ends_no_other() {
+async fn the_replaced_logins_own_provider_decides_whether_it_is_ended() {
     let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let elsewhere = Provider::start().await;
+    let elsewhere_issuer = elsewhere.state().issuer.clone();
+    // Log in over one from `elsewhere`, or over the one there is.
+    let replace = |from_elsewhere: bool| {
+        let file = the_login(&sandbox);
+        let mut login: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        if from_elsewhere {
+            login["issuer"] = json!(elsewhere_issuer);
+            fs::write(&file, login.to_string()).unwrap();
+        }
+        let mut cmd = unattended(&sandbox, &provider.parcel().uri());
+        let out = pasting(&provider, cmd.args(["--provider", "test"]), |a| vec![a]);
+        assert_code(&out, 0);
+        let old = login["refresh_token"].as_str().unwrap().to_string();
+        (old, stderr(&out))
+    };
+    let left = format!("note: the login this one replaces was not ended at {elsewhere_issuer}, ");
     log_in(&provider, &sandbox, &[]);
-    let first = [stored(&sandbox, "refresh_token")];
-    log_in(&provider, &sandbox, &[]);
-    assert_eq!(provider.state().revoked, first);
+
+    let (first, said) = replace(false);
+    let mut ended = vec![first];
+    assert_eq!(provider.state().revoked, ended);
+    assert!(!said.contains("note: "), "{said}");
+    let (_, said) = replace(true);
+    assert!(said.contains(&left), "not offered: {said}");
 
     let mut info = provider.info();
     let mut other = info["auth"]["providers"][0].clone();
     other["id"] = json!("other");
-    other["cli"]["issuer"] = json!("https://other.example");
+    other["cli"]["issuer"] = json!(elsewhere_issuer);
     other["cli"]["revokes_one"] = json!(false);
     let offered = info["auth"]["providers"].as_array_mut().unwrap();
     offered.push(other);
     provider.say(info).await;
-    log_in(&provider, &sandbox, &["--provider", "test"]);
-    assert_eq!(provider.state().revoked, first);
+    let (third, said) = replace(false);
+    ended.push(third);
+    assert_eq!(provider.state().revoked, ended);
+    assert!(!said.contains("note: "), "{said}");
+    let (_, said) = replace(true);
+    assert!(said.contains(&left), "ends others: {said}");
+    assert_eq!(provider.state().revoked, ended);
+    assert_eq!(elsewhere.state().asked, [""; 0]);
+}
+
+/// One that lives on is no reason not to sign in, and it is said once.
+#[tokio::test]
+async fn a_replaced_login_that_cannot_be_ended_is_told() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    let issuer = provider.state().issuer.clone();
+    log_in(&provider, &sandbox, &[]);
+    provider.state().ends_sign_ins = false;
+    for (breaks, at) in [
+        (false, format!("at {issuer} (")),
+        (
+            true,
+            "at its provider (the login file could not be read".into(),
+        ),
+    ] {
+        let file = the_login(&sandbox);
+        let old = stored(&sandbox, "refresh_token");
+        if breaks {
+            fs::write(&file, "no login").unwrap();
+        }
+        let out = pasting(&provider, &mut unattended(&sandbox, &server), |a| vec![a]);
+        assert_code(&out, 0);
+        assert_eq!(stdout(&out), format!("Logged in to {server} as {EMAIL}\n"));
+        let said = stderr(&out);
+        let note = format!("note: the login this one replaces could not be ended {at}");
+        assert!(said.contains(&note), "{said}");
+        assert_eq!(said.matches("ended").count(), 1, "{said}");
+        provider.assert_silent(&said);
+        assert_ne!(stored(&sandbox, "refresh_token"), old);
+    }
+    assert_eq!(provider.state().revoked, [""; 0]);
+    assert_code(&run(sandbox.parcel(&server).arg("whoami")), 0);
 }
 
 // ---------------------------------------------------------------- using it
@@ -897,6 +1248,45 @@ async fn parcel_token_is_sent_as_it_is() {
     assert_eq!(provider.state().asked.len(), at_provider);
 }
 
+/// One that no header can carry is refused here, and not shown: it may be a
+/// token with something around it.
+#[tokio::test]
+async fn a_parcel_token_that_is_none_is_never_sent() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    for text in ["Bearer env-token", "env-\ntoken", "env-tokén"] {
+        let mut cmd = sandbox.parcel(&server);
+        let out = run(cmd.env("PARCEL_TOKEN", text).arg("whoami"));
+        assert_code(&out, 3);
+        assert_eq!(
+            stderr(&out),
+            "error: PARCEL_TOKEN holds no token: unset it and run `parcel login`\n"
+        );
+    }
+    assert_eq!(asked_of_parcel(&provider).await, []);
+}
+
+/// A file that is no login is one to make again, so it is exit code 3, and
+/// `parcel login` replaces it.
+#[tokio::test]
+async fn a_damaged_login_asks_for_another() {
+    let (provider, sandbox) = (Provider::start().await, Sandbox::new());
+    let server = provider.parcel().uri();
+    log_in(&provider, &sandbox, &[]);
+    fs::write(the_login(&sandbox), "{").unwrap();
+    let sent = asked_of_parcel(&provider).await.len();
+    let out = run(sandbox.parcel(&server).arg("whoami"));
+    assert_code(&out, 3);
+    assert!(
+        stderr(&out).ends_with("; run `parcel login` to replace it\n"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(asked_of_parcel(&provider).await.len(), sent);
+    log_in(&provider, &sandbox, &[]);
+    assert_code(&run(sandbox.parcel(&server).arg("whoami")), 0);
+}
+
 /// What an older parcel saved is no credential, for any command.
 #[tokio::test]
 async fn an_old_token_is_never_sent() {
@@ -1062,11 +1452,13 @@ async fn logout_ends_and_forgets_the_login() {
     let out = logout();
     assert_code(&out, 0);
     assert_eq!(stdout(&out), format!("Logged out of {server}\n"));
-    assert!(
-        stderr(&out).contains("It is not revoked"),
-        "{}",
-        stderr(&out)
+    // True of a server from before it stopped taking such tokens, and after.
+    let note = format!(
+        "saved in {}. It was not revoked: if its server still accepts such tokens, do that on the \
+         web app's Tokens page\n",
+        sandbox.config_path().display()
     );
+    assert!(stderr(&out).contains(&note), "{}", stderr(&out));
     assert!(!stderr(&out).contains(OLD_TOKEN));
     assert!(credentials(&sandbox).is_empty());
     assert_eq!(provider.state().revoked, [refresh_token]);

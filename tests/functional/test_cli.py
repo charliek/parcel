@@ -151,7 +151,6 @@ def test_json_output_is_the_api_shape(cli: Cli, server: Server, user: str, tmp_p
 
 def test_comments_feedback_loop(cli: Cli, server: Server, user: str, people, tmp_path: Path):
     """What the skill teaches: list the feedback, fix, republish, resolve with a note."""
-    # The owner's CLI holds a pcl_ token, as after an older `parcel login`.
     secret = user
     page = tmp_path / "index.html"
     page.write_text(PAGE)
@@ -276,7 +275,7 @@ def test_data_commands(
     assert json.loads(cli.run("data", "get", pid, "metrics", "count").stdout) == 3
     assert "Read-only" in cli.run("data", "list", pid).stdout
     denied = cli.run(
-        "data", "set", pid, "metrics", "count", "4", token=stranger.token(), check=False
+        "data", "set", pid, "metrics", "count", "4", token=stranger.cli_token(), check=False
     )
     assert denied.returncode == 1 and "only the owner" in denied.stderr
     assert cli.run("data", "set", pid, "metrics", "count", "4", check=False).returncode == 3

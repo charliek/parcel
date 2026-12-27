@@ -5,7 +5,7 @@ describe('safeReturnTo', () => {
   it('keeps same-origin paths with query and hash', () => {
     expect(safeReturnTo('/')).toBe('/');
     expect(safeReturnTo('/p/abcdefghijkm')).toBe('/p/abcdefghijkm');
-    expect(safeReturnTo('/device?code=BCDF-GHJK')).toBe('/device?code=BCDF-GHJK');
+    expect(safeReturnTo('/new?from=cli')).toBe('/new?from=cli');
     expect(safeReturnTo('/p/abcdefghijkm/v/2#x')).toBe('/p/abcdefghijkm/v/2#x');
     // Only the exact prefixes are refused.
     expect(safeReturnTo('/authors')).toBe('/authors');

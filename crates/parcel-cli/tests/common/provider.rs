@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -37,9 +37,19 @@ pub struct State {
     /// Whether it knows the server as a `resource`. If not, it refuses one that
     /// is named, and like slauth gives a token when none is.
     pub knows_resource: bool,
+    /// Whether it ends a sign-in when asked to. If not, it is an outage there.
+    pub ends_sign_ins: bool,
     /// How long an access token says it lives. Below a minute, every command
     /// finds it due for a refresh.
     pub life: u64,
+    /// How many seconds ago the password was given.
+    pub password_age: u64,
+    /// How long it takes to say where its endpoints are.
+    pub discovery_delay: Duration,
+    /// How long the tokens are on their way.
+    pub token_delay: Duration,
+    /// How long it takes to end a sign-in.
+    pub ending_delay: Duration,
     /// What the token endpoint answers instead of doing its work.
     pub token_answer: Option<(u16, Value)>,
     /// What `/me` answers instead of the person.
@@ -84,14 +94,17 @@ impl State {
         let claims = json!({
             "iss": self.issuer, "aud": "parcel-cli", "sub": "u-1", "email": EMAIL,
             "name": "Ada",
-            "iat": now, "exp": now + 300, "auth_time": now, "nonce": nonce,
+            "iat": now, "exp": now + 300, "auth_time": now - self.password_age, "nonce": nonce,
         });
         let id_token = format!("e30.{}.sig", URL_SAFE_NO_PAD.encode(claims.to_string()));
         self.secrets.push(id_token.clone());
-        ResponseTemplate::new(200).set_body_json(json!({
+        let tokens = json!({
             "access_token": access, "refresh_token": refresh, "id_token": id_token,
             "token_type": "Bearer", "expires_in": self.life,
-        }))
+        });
+        ResponseTemplate::new(200)
+            .set_body_json(tokens)
+            .set_delay(self.token_delay)
     }
 
     fn token(&mut self, form: &HashMap<String, String>) -> ResponseTemplate {
@@ -147,7 +160,12 @@ impl Provider {
             refuses_codes: false,
             holds_codes: false,
             knows_resource: true,
+            ends_sign_ins: true,
             life: 900,
+            password_age: 0,
+            discovery_delay: Duration::ZERO,
+            token_delay: Duration::ZERO,
+            ending_delay: Duration::ZERO,
             token_answer: None,
             me_answer: None,
             accepted: Vec::new(),
@@ -177,20 +195,25 @@ impl Provider {
                 if state.offers_codes {
                     document["device_authorization_endpoint"] = json!(at("device"));
                 }
-                ResponseTemplate::new(200).set_body_json(document)
+                ResponseTemplate::new(200)
+                    .set_body_json(document)
+                    .set_delay(state.discovery_delay)
             }),
             answer("POST", "/token", |state, request| {
                 state.token(&form(request))
             }),
             answer("POST", "/revoke", |state, request| {
                 state.asked.push("revoke".into());
+                if !state.ends_sign_ins {
+                    return ResponseTemplate::new(503);
+                }
                 // Any other token is a 200 too, and nothing ends (RFC 7009).
                 let token = &form(request)["token"];
                 if let Some(at) = state.refresh.iter().position(|t| t == token) {
                     let ended = state.refresh.remove(at);
                     state.revoked.push(ended);
                 }
-                ResponseTemplate::new(200)
+                ResponseTemplate::new(200).set_delay(state.ending_delay)
             }),
             answer("POST", "/device", |state, request| {
                 state.asked.push("device".into());

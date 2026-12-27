@@ -14,8 +14,7 @@ One session-scoped ``parcel-server`` process runs against:
 People sign in the way a browser does: ``/auth/login`` → the provider's
 ``/authorize`` → ``/auth/callback``, redirects followed by hand (see
 :func:`sign_in`). The CLI's bearer token is an access token the ``test``
-provider issued to its command-line client (:meth:`Browser.cli_token`); released
-CLIs hold a ``pcl_`` token (:meth:`Browser.token`), which works beside it.
+provider issued to its command-line client (:meth:`Browser.cli_token`).
 
 The app origin is ``http://localhost:<port>`` and the content origin is
 ``http://127.0.0.1:<port>``: the same listener, told apart by ``Host``, which
@@ -42,6 +41,7 @@ import select
 import shutil
 import socket
 import subprocess
+import termios
 import threading
 import time
 import uuid
@@ -61,9 +61,9 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug"
 SERVER_BIN = TARGET / "parcel-server"
 CLI_BIN = TARGET / "parcel"
-# The released CLIs the server must keep working for (each built once, cached):
-# the last 0.1, and the two newest 0.2.
-LEGACY_CLI_TAGS = ("v0.1.2", "v0.2.2", "v0.2.3")
+# The released CLIs from before the sign-in at a provider that may still be in
+# use, which the server has to tell what to do (each built once, cached).
+LEGACY_CLI_TAGS = ("v0.2.2", "v0.2.3")
 LEGACY_CLI_DIR = ROOT / "target" / "legacy-cli"
 PG_ADMIN_URL = os.environ.get(
     "PARCEL_FUNCTIONAL_PG_ADMIN", "postgres://postgres:localdev@localhost:5439/postgres"
@@ -86,7 +86,8 @@ KID = "functional-oidc-key"
 LOCAL_CLIENT_KEY = ROOT / "dev" / "slauth" / "parcel-client-key.pem"
 LOCAL_CLIENT_KID = "6j887ls5AY8Kc2y344UQuxC7x-dJjhjxObRZIRbqNqg"
 SIGNING_KEY = "functional-test-signing-key-0123456789abcdef"
-TOKEN_LOGIN_MAX_AGE_DAYS = 30
+#: What such a CLI holds: a token parcel once made. None is accepted any more.
+OLD_TOKEN = "pcl_" + "x" * 32
 
 
 def _free_port() -> int:
@@ -230,6 +231,10 @@ class MockIdp:
         #: Every code and token a command line was given.
         self.cli_secrets: list[str] = []
         self._device_codes: dict[str, dict] = {}
+        #: The sign-in each code was used for, and whether the next one's answer
+        #: is lost on the way.
+        self._used_codes: dict[str, CliSignIn] = {}
+        self.lose_the_answer = False
         self.authorize_requests: list[dict[str, str]] = []
         self.token_requests: list[dict] = []
         self.token_errors: list[str] = []
@@ -536,6 +541,8 @@ class MockIdp:
         self.cli_requests.append(f"token {grant_type.rsplit(':', 1)[-1]}")
         nonce = None
         if grant_type == "authorization_code":
+            if used := self._used_codes.get(form.get("code", "")):
+                used.over = True  # as slauth
             grant = self._redeem(tenant, form)
             if isinstance(grant, str):
                 return refuse("invalid_grant", grant)
@@ -543,6 +550,8 @@ class MockIdp:
         elif grant_type == "urn:ietf:params:oauth:grant-type:device_code":
             with self._lock:
                 grant = self._device_codes.get(form.get("device_code", ""))
+                if used := self._used_codes.get(form.get("device_code", "")):
+                    used.over = True  # as slauth
                 if grant is None or grant["tenant"] != tenant.id:
                     return refuse("invalid_grant", "unknown or used device code")
                 if not _proves(form, grant):
@@ -557,6 +566,9 @@ class MockIdp:
         sign_in = CliSignIn(tenant.id, grant["email"], grant["scope"])
         with self._lock:
             self.cli_sign_ins.append(sign_in)
+            code = form.get("device_code") or form.get("code")
+            if code is not None:
+                self._used_codes[code] = sign_in
         return self._cli_tokens(tenant, sign_in, nonce)
 
     def _cli_refresh(
@@ -713,7 +725,12 @@ class MockIdp:
                     return self._send(*idp._revoke(tenant, form))
                 if rest == "device":
                     return self._send(*idp._begin_device(tenant, form))
-                return self._send(*idp._token(tenant, form, self.headers.get("Authorization")))
+                answer = idp._token(tenant, form, self.headers.get("Authorization"))
+                if idp.lose_the_answer and answer[0] == 200:
+                    idp.lose_the_answer = False
+                    self.close_connection = True
+                    return None
+                return self._send(*answer)
 
             def log_message(self, *_args):
                 pass
@@ -834,12 +851,6 @@ class Browser(httpx.Client):
         self.server = server
         self.email = email
         self.landed: str | None = None
-
-    def token(self, name: str = "functional") -> str:
-        """Mint a ``pcl_`` API token for this person, as the web Tokens page does."""
-        created = self.post("/api/v1/tokens", json={"name": name})
-        assert created.status_code == 201, created.text
-        return created.json()["secret"]
 
     def cli_token(self, scope: str = "openid parcel:read parcel:write", **claims) -> str:
         """The access token this person's command line gets at the provider."""
@@ -966,7 +977,6 @@ def _start_server(
         "PARCEL_CONTENT_SIGNING_KEY": SIGNING_KEY,
         "AUTH_MODE": "oidc",
         "AUTH_PROVIDERS": ",".join(t.id for t in idp.tenants.values()),
-        "PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS": str(TOKEN_LOGIN_MAX_AGE_DAYS),
         "BLOB_BACKEND": "gcs",
         "GCS_BUCKET": bucket,
         "GCS_PREFIX": "functional",
@@ -1126,12 +1136,6 @@ def user(owner: Browser) -> str:
 
 
 @pytest.fixture
-def old_token(owner: Browser) -> str:
-    """A ``pcl_`` token for the owner (what a released CLI holds after `parcel login`)."""
-    return owner.token("cli")
-
-
-@pytest.fixture
 def stranger(people) -> Browser:
     """A second signed-in user, who owns none of the test's parcels."""
     return people("Sam Stranger")
@@ -1151,6 +1155,7 @@ class Terminal:
 
     def __init__(self, argv: list[str], env: dict[str, str], cwd: Path) -> None:
         self._mine, end = pty.openpty()
+        self._name = os.ttyname(end)
         self.process = subprocess.Popen(argv, env=env, cwd=cwd, stdin=end, stdout=end, stderr=end)
         os.close(end)
         self.screen = ""
@@ -1175,9 +1180,28 @@ class Terminal:
     def type(self, line: str) -> None:
         os.write(self._mine, f"{line}\n".encode())
 
+    def stall(self) -> None:
+        """As Ctrl-S does: from here on whatever writes to this terminal waits."""
+        end = os.open(self._name, os.O_RDWR | os.O_NOCTTY)
+        termios.tcflow(end, termios.TCOOFF)
+        os.close(end)
+
+    def close(self) -> None:
+        """End it here, without reading the rest."""
+        self.process.kill()
+        self.process.wait()
+        os.close(self._mine)
+
     def finish(self) -> int:
-        while self._read():
-            pass
+        deadline = time.time() + 20
+        while True:
+            ready, _, _ = select.select([self._mine], [], [], 0.2)
+            if ready and not self._read():
+                break
+            if time.time() > deadline:
+                self.process.kill()
+                self.process.wait()
+                pytest.fail(f"still running, with:\n{self.screen}")
         os.close(self._mine)
         return self.process.wait(timeout=20)
 

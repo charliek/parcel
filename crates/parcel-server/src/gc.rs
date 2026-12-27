@@ -1,4 +1,4 @@
-//! Garbage collection of unreferenced blobs and stale device logins.
+//! Garbage collection of unreferenced blobs.
 //!
 //! Runs on an interval inside the server (and on demand via
 //! `parcel-server gc`). On Cloud Run, CPU is throttled between requests, so the
@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 
+use crate::db::blobs;
 use crate::db::error::DbContext;
-use crate::db::{blobs, device};
 use crate::state::AppState;
 use crate::storage::blob_key;
 
@@ -18,7 +18,6 @@ const BATCH: i64 = 500;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct GcReport {
     pub blobs_deleted: u64,
-    pub device_codes_purged: u64,
 }
 
 /// Collect every blob that is unreferenced and untouched for `grace`.
@@ -51,7 +50,6 @@ pub async fn run_once(state: &AppState, grace: Duration) -> Result<GcReport> {
             break;
         }
     }
-    report.device_codes_purged = device::purge_expired(&state.db).await?;
     Ok(report)
 }
 
@@ -66,12 +64,8 @@ pub fn spawn(state: AppState) {
         loop {
             ticker.tick().await;
             match run_once(&state, grace).await {
-                Ok(r) if r.blobs_deleted > 0 || r.device_codes_purged > 0 => {
-                    tracing::info!(
-                        blobs_deleted = r.blobs_deleted,
-                        device_codes_purged = r.device_codes_purged,
-                        "gc completed"
-                    );
+                Ok(r) if r.blobs_deleted > 0 => {
+                    tracing::info!(blobs_deleted = r.blobs_deleted, "gc completed");
                 }
                 Ok(_) => {}
                 Err(e) => tracing::warn!(error = %format!("{e:#}"), "gc failed"),

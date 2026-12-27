@@ -1,7 +1,7 @@
 import {
   AtSign,
   ChevronDown,
-  KeyRound,
+  CircleUser,
   LayoutGrid,
   LogOut,
   Plus,
@@ -27,7 +27,7 @@ import type { Me } from '@/lib/types';
 import { useIsDevAuth } from '@/stores/server-info.store';
 import { ThemeRadioItems } from './ThemeMenu';
 
-/** Avatar button with navigation, theme and sign-out ("sign out everywhere" is on the Tokens page). */
+/** Avatar button with navigation, theme and sign-out ("sign out everywhere" is on the Account page). */
 export function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
   const devAuth = useIsDevAuth();
   const { signOut } = useSignOut();
@@ -100,9 +100,9 @@ export function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
             </DropdownMenuItem>
           )}
           <DropdownMenuItem asChild>
-            <Link to="/tokens">
-              <KeyRound />
-              Tokens
+            <Link to="/account">
+              <CircleUser />
+              Account
             </Link>
           </DropdownMenuItem>
           <DropdownMenuItem asChild>

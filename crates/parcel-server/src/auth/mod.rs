@@ -1,13 +1,11 @@
 //! Request authentication.
 //!
-//! Four ways in, one result ([`AuthUser`]):
+//! Three ways in, one result ([`AuthUser`]):
 //!
 //! * a web session cookie, issued by a sign-in's callback (see [`provider`]
 //!   and [`cookie`]) — the web app;
-//! * a parcel API token (`pcl_…`) — an older CLI that signed in through
-//!   parcel's own device flow, and scripts that send one;
 //! * an access token a sign-in provider issued to the command line's client
-//!   there (see [`bearer`]) — a CLI that signed in at the provider;
+//!   there (see [`bearer`]) — the CLI;
 //! * under `AUTH_MODE=dev`, no credential at all — a fixed local user.
 //!
 //! [`MaybeAuthUser`] is the optional form for routes that also serve public
@@ -17,8 +15,10 @@
 //!
 //! A command line's access token lasts minutes and may be read-only
 //! ([`AuthVia::Cli`]). It must not make anything that outlives it or can do
-//! more: no API token, no approved device login, and a page link only for as
-//! long, and as much, as the token itself.
+//! more: a page link is good only for as long, and as much, as the token itself.
+//!
+//! The API tokens parcel once made itself (`pcl_…`) are a 401 that says to
+//! update the command line ([`too_old`]).
 
 pub mod bearer;
 pub mod cookie;
@@ -28,25 +28,34 @@ pub mod provider;
 use std::sync::LazyLock;
 
 use axum::extract::FromRequestParts;
-use axum::http::header::{AUTHORIZATION, ORIGIN, USER_AGENT};
+use axum::http::header::{AUTHORIZATION, ORIGIN};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use parcel_types::{ErrorBody, ErrorDetail};
-use stridelabs_auth::{bearer_token, AppName, PatFormat};
+use stridelabs_auth::{bearer_token, AppName};
 use time::OffsetDateTime;
-use uuid::Uuid;
 
 use crate::config::AuthMode;
-use crate::db::{tokens, users, users::User};
+use crate::db::{users, users::User};
 use crate::error::AppError;
 use crate::state::AppState;
 
-/// Parcel's API-token format: `pcl_` + 32 alphanumerics; `pcl_` + 8 is the
-/// non-secret display prefix.
-pub static TOKEN_FORMAT: LazyLock<PatFormat> =
-    LazyLock::new(|| PatFormat::new("pcl_").expect("`pcl_` is a valid token prefix"));
+/// How the API tokens began that parcel made for its command line before 0.3.
+/// They are only recognized, to say what to do.
+const OLD_TOKEN_PREFIX: &str = "pcl_";
+
+/// The answer to a command line from before 0.3. It prints the message as it
+/// is, and turns nothing but a 401 into exit 3 ("not signed in"); without the
+/// words "sign in" it would add a hint of its own.
+pub(crate) fn too_old() -> AppError {
+    AppError::Unauthorized(
+        "this parcel is too old to sign in to this server: update it (brew, apt or pacman), then \
+         run parcel login to sign in again (and unset PARCEL_TOKEN if you set it)"
+            .into(),
+    )
+}
 
 /// Parcel's name in the `User-Agent` of the key fetches stridelabs-auth makes
 /// at a provider (for sign-in and for `/mcp`), so the provider's log shows which app
@@ -64,8 +73,6 @@ pub const SCOPE_WRITE: &str = "parcel:write";
 pub enum AuthVia {
     /// A web session cookie.
     Session,
-    /// The id of the `api_tokens` row used.
-    Token(Uuid),
     /// An MCP access token from the MCP provider (only on `/mcp`).
     Mcp,
     /// A command line's access token from a sign-in provider.
@@ -97,19 +104,6 @@ impl AuthUser {
         match self.via {
             AuthVia::Cli { expires_at, .. } => Some(expires_at),
             _ => None,
-        }
-    }
-
-    /// Refuse a command line's token where a credential that outlives it, and
-    /// that the provider can't end, would be made.
-    pub fn may_make_tokens(&self) -> Result<(), AppError> {
-        match self.via {
-            AuthVia::Cli { .. } => Err(AppError::Forbidden(
-                "a command-line sign-in can't create API tokens: sign in to Parcel on the web \
-                 to do this"
-                    .into(),
-            )),
-            _ => Ok(()),
         }
     }
 }
@@ -195,14 +189,14 @@ async fn authenticate(parts: &Parts, state: &AppState) -> Result<Option<AuthUser
     let dev = state.config.auth_mode == AuthMode::Dev;
     if parts.headers.contains_key(AUTHORIZATION) {
         let raw = bearer_token(parts).map_err(AppError::from)?;
-        if TOKEN_FORMAT.has_prefix(raw) {
-            let agent = user_agent(&parts.headers);
-            return Ok(Some(token_user(state, raw, &agent).await?));
-        }
         if dev {
-            // The dev bypass treats any other bearer as the dev user,
-            // matching the header-less case.
+            // The dev bypass treats any bearer as the dev user, matching the
+            // header-less case.
             return Ok(Some(dev_user(state).await?));
+        }
+        if raw.starts_with(OLD_TOKEN_PREFIX) {
+            tracing::info!(reason = "an old API token", "access token refused");
+            return Err(too_old().into());
         }
         return Ok(Some(bearer::cli_user(state, raw, &parts.method).await?));
     }
@@ -281,68 +275,6 @@ async fn check_session(state: &AppState, raw: &str) -> Result<AuthUser, SessionP
         user,
         via: AuthVia::Session,
         provider: Some(session.provider),
-    })
-}
-
-/// The caller's `User-Agent` for a log line: printable ASCII, cut short.
-pub(crate) fn user_agent(headers: &HeaderMap) -> String {
-    let raw = headers.get(USER_AGENT).map_or(&b""[..], |v| v.as_bytes());
-    raw.iter()
-        .take(200)
-        .map(|b| match b {
-            b' '..=b'~' => char::from(*b),
-            _ => '?',
-        })
-        .collect()
-}
-
-/// `user_agent` ([`user_agent`]) is for the log alone.
-pub(crate) async fn token_user(
-    state: &AppState,
-    raw: &str,
-    user_agent: &str,
-) -> Result<AuthUser, AppError> {
-    let hash = stridelabs_auth::pat::hash(raw);
-    let invalid = || AppError::Unauthorized("invalid, revoked or expired token".into());
-    let token = tokens::find_active_by_hash(&state.db, &hash)
-        .await
-        .map_err(AppError::Internal)?
-        .ok_or_else(invalid)?;
-    let user = users::find_by_id(&state.db, token.user_id)
-        .await
-        .map_err(AppError::Internal)?
-        .filter(|u| u.disabled_at.is_none())
-        .ok_or_else(invalid)?;
-    // A token outlives its owner's account at the provider; requiring a
-    // recent web sign-in is what lets offboarding there reach it.
-    if let Some(max_age) = state.config.token_login_max_age {
-        let age = OffsetDateTime::now_utc() - user.last_login_at;
-        if state.config.auth_mode != AuthMode::Dev && age > max_age {
-            return Err(AppError::Unauthorized(format!(
-                "this token is paused: sign in to Parcel on the web ({}) to keep using it \
-                 (tokens need a web sign-in at least every {} days)",
-                state.config.app_origin_str(),
-                max_age.as_secs() / 86400
-            )));
-        }
-    }
-
-    // Who still has one, before these tokens stop being accepted.
-    tracing::info!(token = %token.id, user_agent, "old token used");
-
-    // Last-used is informational; keep it off the request path.
-    let db = state.db.clone();
-    let token_id = token.id;
-    tokio::spawn(async move {
-        if let Err(e) = tokens::touch_last_used(&db, token_id).await {
-            tracing::debug!(error = %e, "failed to stamp token last_used_at");
-        }
-    });
-
-    Ok(AuthUser {
-        user,
-        via: AuthVia::Token(token.id),
-        provider: None,
     })
 }
 

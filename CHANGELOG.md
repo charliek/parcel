@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased
+
+**Upgrading a server to the release without `pcl_` tokens:** it takes none of the
+API tokens Parcel made itself, and `parcel` before 0.3 can't sign in to it: it says to
+update and stops with exit 3. `parcel` 0.3 with such a token in `PARCEL_TOKEN` says to
+unset it, with exit 3 too. Any other program that sends one gets a 401, and a connector
+that sent one to `/mcp` has to sign in. Before you deploy it:
+
+- Run v2026.12.27, which has command-line sign-in, with `AUTH_<ID>_CLI_CLIENT_ID`
+  and `AUTH_<ID>_CLI_AUDIENCE` set for each provider. The people of a provider
+  without them have no command line afterwards. If no provider has them, the server
+  warns as it starts.
+- Have everybody update the command line and run `parcel login`, and take `pcl_`
+  tokens out of `PARCEL_TOKEN`. `deploy/README.md` says how to find who still uses
+  one.
+
+`PARCEL_TOKEN_LOGIN_MAX_AGE_DAYS` is gone; one still set is ignored. There is no
+migration: the tables of the old tokens and logins stay for now, unused. To go back,
+deploy the release before again, and the old tokens work as they did (not once slauth
+signs with ML-DSA-44, below).
+
+### Removed
+- Parcel's own API tokens (`pcl_…`) and device login: the `/api/v1/tokens` and
+  `/api/v1/cli/device/…` routes, and such a token as a credential at the API and at
+  `/mcp`. `POST /api/v1/cli/device` stays, deprecated, and always answers 401 with
+  advice to update. What other entries say about using, revoking or logging these
+  tokens is about servers from before this.
+- The web app's Tokens page, now the Account page (`/account`): who is signed in, and
+  "Sign out everywhere". The device approval page is gone too; old links to it and to
+  `/tokens` go to `/cli` and `/account`.
+- The post-deploy smoke's check of a `pcl_` token (`pat.me`). A `token` left in
+  `smoke-users.toml` is unused.
+
+### Added
+- slauth's access tokens may be signed with ML-DSA-44 as well as RS256, at the API
+  and at `/mcp`. slauth must not switch before this release is deployed, nor
+  Parcel go back past it afterwards (`deploy/README.md`).
+
+### Changes
+- `parcel login`: Ctrl-C while it waits for a browser, a short code or an address, at
+  "Use this account?" or while the server is asked stops it with exit 3. As after "n",
+  the new sign-in is ended at the provider where that ends no other, and the login says
+  so if it lives on. Ctrl-C once more, after a second, ends the command at once, with
+  exit 130. When the provider's answer with the tokens is lost, or the password was
+  given too long ago, the login says so and stops with exit 3 too.
+- A `PARCEL_TOKEN` that can't be a token, with a space or a line break inside it, is
+  refused with exit 3 before anything is sent.
+
+### Maintenance
+- stridelabs-rust v0.15.0, which has the ML-DSA-44 check.
+
 ## v2026.12.27
 
 ### Rollout notes
