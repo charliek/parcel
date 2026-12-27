@@ -218,13 +218,14 @@ const OUR_ORIGINS: [&str; 2] = ["PARCEL_APP_ORIGIN", "PARCEL_CONTENT_ORIGIN"];
 
 /// The two origins as a script sets them: `NAME="…${port}"` in a shell's,
 /// `"NAME": f"…{port}"` in Python's, or there the name of a variable that has
-/// such a string. The port is filled in, as each run takes a free one.
+/// such a string. The port is filled in, as each run takes a free one. A line
+/// that is a comment sets nothing.
 fn script_origins(text: &str) -> HashMap<String, String> {
+    let lines = || text.lines().map(str::trim).filter(|l| !l.starts_with('#'));
     let quoted = |s: &str| Some(s.split('"').nth(1)?.to_string());
     let mut env = HashMap::new();
     for name in OUR_ORIGINS {
-        let set: Vec<&str> = text
-            .lines()
+        let set: Vec<&str> = lines()
             .filter_map(|line| line.split_once(name).map(|(_, rest)| rest))
             .filter_map(|rest| rest.strip_prefix('=').or_else(|| rest.strip_prefix("\": ")))
             .collect();
@@ -233,7 +234,7 @@ fn script_origins(text: &str) -> HashMap<String, String> {
         let Some(value) = set.first() else { continue };
         let value = quoted(value).or_else(|| {
             let variable = format!("{} = ", value.trim_end_matches(','));
-            let line = text.lines().find(|l| l.trim().starts_with(&variable))?;
+            let line = lines().find(|l| l.starts_with(&variable))?;
             quoted(line)
         });
         if let Some(value) = value {
@@ -244,12 +245,16 @@ fn script_origins(text: &str) -> HashMap<String, String> {
     env
 }
 
+/// Which of the two `env` doesn't set: a blank one is unset, for the server.
+fn unset(env: &HashMap<String, String>) -> Vec<&'static str> {
+    let set = |name: &&str| env.get(*name).is_some_and(|v| !v.trim().is_empty());
+    OUR_ORIGINS.into_iter().filter(|name| !set(name)).collect()
+}
+
 /// What the server makes of the two in `env`, which has to have both: one that
 /// is missing would load too, as the default.
 fn our_origins(source: &str, env: &HashMap<String, String>) -> [String; 2] {
-    for name in OUR_ORIGINS {
-        assert!(env.contains_key(name), "{source}: no {name} was found");
-    }
+    assert_eq!(unset(env), [""; 0], "{source} doesn't set these");
     let config =
         Config::from_lookup(|k| env.get(k).cloned()).unwrap_or_else(|e| panic!("{source}: {e}"));
     [config.app_origin_str(), config.content_origin_str()]
@@ -340,5 +345,19 @@ fn the_readers_read() {
         let found = OUR_ORIGINS.map(|name| env.get(name).map(String::as_str));
         assert_eq!(found, [Some("http://a:8106"), Some("http://b")], "{text}");
     }
-    assert!(script_origins("# PARCEL_APP_ORIGIN is needed\n").is_empty());
+    let commented = "  # PARCEL_APP_ORIGIN=\"http://a\" \\\n  PARCEL_CONTENT_ORIGIN=\"http://b\"\n";
+    assert_eq!(unset(&script_origins(commented)), ["PARCEL_APP_ORIGIN"]);
+    let commented = "# x = \"http://a\"\n  \"PARCEL_APP_ORIGIN\": x,\n  # \"PARCEL_CONTENT_ORIGIN\": \"http://b\",\n";
+    assert_eq!(unset(&script_origins(commented)), OUR_ORIGINS);
+    // Replaced, and the old one left as a comment.
+    let both = "#PARCEL_APP_ORIGIN=\"http://old\"\nPARCEL_APP_ORIGIN=\"http://a\"\n";
+    let both = script_origins(both);
+    assert_eq!(
+        both.get("PARCEL_APP_ORIGIN").map(String::as_str),
+        Some("http://a")
+    );
+    // An empty one counts as none, as it does for the server.
+    let example = dotenv("PARCEL_APP_ORIGIN=\nPARCEL_CONTENT_ORIGIN=\" \"  # later\n");
+    assert_eq!(example.len(), 2);
+    assert_eq!(unset(&example), OUR_ORIGINS);
 }
