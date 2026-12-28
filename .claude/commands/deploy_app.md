@@ -250,6 +250,13 @@ The convention: https://github.com/stridelabs-ai/slauth/blob/main/docs/smoke-con
   - The `parcel-migrate` Cloud Run job failing: read its logs with
     `gcloud logging read 'resource.type=cloud_run_job AND resource.labels.job_name=parcel-migrate' --project projects-413401 --limit=50`.
     It uses the direct (non-pooled) Neon URL, `prod-parcel-database-url-direct`.
+    A failed job ends the deploy before the service is touched. The reason is the
+    line that begins `Error: running database migrations`, which has no severity, so
+    don't filter by one. `SQLSTATE 55P03` means that a migration gave up waiting for
+    a lock and changed nothing: deploy again. `53000` or `53100` means Neon's plan
+    limit: report it and wait for the owner. A line that names no migration can also
+    come from after the migration's commit, when only its duration was to be noted:
+    deploying again then finds it applied.
 - If the smoke's `health` checks fail after the workflow reports success, suggest
   `gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=parcel AND (severity>=ERROR OR jsonPayload.level="ERROR")' --project projects-413401 --limit=50` and inspect the latest revision.
   A 5xx's `response failed` line names no path: the `finished processing
