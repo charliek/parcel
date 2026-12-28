@@ -674,18 +674,24 @@ async fn dropping_them_gives_up_on_a_busy_users_table() {
     });
     // Counted from when it is seen to wait for `users`: before that it may
     // have waited its turn behind other tests' migrations.
-    let patience = Instant::now();
-    while !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
-                        AND mode = 'AccessExclusiveLock' AND relation = to_regclass('users'))",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap()
-    {
-        assert!(patience.elapsed() < Duration::from_secs(60), "never waited");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let waits = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_locks
+                 WHERE NOT granted AND mode = 'AccessExclusiveLock'
+                   AND relation = to_regclass('users')
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), waits)
+        .await
+        .expect("it comes to wait for `users`");
     let start = Instant::now();
     let refused = tokio::time::timeout(Duration::from_secs(20), job)
         .await
