@@ -3,7 +3,8 @@
     python3 -m unittest scripts/deploy_test.py
 
 deploy.sh runs for real against fake `gcloud` and `curl` commands that only
-record their arguments, so nothing here reaches Google Cloud.
+record their arguments (and fail the call that $FAIL_ON begins), so nothing here
+reaches Google Cloud.
 """
 
 import os
@@ -23,6 +24,9 @@ printf '%s\\n' "$(basename "$0") $*" >> "$FAKE_LOG"
 case "$*" in
   *"images describe"*) echo sha256:feed ;;
   "run services replace "*) cp "$4" "$FAKE_LOG.service.yaml" ;;
+esac
+case "$*" in
+  "${FAIL_ON:-nothing fails}"*) exit 1 ;;
 esac
 """
 
@@ -95,7 +99,7 @@ class DeployTest(unittest.TestCase):
         env = dict(re.findall(r"(?m)^ +(\w+): \$\{\{ inputs\.(\w+) \}\}$", step))
         return script, env
 
-    def run_workflow_step(self, tag):
+    def run_workflow_step(self, tag, **more):
         """Run the step as Actions does: expressions in `run` are pasted in first."""
         inputs = {"environment": "production", "image_tag": tag}
         script, env = self.workflow_step()
@@ -105,6 +109,7 @@ class DeployTest(unittest.TestCase):
         return self.run_in_tmp(
             ["bash", "-e", "-c", script],
             **{var: inputs[name] for var, name in env.items()},
+            **more,
         )
 
     def test_a_release_tag_deploys(self):
@@ -120,6 +125,41 @@ class DeployTest(unittest.TestCase):
                     self.assertEqual(ran.returncode, 0, ran.stderr)
                     self.assertIn(f"/stridelabs/parcel:{tag} ", self.calls())
                     self.assertIn("gcloud run services replace", self.calls())
+
+    def test_a_failed_migrate_job_ends_the_deploy_before_the_service(self):
+        """The serving revision then goes on, on a database the job may have
+        changed or not: the script has to wait for the job, and to stop."""
+        before = [
+            "gcloud artifacts docker images describe ",
+            "gcloud run jobs replace ",
+            "gcloud run jobs execute parcel-migrate ",
+        ]
+        service = [
+            "gcloud run services replace ",
+            "gcloud run services add-iam-policy-binding parcel ",
+            "curl ",
+            "curl ",
+        ]
+        script = [str(ROOT / "deploy/deploy.sh"), "production", TAG]
+        for fail_on, expected in (
+            ("", before + service),
+            ("run jobs replace", before[:2]),
+            ("run jobs execute", before),
+        ):
+            for how in ("script", "workflow"):
+                with self.subTest(fail_on=fail_on, how=how):
+                    self.log.unlink(missing_ok=True)
+                    if how == "script":
+                        ran = self.run_in_tmp(script, FAIL_ON=fail_on)
+                    else:
+                        ran = self.run_workflow_step(TAG, FAIL_ON=fail_on)
+                    calls = self.calls().splitlines()
+                    self.assertEqual(len(calls), len(expected), calls)
+                    for call, start in zip(calls, expected):
+                        self.assertTrue(call.startswith(start), calls)
+                        if start == before[2]:
+                            self.assertIn("--wait", call.split())
+                    self.assertEqual(ran.returncode == 0, not fail_on, ran.stderr)
 
     def test_the_slauth_client_key_is_a_numbered_secret_version(self):
         for name, prefix in (("production", "prod"), ("staging", "staging")):
