@@ -99,8 +99,8 @@ visibility `private|public`, current version) → `parcel_versions` (immutable, 
 path, totals) → `version_files` (path → blob sha256, size, content type).
 `blobs` are content-addressed (`blobs/sha256/ab/<hash>`) and deduplicated across
 versions; unreferenced blobs are garbage-collected after a grace period.
-`api_tokens` and `device_authorizations` are left from the CLI's own tokens and
-device login: nothing reads or writes them, and a later migration drops them. v0.5 adds tags, archiving, full-text search,
+(The CLI's own tokens and device login had two tables more, `api_tokens` and
+`device_authorizations`; migration 0010 drops them.) v0.5 adds tags, archiving, full-text search,
 handles, slugs, version sources and page titles; see "Tags, slugs, archive and
 search (v0.5)".
 
@@ -1028,16 +1028,17 @@ configuration the query uses.
 ### The command line's sign-in at the provider (plan 004, 2026-12-27)
 
 `parcel login` moved from Parcel's own device flow and `pcl_` tokens to the
-sign-in provider. Three releases on 2026-12-27, in this order:
+sign-in provider. Three releases on 2026-12-27, in this order, and one after them:
 
 | Release | What it brought | Revision |
 |---|---|---|
 | Server `v2026.12.27` (#57) | takes a command line's access tokens from the provider, and `pcl_` tokens still | `parcel-00015-q5x` |
 | Command line `v0.3.0` (#57, #58) | signs in at the provider; an API token an older one saved is not used | none: GitHub, Homebrew, apt |
 | Server `v2026.12.27.2` (#58) | takes no `pcl_` token: their routes, device login and the Tokens page are gone. Also takes slauth's access tokens signed with ML-DSA-44 | `parcel-00016-hvb` |
+| Server, the release after it | migration 0010 drops the tables of the old tokens and logins, for good | see CHANGELOG.md |
 
-The two tables of the old tokens and logins are still there, unused. The way back,
-how long it holds, and what slauth has to wait for: `deploy/README.md`, "Going back".
+The way back, how long it holds, and what slauth has to wait for: `deploy/README.md`,
+"Going back".
 
 | Check | Result |
 |---|---|
@@ -1050,13 +1051,14 @@ how long it holds, and what slauth has to wait for: `deploy/README.md`, "Going b
 | Production, both server releases: the smoke's checks without a signed-in person | 8 of 8 passed |
 | Production, `v2026.12.27.2`: the released 0.2.2 with a made-up token | told to update, exit 3 |
 | Production, `v2026.12.27.2`: `parcel login` of 0.3.0 by a person, with a short code approved in a phone's browser (2026-12-28, 01:25 UTC) | slauth issued the token and `/api/v1/me` answered 200; no refusal or error in either log |
+| Production, `v2026.12.27.2`, the same login an hour later: its first renewal, then `whoami`, `list`, `publish`, a second version, `cat` and `delete` (2026-12-28, 02:21 UTC) | works; one refusal, of a made-up `pcl_` token |
+| Migration 0010, locally, on copies of a database that `v2026.12.27` had used (19 tokens, 5 logins) while `v2026.12.27.2` served it | both tables go, every other row and definition stays; with `users` busy it gives up after 5 seconds and changes nothing |
+| `v2026.12.27.2` on a database that has had 0010: its Rust suite, its functional suite with the unmodified programs, `gc` and `reindex` | 605 and 101 passed; works |
 
 **Not exercised,** as far as is recorded on 2026-12-28:
 
-- In production, anything after that first login: another command, a publish, the
-  renewal of the login, a second machine. The logs were read to 01:27 UTC, two minutes
-  after it. Nor the two other ways to sign in there, with a browser on the same machine
-  and by a pasted address.
+- In production, the two other ways to sign in, with a browser on the same machine and
+  by a pasted address; `parcel logout`; and the renewal of a login on a second machine.
 - The smoke's signed-in checks (`signin.*`, mcp, write), in production or anywhere
   but against the kit's stand-ins: there is no smoke user yet. `/mcp` has answered
   requests with a connector's token since the second deploy, which doesn't show that

@@ -2,12 +2,15 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use parcel_server::db::parcels::{self, ListFilter, SearchMode};
 use parcel_server::state::AppState;
 use parcel_server::storage::{blob_key, BlobStore, MemoryBlobStore};
 use parcel_types::{ArchivedFilter, ListScope};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool};
 
 const BEFORE_0005: [&str; 4] = [
@@ -27,6 +30,9 @@ const AFTER_0006: [(&str, &str); 3] = [
     (PAGE_TITLES, "0008"),
     (SEARCH_VEC_GUARD, "0009"),
 ];
+
+/// What the server runs (`db::migrate`), to stop before the newest.
+static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 async fn apply(pool: &PgPool, sql: &str) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
@@ -558,4 +564,157 @@ async fn the_search_vector_guard_meets_existing_parcels_and_old_revisions() {
         apply(&pool, sql).await.unwrap();
     }
     assert!(is_sentinel().await, "no text to clear: nothing changed");
+}
+
+/// A schema as v2026.12.27.2 leaves it, ledger included, with a user who has
+/// an old API token and an approved old login besides what stays.
+async fn schema_before_0010() -> PgPool {
+    let pool = common::schema_pool().await;
+    MIGRATIONS.run_to(9, &pool).await.expect("through 0009");
+    let (owner, _) = legacy_parcel(&pool, &MemoryBlobStore::default()).await;
+    for sql in [
+        format!(
+            "INSERT INTO user_identities (provider, subject, user_id, email)
+             VALUES ('slauth', 'subject', '{owner}', 'legacy@example.com')"
+        ),
+        format!(
+            "INSERT INTO api_tokens (user_id, name, token_hash, prefix_display, created_via)
+             VALUES ('{owner}', 'laptop', 'token-hash', 'pcl_abcd', 'device')"
+        ),
+        format!(
+            "INSERT INTO device_authorizations
+                 (device_code_hash, user_code, client_name, status, user_id, interval_secs, expires_at)
+             VALUES ('code-hash', 'ABCD-EFGH', 'laptop', 'approved', '{owner}', 5, now())"
+        ),
+    ] {
+        apply(&pool, &sql).await.expect("a row of the old tables");
+    }
+    pool
+}
+
+/// Every table with all its rows, as text, but for the ledger's.
+async fn contents(pool: &PgPool) -> BTreeMap<String, String> {
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT tablename::text FROM pg_tables
+         WHERE schemaname = current_schema() AND tablename <> '_sqlx_migrations'",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let mut contents = BTreeMap::new();
+    for table in tables {
+        let rows: String = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT coalesce(string_agg(t::text, E'\n' ORDER BY t::text), '') FROM {table} t"
+        )))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        contents.insert(table, rows);
+    }
+    contents
+}
+
+async fn newest_applied(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+const OLD_TABLES: [&str; 2] = ["api_tokens", "device_authorizations"];
+
+/// 0010 takes the two tables with their rows, and nothing else.
+#[tokio::test]
+async fn dropping_the_old_token_tables_leaves_everything_else() {
+    let pool = schema_before_0010().await;
+    let mut expected = contents(&pool).await;
+    for table in ["users", "user_identities", "parcels", "version_files"] {
+        assert!(!expected[table].is_empty(), "{table} has a row to lose");
+    }
+    for table in OLD_TABLES {
+        let rows = expected.remove(table).expect("it is there before 0010");
+        assert!(!rows.is_empty(), "{table} isn't empty");
+    }
+
+    parcel_server::db::migrate(&pool).await.expect("0010");
+
+    assert_eq!(contents(&pool).await, expected);
+    assert!(newest_applied(&pool).await >= 10);
+}
+
+/// One run of the migrate job: a connection of its own, closed afterwards as
+/// the job's is when it exits. sqlx keeps its advisory lock when a migration
+/// fails, so on a connection that lives on, the next run would wait for ever.
+async fn migrate_job(pool: &PgPool) -> anyhow::Result<()> {
+    let job = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    let result = parcel_server::db::migrate(&job).await;
+    job.close().await;
+    result
+}
+
+/// 0010 needs `users` to itself. When something keeps reading it, the
+/// migration gives up after about 5 seconds, as an error the job's log can
+/// name, and has changed nothing; run again, it goes through.
+#[tokio::test]
+async fn dropping_them_gives_up_on_a_busy_users_table() {
+    let pool = schema_before_0010().await;
+    let before = contents(&pool).await;
+    let mut reader = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+
+    let job = tokio::spawn({
+        let pool = pool.clone();
+        async move { migrate_job(&pool).await }
+    });
+    // Counted from when it is seen to wait for `users`: before that it may
+    // have waited its turn behind other tests' migrations.
+    let waits = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_locks
+                 WHERE NOT granted AND mode = 'AccessExclusiveLock'
+                   AND relation = to_regclass('users')
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), waits)
+        .await
+        .expect("it comes to wait for `users`");
+    let start = Instant::now();
+    let refused = tokio::time::timeout(Duration::from_secs(20), job)
+        .await
+        .expect("it doesn't wait for the reader")
+        .unwrap()
+        .expect_err("the reader is still there");
+    let waited = start.elapsed();
+
+    let message = format!("{refused:#}");
+    assert!(
+        message.contains("migration 10: ") && message.contains("55P03"),
+        "{message}"
+    );
+    assert!(waited >= Duration::from_secs(3), "{waited:?}");
+    assert_eq!(contents(&pool).await, before);
+    assert_eq!(newest_applied(&pool).await, 9);
+
+    reader.rollback().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), migrate_job(&pool))
+        .await
+        .expect("nothing is left to wait for")
+        .expect("run again");
+    for table in OLD_TABLES {
+        assert!(!contents(&pool).await.contains_key(table), "{table}");
+    }
 }
