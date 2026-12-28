@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2026.12.27.3
 
 ### Rollout notes
 - **This can't be undone.** Migration 0010 drops the two tables of Parcel's own API
