@@ -22,11 +22,11 @@ TAG = "v2026.12.22"
 FAKE = """#!/bin/sh
 printf '%s\\n' "$(basename "$0") $*" >> "$FAKE_LOG"
 case "$*" in
-  *"images describe"*) echo sha256:feed ;;
-  "run services replace "*) cp "$4" "$FAKE_LOG.service.yaml" ;;
+  "${FAIL_ON:-nothing fails}"*) exit 1 ;;
 esac
 case "$*" in
-  "${FAIL_ON:-nothing fails}"*) exit 1 ;;
+  *"images describe"*) echo sha256:feed ;;
+  "run services replace "*) cp "$4" "$FAKE_LOG.service.yaml" ;;
 esac
 """
 
