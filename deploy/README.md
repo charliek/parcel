@@ -250,15 +250,20 @@ tables are still there ("Going back", next).
 **Production's way back from `v2026.12.27.2`** is `parcel-00015-q5x`
 (`v2026.12.27`), and no further: older releases refuse the logins of 0.3.0. There
 0.3.0 goes on working, and an old command line works again with its `pcl_` token,
-unless that was revoked or has expired; on a machine where 0.3.0 has signed in, it
-needs its own `parcel login` first. It holds until the first of these:
+unless that was revoked or has expired, or its owner is disabled. An owner who hasn't
+signed in on the web for 30 days has to do that first. On a machine where 0.3.0 has
+signed in, the old one needs its own `parcel login` first. The way back holds until
+the first of these:
 
 - **slauth signs Parcel's tokens with ML-DSA-44,** which `v2026.12.27` can't read
   (next section says how to undo that first);
 - **a release drops the tables** of the old tokens and logins. That can't be undone,
   and a `pcl_` token at `v2026.12.27` is then a server error;
-- the version of slauth's client key which that revision uses is disabled
-  ([rotation](#rotating-the-slauth-client-key), step 5).
+- **the key that revision signs its code exchange with goes:** slauth removes the
+  public half, or the secret's version is disabled
+  ([rotation](#rotating-the-slauth-client-key), step 5);
+- **the revision itself is deleted** at Cloud Run. Deploying its tag again is not the
+  same ([Rollback](#rollback)).
 
 No deployment record names this revision, so name it by hand. After a later deploy,
 going back to it also undoes what that deploy brought. When only the command line is

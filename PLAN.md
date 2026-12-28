@@ -1050,19 +1050,20 @@ how long it holds, and what slauth has to wait for: `deploy/README.md`, "Going b
 | Production, both server releases: the smoke's checks without a signed-in person | 8 of 8 passed |
 | Production, `v2026.12.27.2`: the released 0.2.2 with a made-up token | told to update, exit 3 |
 
-**Not exercised** when this was written (2026-12-28, 01:15 UTC):
+**Not exercised,** as far as is recorded on 2026-12-28:
 
-- `parcel login` against production, and the renewal of such a login. Nobody had
-  tried one by 2026-12-27, 23:47 UTC.
+- `parcel login` against production, and the renewal of such a login. Production's
+  log had none by 2026-12-27, 23:47 UTC.
 - The smoke's signed-in checks (`signin.*`, mcp, write), in production or anywhere
   but against the kit's stand-ins: there is no smoke user yet. `/mcp` has answered
   requests with a connector's token since the second deploy, which doesn't show that
   each tool works.
-- Going back in production. It is a traffic move, tried only locally, as above.
+- Going back in production. Locally the two builds were swapped, as above; the
+  traffic move at Cloud Run has not been rehearsed.
 - An access token signed with ML-DSA-44 from a real slauth, and Cloud Run with its
   4 KiB request header. The tests sign their own.
 - Okta for the command line.
-- On macOS, by a person: CI runs the tests there, but nobody has signed in on one.
+- A sign-in by a person on macOS: CI runs the command line's tests there.
 
 Deviations from the original brief, by design:
 - CLI auth was a device flow + app-local `pcl_` tokens rather than slauth PATs or
