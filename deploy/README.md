@@ -207,6 +207,9 @@ The server release after that ends `pcl_` tokens (below).
 
 ### The release that ends `pcl_` tokens
 
+It is `v2026.12.27.2`, in production since 2026-12-27. There it went out by the
+owner's decision without waiting for the steps below; they are for any other server.
+
 It takes no `pcl_` token any more, so deploying it ends every one of them. An older
 command line is told to update, and a new one with such a token in `PARCEL_TOKEN` to
 unset it (both exit 3); any other program that sends one gets a 401. A `pcl_`
@@ -239,10 +242,29 @@ deploy, in this order:
 A provider without a command-line client leaves its people with no command line;
 with no such provider at all, the server says so in a warning as it starts.
 
-Rolling back to the release before brings the old tokens back, since their
-tables are still there.
+Rolling back to the release before brings the old tokens back, while their
+tables are still there ("Going back", next).
 
 ### Going back
+
+**Production's way back from `v2026.12.27.2`** is `parcel-00015-q5x`
+(`v2026.12.27`), and no further: older releases refuse the logins of 0.3.0. There
+0.3.0 goes on working, and an old command line works again with its `pcl_` token,
+unless that was revoked or has expired; on a machine where 0.3.0 has signed in, it
+needs its own `parcel login` first. It holds until the first of these:
+
+- **slauth signs Parcel's tokens with ML-DSA-44,** which `v2026.12.27` can't read
+  (next section says how to undo that first);
+- **a release drops the tables** of the old tokens and logins. That can't be undone,
+  and a `pcl_` token at `v2026.12.27` is then a server error;
+- the version of slauth's client key which that revision uses is disabled
+  ([rotation](#rotating-the-slauth-client-key), step 5).
+
+No deployment record names this revision, so name it by hand. After a later deploy,
+going back to it also undoes what that deploy brought. When only the command line is
+at fault, a fixed 0.3.1 is the way, not this.
+
+In general:
 
 - **The server:** move traffic to the previous revision ([Rollback](#rollback)).
   Web sessions keep working. If that release is from before the command-line
@@ -258,11 +280,13 @@ tables are still there.
 ### ML-DSA-44 access tokens from slauth
 
 slauth can sign its access tokens with ML-DSA-44, a post-quantum signature, in the
-place of RS256. Parcel takes both kinds, at the API and at `/mcp`, from the
-release whose CHANGELOG entry says so; there is no setting. So:
+place of RS256. Parcel takes both kinds, at the API and at `/mcp`, from
+`v2026.12.27.2` on; there is no setting. So:
 
 - slauth must not switch Parcel's tokens to ML-DSA-44 before that release is in
-  production;
+  production **and has settled**: people have signed in with the new command line
+  there, their logins have been renewed, and nobody needs the way back to
+  `v2026.12.27` any more. As of 2026-12-28 it is in production and has not settled;
 - once it has, Parcel must not go back to a release before it, which would refuse
   the command lines and MCP connections. First slauth has to switch back, for the
   API and for `/mcp`, and then the last ML-DSA-44 token has to run out: wait an
@@ -284,7 +308,7 @@ this key in place and deployed, then slauth's release. From then on, no
 rollback may go to a revision without the key.
 
 Production's secret and binding exist, and `cloud-run-service.yaml` names the
-secret: the next deploy starts signing. It reads the numbered version that
+secret: Parcel has signed since `v2026.12.25`. It reads the numbered version that
 `SLAUTH_CLIENT_KEY_VERSION` gives in `deploy/env.<environment>`, never `latest`.
 Production's is version 1, whose public JWK has the `kid`
 `AA11QEQAItby-9mQDvuVpvpVq9RjaxtkFEyllGqA90Q`. Staging has no secret, and needs
