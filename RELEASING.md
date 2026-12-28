@@ -38,7 +38,7 @@ container image is deployed separately (see `deploy/`).
 
 ## TL;DR
 
-    /release-workflows:release vX.Y.Z      # latest: v0.2.0 (2026-10-25)
+    /release-workflows:release vX.Y.Z      # latest: v0.3.0 (2026-12-27)
 
 Everything after that is automatic.
 

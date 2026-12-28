@@ -1025,6 +1025,49 @@ trigger must list `current_version` (an `UPDATE OF` trigger doesn't see
 columns another trigger sets), and tags are indexed with the `english`
 configuration the query uses.
 
+### The command line's sign-in at the provider (plan 004, 2026-12-27)
+
+`parcel login` moved from Parcel's own device flow and `pcl_` tokens to the
+sign-in provider. Three releases on 2026-12-27, in this order:
+
+| Release | What it brought | Revision |
+|---|---|---|
+| Server `v2026.12.27` (#57) | takes a command line's access tokens from the provider, and `pcl_` tokens still | `parcel-00015-q5x` |
+| Command line `v0.3.0` (#57, #58) | signs in at the provider; an API token an older one saved is not used | none: GitHub, Homebrew, apt |
+| Server `v2026.12.27.2` (#58) | takes no `pcl_` token: their routes, device login and the Tokens page are gone. Also takes slauth's access tokens signed with ML-DSA-44 | `parcel-00016-hvb` |
+
+The two tables of the old tokens and logins are still there, unused. The way back,
+how long it holds, and what slauth has to wait for: `deploy/README.md`, "Going back".
+
+| Check | Result |
+|---|---|
+| `cargo test --workspace` (incl. the second `DATABASE_URL` pass) | 606 passed |
+| `pytest tests/functional` (incl. the released 0.2.2 and 0.2.3 being told to update) | 101 passed |
+| `bun test` / Playwright e2e on the production build | 229 / 135 passed |
+| 0.3.0's command line, before its version was raised, against a server built from what became `v2026.12.27` | 62 functional tests passed |
+| By hand, locally: a real slauth (browser, pasted address, short code, a renewal after 15 minutes, logout) and Keycloak 26.8.4 (short code, pasted address, renewal, logout) | works |
+| By hand, locally: the build without `pcl_` tokens, back to the one before, and forward again with both tables dropped | old logins stop, work again, and stop; new ones and web sessions go on throughout |
+| Production, both server releases: the smoke's checks without a signed-in person | 8 of 8 passed |
+| Production, `v2026.12.27.2`: the released 0.2.2 with a made-up token | told to update, exit 3 |
+| Production, `v2026.12.27.2`: `parcel login` of 0.3.0 by a person, with a short code approved in a phone's browser (2026-12-28, 01:25 UTC) | slauth issued the token and `/api/v1/me` answered 200; no refusal or error in either log |
+
+**Not exercised,** as far as is recorded on 2026-12-28:
+
+- In production, anything after that first login: another command, a publish, the
+  renewal of the login, a second machine. The logs were read to 01:27 UTC, two minutes
+  after it. Nor the two other ways to sign in there, with a browser on the same machine
+  and by a pasted address.
+- The smoke's signed-in checks (`signin.*`, mcp, write), in production or anywhere
+  but against the kit's stand-ins: there is no smoke user yet. `/mcp` has answered
+  requests with a connector's token since the second deploy, which doesn't show that
+  each tool works.
+- Going back in production. Locally the two builds were swapped, as above; the
+  traffic move at Cloud Run has not been rehearsed.
+- An access token signed with ML-DSA-44 from a real slauth, and Cloud Run with its
+  4 KiB request header. The tests sign their own.
+- Okta for the command line.
+- A sign-in by a person on macOS: CI runs the command line's tests there.
+
 Deviations from the original brief, by design:
 - CLI auth was a device flow + app-local `pcl_` tokens rather than slauth PATs or
   a loopback OAuth client; the CLI has since moved to a loopback client at the
