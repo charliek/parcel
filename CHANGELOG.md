@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Rollout notes
+- **This can't be undone.** Migration 0010 drops the two tables of Parcel's own API
+  tokens and device login, which the server stopped using in v2026.12.27.2. What is
+  lost is a record of dead tokens and logins: hashes, names and dates.
+- **It ends the way back to `v2026.12.27` (`parcel-00015-q5x`) for good,** and with it
+  the last way to make an old command line or a `pcl_` token work again.
+- The way back is to move traffic to `parcel-00016-hvb` (`v2026.12.27.2`), and no
+  further. That release has been run against a database without the tables. Going back
+  has never been rehearsed in production (deploy/README.md, "Going back").
+- Before deploying it anywhere, both the release that serves and the one it would go
+  back to have to be v2026.12.27.2 or later. An older server fails without the tables.
+- The migration needs the `users` table to itself for a moment. If it can't have it
+  within 5 seconds, it changes nothing, the migrate job fails with `SQLSTATE 55P03`, and
+  the deploy stops before the service is touched: run it again.
+- slauth may sign Parcel's tokens with ML-DSA-44 once this is in production
+  (deploy/README.md, "ML-DSA-44 access tokens from slauth").
+
+### Removed
+- The tables `api_tokens` and `device_authorizations`.
+
 ## v2026.12.27.2
 
 ### Rollout notes
