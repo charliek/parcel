@@ -1049,11 +1049,14 @@ how long it holds, and what slauth has to wait for: `deploy/README.md`, "Going b
 | By hand, locally: the build without `pcl_` tokens, back to the one before, and forward again with both tables dropped | old logins stop, work again, and stop; new ones and web sessions go on throughout |
 | Production, both server releases: the smoke's checks without a signed-in person | 8 of 8 passed |
 | Production, `v2026.12.27.2`: the released 0.2.2 with a made-up token | told to update, exit 3 |
+| Production, `v2026.12.27.2`: `parcel login` of 0.3.0 by a person, with a short code approved in a phone's browser (2026-12-28, 01:25 UTC) | slauth issued the token and `/api/v1/me` answered 200; no refusal or error in either log |
 
 **Not exercised,** as far as is recorded on 2026-12-28:
 
-- `parcel login` against production, and the renewal of such a login. Production's
-  log had none by 2026-12-27, 23:47 UTC.
+- In production, anything after that first login: another command, a publish, the
+  renewal of the login, a second machine. The logs were read to 01:27 UTC, two minutes
+  after it. Nor the two other ways to sign in there, with a browser on the same machine
+  and by a pasted address.
 - The smoke's signed-in checks (`signin.*`, mcp, write), in production or anywhere
   but against the kit's stand-ins: there is no smoke user yet. `/mcp` has answered
   requests with a connector's token since the second deploy, which doesn't show that
