@@ -259,8 +259,8 @@ the first of these:
   (next section says how to undo that first);
 - **a release drops the tables** of the old tokens and logins. That can't be undone,
   and a `pcl_` token at `v2026.12.27` is then a server error;
-- **the key that revision signs its code exchange with goes:** slauth removes the
-  public half, or the secret's version is disabled
+- **the key that revision signs its code exchange with goes:** slauth requires the
+  signature and no longer accepts the public half, or the secret's version is disabled
   ([rotation](#rotating-the-slauth-client-key), step 5);
 - **the revision itself is deleted** at Cloud Run. Deploying its tag again is not the
   same ([Rollback](#rollback)).
