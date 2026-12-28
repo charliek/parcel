@@ -14,8 +14,9 @@
 - Before deploying it anywhere, both the release that serves and the one it would go
   back to have to be v2026.12.27.2 or later. An older server fails without the tables.
 - The migration needs the `users` table to itself for a moment. If it can't have it
-  within 5 seconds, it changes nothing, the migrate job fails with `SQLSTATE 55P03`, and
-  the deploy stops before the service is touched: run it again.
+  within 5 seconds, it changes nothing, the migrate job fails with `while executing
+  migration 10: … SQLSTATE 55P03`, and the deploy stops before the service is touched:
+  run it again.
 - slauth may sign Parcel's tokens with ML-DSA-44 once this is in production
   (deploy/README.md, "ML-DSA-44 access tokens from slauth").
 

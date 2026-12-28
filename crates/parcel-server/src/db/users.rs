@@ -133,8 +133,7 @@ pub async fn sign_in(
     .await
     .db_context("stamping identity")?;
     // Keep a name the provider didn't send rather than blanking it.
-    // `last_login_at` is for a rollback: the release before pauses its API
-    // tokens by it.
+    // No code reads `last_login_at`; it is for an operator's own queries.
     let user = sqlx::query_as::<_, User>(AssertSqlSafe(format!(
         "UPDATE users SET email = $2, name = CASE WHEN $3 = '' THEN name ELSE $3 END,
                 last_login_at = now(), last_seen_at = now()

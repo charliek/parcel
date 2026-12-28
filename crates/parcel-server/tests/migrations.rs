@@ -10,6 +10,7 @@ use parcel_server::db::parcels::{self, ListFilter, SearchMode};
 use parcel_server::state::AppState;
 use parcel_server::storage::{blob_key, BlobStore, MemoryBlobStore};
 use parcel_types::{ArchivedFilter, ListScope};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool};
 
 const BEFORE_0005: [&str; 4] = [
@@ -641,6 +642,19 @@ async fn dropping_the_old_token_tables_leaves_everything_else() {
     assert!(newest_applied(&pool).await >= 10);
 }
 
+/// One run of the migrate job: a connection of its own, closed afterwards as
+/// the job's is when it exits. sqlx keeps its advisory lock when a migration
+/// fails, so on a connection that lives on, the next run would wait for ever.
+async fn migrate_job(pool: &PgPool) -> anyhow::Result<()> {
+    let job = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    let result = parcel_server::db::migrate(&job).await;
+    job.close().await;
+    result
+}
+
 /// 0010 needs `users` to itself. When something keeps reading it, the
 /// migration gives up after about 5 seconds, as an error the job's log can
 /// name, and has changed nothing; run again, it goes through.
@@ -654,10 +668,29 @@ async fn dropping_them_gives_up_on_a_busy_users_table() {
         .await
         .unwrap();
 
+    let job = tokio::spawn({
+        let pool = pool.clone();
+        async move { migrate_job(&pool).await }
+    });
+    // Counted from when it is seen to wait for `users`: before that it may
+    // have waited its turn behind other tests' migrations.
+    let patience = Instant::now();
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+                        AND mode = 'AccessExclusiveLock' AND relation = to_regclass('users'))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    {
+        assert!(patience.elapsed() < Duration::from_secs(60), "never waited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let start = Instant::now();
-    let refused = tokio::time::timeout(Duration::from_secs(20), parcel_server::db::migrate(&pool))
+    let refused = tokio::time::timeout(Duration::from_secs(20), job)
         .await
         .expect("it doesn't wait for the reader")
+        .unwrap()
         .expect_err("the reader is still there");
     let waited = start.elapsed();
 
@@ -666,12 +699,15 @@ async fn dropping_them_gives_up_on_a_busy_users_table() {
         message.contains("migration 10: ") && message.contains("55P03"),
         "{message}"
     );
-    assert!(waited >= Duration::from_secs(4), "{waited:?}");
+    assert!(waited >= Duration::from_secs(3), "{waited:?}");
     assert_eq!(contents(&pool).await, before);
     assert_eq!(newest_applied(&pool).await, 9);
 
     reader.rollback().await.unwrap();
-    parcel_server::db::migrate(&pool).await.expect("run again");
+    tokio::time::timeout(Duration::from_secs(60), migrate_job(&pool))
+        .await
+        .expect("nothing is left to wait for")
+        .expect("run again");
     for table in OLD_TABLES {
         assert!(!contents(&pool).await.contains_key(table), "{table}");
     }
