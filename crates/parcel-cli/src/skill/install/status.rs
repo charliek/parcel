@@ -299,6 +299,10 @@ pub(super) fn tree_fingerprint(root: &Path) -> Result<Option<String>> {
             } else if !kind.is_file() {
                 return Ok(false);
             } else if path != MARKER && name != ".DS_Store" {
+                // No file that an install writes is near this large.
+                if entry.metadata()?.len() > 4 << 20 {
+                    return Ok(false);
+                }
                 let bytes = read_small(&entry.path(), false)
                     .with_context(|| format!("reading {}", entry.path().display()))?;
                 sums.insert(path, sha256(&bytes));
