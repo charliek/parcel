@@ -287,8 +287,9 @@ first, so concurrent publishes stay bounded as on the REST API.
   invalid_token` (re-authorize) only when the token itself is bad; when the
   check can't be made it is `503` (retry with the same token): the
   provider's JWKS unreachable or its cached set past its TTL (never served
-  stale), or a `kid` the cache has never seen inside its 30 s refetch floor
-  (possibly a key rotation not fetched yet; a retired key's `kid` is a 401).
+  stale), a published key that can't verify (asked for again after 30 s at the
+  soonest), or a `kid` the cache has never seen inside that same 30 s refetch
+  floor (possibly a key rotation not fetched yet; a retired key's `kid` is a 401).
 - **Who the caller is.** A provider identity seen before is that user (its
   allowed domains re-checked against the token's email if the provider is
   trusted with emails, else the one stored for that identity; disabled users refused). Its first use signs
@@ -1035,7 +1036,7 @@ sign-in provider. Three releases on 2026-12-27, in this order, and one after the
 | Server `v2026.12.27` (#57) | takes a command line's access tokens from the provider, and `pcl_` tokens still | `parcel-00015-q5x` |
 | Command line `v0.3.0` (#57, #58) | signs in at the provider; an API token an older one saved is not used | none: GitHub, Homebrew, apt |
 | Server `v2026.12.27.2` (#58) | takes no `pcl_` token: their routes, device login and the Tokens page are gone. Also takes slauth's access tokens signed with ML-DSA-44 | `parcel-00016-hvb` |
-| Server, the release after it | migration 0010 drops the tables of the old tokens and logins, for good | see CHANGELOG.md |
+| Server `v2026.12.27.3` (#63) | migration 0010 drops the tables of the old tokens and logins, for good | `parcel-00017-t8k` |
 
 The way back, how long it holds, and what slauth has to wait for: `deploy/README.md`,
 "Going back".

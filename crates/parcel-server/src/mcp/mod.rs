@@ -106,8 +106,11 @@ pub fn router(state: &AppState) -> Option<Router<AppState>> {
     // `typ: at+jwt`) are accepted: an ID token for this resource is refused
     // as a bearer token. slauth types them so from v2026.12.15 (its plan
     // 032), which this makes the oldest slauth parcel can work with.
-    let keys =
-        JwksCache::new(mcp.jwks_url.as_str(), state.http.clone()).with_app_name(&auth::APP_NAME);
+    // A published key that can't verify is the provider's fault, as at the API
+    // (`auth::bearer`): a 503, and the keys are asked for again.
+    let keys = JwksCache::new(mcp.jwks_url.as_str(), state.http.clone())
+        .with_app_name(&auth::APP_NAME)
+        .report_unusable_keys(true);
     let provider = state
         .config
         .provider(&mcp.provider)
