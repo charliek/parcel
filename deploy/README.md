@@ -291,8 +291,9 @@ place of RS256. Parcel takes both kinds, at the API and at `/mcp`, from
 - slauth must not switch Parcel's tokens to ML-DSA-44 before that release is in
   production **and has settled**: people have signed in with the new command line
   there, their logins have been renewed, and nobody needs the way back to
-  `v2026.12.27` any more. The first two were seen on 2026-12-28, and the release with
-  migration 0010 ends that way back: once it is in production, slauth may switch;
+  `v2026.12.27` any more. All of that holds since `v2026.12.27.3`. It also waits for the
+  release after that one in production: before it, a published key that can't verify is
+  a 401 at `/mcp`, which sends every connector back through sign-in, and not a 503;
 - once it has, Parcel must not go back to a release before it, which would refuse
   the command lines and MCP connections. First slauth has to switch back, for the
   API and for `/mcp`, and then the last ML-DSA-44 token has to run out: wait an

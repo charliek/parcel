@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Rollout notes
+- Server only, no migration. The way back is to move traffic to `parcel-00017-t8k`
+  (`v2026.12.27.3`).
+- slauth should sign Parcel's tokens with ML-DSA-44 only once this is in production
+  (deploy/README.md, "ML-DSA-44 access tokens from slauth").
+
+### Fixed
+- `/mcp` answers 503, not 401, when the sign-in provider publishes a key that can't
+  verify, and asks for the keys again, as the API already did. A 401 would have sent
+  every connector back through sign-in for the provider's fault (#66).
+
+### Changed
+- The log says why `/mcp` refused a token before checking it: it is a command line's,
+  it names a command line that its issuer doesn't have, or it can't be read. What is
+  refused, and the answer, stay the same (#65).
+
 ## v2026.12.27.3
 
 ### Rollout notes

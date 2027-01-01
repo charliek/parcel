@@ -3,11 +3,14 @@
 
 mod common;
 
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use common::*;
 use parcel_server::config::{CliConfig, Config, McpConfig};
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use stridelabs_auth::test_support::{MlDsaTestKey, TestClaims, TestKey};
 use stridelabs_mcp::test_support::{access_token, AccessToken};
 use stridelabs_mcp::ProtectedResource;
@@ -17,7 +20,11 @@ use wiremock::{Mock, ResponseTemplate};
 const RESOURCE: &str = "https://parcel.test/mcp";
 
 async fn mcp_app(adjust: impl FnOnce(&mut Config)) -> TestApp {
-    TestApp::with_config(|c| {
+    mcp_app_over(migrated_pool().await, adjust).await
+}
+
+async fn mcp_app_over(pool: PgPool, adjust: impl FnOnce(&mut Config)) -> TestApp {
+    TestApp::over(pool, |c| {
         // The mock provider serves its keys at /jwks.json.
         let issuer = c.providers[0].issuer.clone();
         c.mcp = Some(McpConfig {
@@ -231,13 +238,7 @@ async fn only_tokens_typed_as_access_tokens_are_accepted() {
 /// here is good in every way but one.
 #[tokio::test(flavor = "current_thread")]
 async fn slauths_tokens_may_be_signed_either_way() {
-    let app = mcp_app(|c| {
-        with_command_lines(c);
-        c.providers[0].id = "slauth".into();
-        c.providers[0].trust_email = true;
-        c.mcp.as_mut().unwrap().provider = "slauth".into();
-    })
-    .await;
+    let app = mcp_app(as_slauth).await;
     publish_both_keys(&app.idp).await;
     let base = || connector_claims(&app, "sub-pq");
     let (ml_dsa, rsa) = (MlDsaTestKey::primary(), TestKey::primary());
@@ -296,6 +297,14 @@ async fn slauths_tokens_may_be_signed_either_way() {
         assert!(logs.contains(reason), "{what}: {logs}");
         assert!(!logs.contains(&token), "{what}: the token is logged");
     }
+}
+
+/// The test provider as slauth, which may sign with ML-DSA-44 too.
+fn as_slauth(config: &mut Config) {
+    with_command_lines(config);
+    config.providers[0].id = "slauth".into();
+    config.providers[0].trust_email = true;
+    config.mcp.as_mut().unwrap().provider = "slauth".into();
 }
 
 /// The configured id decides, whatever the token and the published keys say.
@@ -414,6 +423,141 @@ async fn an_empty_jwks_is_unavailable_not_invalid() {
         !challenge.is_some_and(|c| c.contains("invalid_token")),
         "a 503 asks for no new token"
     );
+}
+
+/// The two kinds of key slauth publishes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Rsa,
+    MlDsa,
+}
+
+impl Kind {
+    fn kid(self) -> &'static str {
+        match self {
+            Kind::Rsa => TestKey::primary().kid(),
+            Kind::MlDsa => MlDsaTestKey::primary().kid(),
+        }
+    }
+
+    fn mint(self, claims: &TestClaims) -> String {
+        match self {
+            Kind::Rsa => TestKey::primary().mint_with_typ(Some("at+jwt"), &claims.build()),
+            Kind::MlDsa => MlDsaTestKey::primary().mint(&claims.build()),
+        }
+    }
+
+    /// Signed with a key nobody published, under the published one's `kid`.
+    fn forge(self, claims: &TestClaims) -> String {
+        let claims = claims.build();
+        match self {
+            Kind::Rsa => {
+                TestKey::secondary().mint_with_kid_and_typ(self.kid(), Some("at+jwt"), &claims)
+            }
+            Kind::MlDsa => MlDsaTestKey::secondary().mint_with_kid(self.kid(), &claims),
+        }
+    }
+}
+
+/// Have `app`'s provider publish both keys, the one of `kind` with `member`
+/// changed to `value`, until [`publish_both_keys`] mends it.
+async fn publish_broken(app: &TestApp, kind: Kind, member: &str, value: &str) {
+    let keys = MlDsaTestKey::primary().jwks_json_with(TestKey::primary());
+    let mut keys: Value = serde_json::from_str(&keys).unwrap();
+    let key = keys["keys"].as_array_mut().unwrap().iter_mut();
+    let mut key = key.filter(|key| key["kid"] == kind.kid());
+    key.next().expect("a published key")[member] = json!(value);
+    Mock::given(method("GET"))
+        .and(path("/jwks.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(keys))
+        .with_priority(2)
+        .mount(&app.idp)
+        .await;
+}
+
+async fn list_tools(app: &TestApp, token: &str) -> (StatusCode, Value, Option<String>) {
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    post_mcp(app, "parcel.test", Some(token), list).await
+}
+
+/// The answer that has a client keep its token and try again.
+async fn expect_unavailable(app: &TestApp, token: &str, what: &str) {
+    let (status, body, challenge) = list_tools(app, token).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{what}: {body}");
+    assert_eq!(body["error"], "temporarily_unavailable", "{what}");
+    assert_eq!(challenge, None, "{what}: a 503 asks for no new token");
+}
+
+/// A published key that can't verify is the provider's fault: a `503`, not a
+/// `401`, which would send every connector whose token names that key back
+/// through sign-in. The other key goes on working.
+#[tokio::test]
+async fn a_published_key_that_cant_verify_is_unavailable_not_invalid() {
+    let pool = migrated_pool().await;
+    for (kind, other, material) in [
+        (Kind::Rsa, Kind::MlDsa, "n"),
+        (Kind::MlDsa, Kind::Rsa, "pub"),
+    ] {
+        for (member, value) in [("use", "enc"), ("alg", "RS512"), (material, "AQAB")] {
+            let what = format!("{kind:?}, {member}: {value}");
+            let app = mcp_app_over(pool.clone(), as_slauth).await;
+            publish_broken(&app, kind, member, value).await;
+            let claims = connector_claims(&app, "sub-broken");
+            for _ in 0..2 {
+                expect_unavailable(&app, &kind.mint(&claims), &what).await;
+            }
+            // What the other key signed is still judged: let in when good, and
+            // refused when it isn't.
+            let (status, body, _) = list_tools(&app, &other.mint(&claims)).await;
+            assert_eq!(status, StatusCode::OK, "{what}: {body}");
+            let (status, _, challenge) = list_tools(&app, &other.forge(&claims)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{what}");
+            assert!(challenge.unwrap().contains("invalid_token"), "{what}");
+            // All of it from one fetch: a broken key is no way to have parcel
+            // ask the provider over and over.
+            assert_eq!(jwks_user_agents(&app.idp).await.len(), 1, "{what}");
+        }
+    }
+}
+
+/// Once the provider mends the key, the same token gets in from the next fetch
+/// on, and not only when the keys run out after an hour. The cache asks again
+/// after 30 s of real time at the soonest, so this waits that out, once.
+#[tokio::test]
+async fn a_mended_key_is_asked_for_again() {
+    let pool = migrated_pool().await;
+    let mut apps = Vec::new();
+    for (kind, mended) in [
+        (Kind::Rsa, true),
+        (Kind::MlDsa, true),
+        // The same wait with nothing mended changes nothing.
+        (Kind::Rsa, false),
+        (Kind::MlDsa, false),
+    ] {
+        let app = mcp_app_over(pool.clone(), as_slauth).await;
+        publish_broken(&app, kind, "use", "enc").await;
+        let claims = connector_claims(&app, "sub-mended");
+        let token = kind.mint(&claims);
+        expect_unavailable(&app, &token, &format!("{kind:?}, broken")).await;
+        if mended {
+            publish_both_keys(&app.idp).await;
+        }
+        apps.push((app, kind, mended, token, kind.forge(&claims)));
+    }
+    tokio::time::sleep(stridelabs_auth::MIN_REFETCH_INTERVAL + Duration::from_secs(1)).await;
+    for (app, kind, mended, token, forged) in &apps {
+        let what = format!("{kind:?}, mended: {mended}");
+        if *mended {
+            let (status, body, _) = list_tools(app, token).await;
+            assert_eq!(status, StatusCode::OK, "{what}: {body}");
+            // It verifies, and doesn't just let everything in.
+            let (status, body, _) = list_tools(app, forged).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{what}: {body}");
+        } else {
+            expect_unavailable(app, token, &what).await;
+        }
+        assert_eq!(jwks_user_agents(&app.idp).await.len(), 2, "{what}");
+    }
 }
 
 #[tokio::test]
@@ -961,7 +1105,8 @@ fn with_command_lines(config: &mut Config) {
 }
 
 /// The command line's tokens carry the same scopes as a connector's, so its
-/// client is what tells them apart: also when a token has both audiences.
+/// client is what tells them apart: also when a token has both audiences. The
+/// log says what was refused, by the issuer too.
 #[tokio::test(flavor = "current_thread")]
 async fn a_command_lines_token_is_refused_by_its_client() {
     let app = mcp_app(with_command_lines).await;
@@ -980,32 +1125,68 @@ async fn a_command_lines_token_is_refused_by_its_client() {
         async move { post_mcp(app, "parcel.test", Some(&token), list).await }
     };
 
-    for claims in [
-        vec![("aud", both.clone()), ("client_id", json!("parcel-cli"))],
-        vec![("client_id", json!("parcel-cli"))],
-        vec![("aud", both.clone()), ("client_id", json!("other-cli"))],
-        vec![("aud", both.clone()), ("azp", json!("parcel-cli"))],
-        vec![("aud", both.clone()), ("cid", json!("parcel-cli"))],
+    let own = "it is a command line's";
+    let anothers = "it names a command line that its issuer doesn't have";
+    let unreadable = "it can't be read";
+    let other = json!("https://other.example");
+    // The payload of the second is no JSON.
+    let garbage = ["nonsense", "eyJhbGciOiJSUzI1NiJ9.bm9uc2Vuc2U.c2ln"];
+    for (raw, reason) in [
+        (
+            vec![("aud", both.clone()), ("client_id", json!("parcel-cli"))],
+            own,
+        ),
+        (vec![("client_id", json!("parcel-cli"))], own),
+        (
+            vec![("aud", both.clone()), ("azp", json!("parcel-cli"))],
+            own,
+        ),
+        (
+            vec![("aud", both.clone()), ("cid", json!("parcel-cli"))],
+            own,
+        ),
         // Named as a connector and as the command line.
-        vec![
-            ("client_id", json!("parcel-claude")),
-            ("cid", json!("parcel-cli")),
-        ],
-    ] {
+        (
+            vec![
+                ("client_id", json!("parcel-claude")),
+                ("cid", json!("parcel-cli")),
+            ],
+            own,
+        ),
+        (
+            vec![("iss", other.clone()), ("client_id", json!("other-cli"))],
+            own,
+        ),
+        // One provider's client, and another's issuer or none that can be read.
+        (
+            vec![("aud", both.clone()), ("client_id", json!("other-cli"))],
+            anothers,
+        ),
+        (
+            vec![("iss", other), ("client_id", json!("parcel-cli"))],
+            anothers,
+        ),
+        (
+            vec![("iss", json!(7)), ("client_id", json!("parcel-cli"))],
+            anothers,
+        ),
+    ]
+    .map(|(claims, reason)| (token(&claims), reason))
+    .into_iter()
+    .chain(garbage.map(|raw| (raw.to_string(), unreadable)))
+    {
         let logs = Captured::default();
         let guard = logs.install();
-        let raw = token(&claims);
         let (status, body, challenge) = ask(raw.clone()).await;
         drop(guard);
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{claims:?}: {body}");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{raw}: {body}");
         // The auth layer's own answer to a token it refuses.
         assert!(challenge.unwrap().contains(r#"error="invalid_token""#));
         let logs = logs.text();
-        assert!(
-            logs.contains("it is a command line's"),
-            "{claims:?}: {logs}"
-        );
-        assert!(!logs.contains(&raw), "{claims:?}");
+        for each in [own, anothers, unreadable] {
+            assert_eq!(logs.contains(each), each == reason, "{raw}: {logs}");
+        }
+        assert!(!logs.contains(&raw), "{raw}");
     }
 
     // The same tokens as a connector's are let in, both audiences too.
@@ -1014,8 +1195,12 @@ async fn a_command_lines_token_is_refused_by_its_client() {
         vec![("client_id", json!("parcel-claude"))],
         vec![],
     ] {
+        let logs = Captured::default();
+        let guard = logs.install();
         let (status, body, _) = ask(token(&claims)).await;
+        drop(guard);
         assert_eq!(status, StatusCode::OK, "{claims:?}: {body}");
+        assert!(!logs.text().contains("credential refused"), "{claims:?}");
     }
 
     // With no credential the answer is still to sign in.

@@ -68,7 +68,8 @@ async fn upload_gate(State(state): State<AppState>, request: Request, next: Next
     }
 }
 
-/// What stands before the auth layer: it refuses a command line's token. Both
+/// What stands before the auth layer: it refuses a command line's token, and
+/// one it can't read, and logs which ([`auth::bearer::mcp_refusal`]). Both
 /// scopes are the same words here and on the API, so one that carried both
 /// audiences would otherwise work at both.
 async fn credential_gate(
@@ -78,10 +79,11 @@ async fn credential_gate(
 ) -> Response {
     let (parts, body) = request.into_parts();
     let refused = bearer_token(&parts)
-        .is_ok_and(|raw| auth::bearer::is_command_lines(raw, &state.config.providers));
+        .ok()
+        .and_then(|raw| auth::bearer::mcp_refusal(raw, &state.config.providers));
     request = Request::from_parts(parts, body);
-    if refused {
-        tracing::info!("MCP credential refused: it is a command line's, or can't be read");
+    if let Some(reason) = refused {
+        tracing::info!(reason, "MCP credential refused");
         // No token at all is asked to sign in; one the auth layer can't read
         // gets its own answer to every token it refuses.
         let unreadable = HeaderValue::from_static("Bearer refused");
@@ -106,8 +108,11 @@ pub fn router(state: &AppState) -> Option<Router<AppState>> {
     // `typ: at+jwt`) are accepted: an ID token for this resource is refused
     // as a bearer token. slauth types them so from v2026.12.15 (its plan
     // 032), which this makes the oldest slauth parcel can work with.
-    let keys =
-        JwksCache::new(mcp.jwks_url.as_str(), state.http.clone()).with_app_name(&auth::APP_NAME);
+    // A published key that can't verify is the provider's fault, as at the API
+    // (`auth::bearer`): a 503, and the keys are asked for again.
+    let keys = JwksCache::new(mcp.jwks_url.as_str(), state.http.clone())
+        .with_app_name(&auth::APP_NAME)
+        .report_unusable_keys(true);
     let provider = state
         .config
         .provider(&mcp.provider)

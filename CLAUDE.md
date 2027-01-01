@@ -117,10 +117,10 @@ PARCEL_E2E_BASE_URL=http://localhost:18110 make e2e   # Playwright
    page link ends with it. `/mcp` takes only the MCP provider's access tokens
    minted for its resource (`aud` = `<app>/mcp`), which work nowhere else and
    are stripped before any tool runs; it refuses a command-line client's by
-   name, whatever its audiences. A provider that can't be asked is a 503, never
-   a 401. Every sign-in (an access token's first use too) needs a
-   provider-verified email (or `TRUST_EMAIL`) in that provider's allowed
-   domains, because shares and account linking go by email.
+   name, whatever its audiences. A provider that can't be asked, or that
+   publishes an unusable key, is a 503, never a 401. Every sign-in (an access
+   token's first use too) needs a provider-verified email (or `TRUST_EMAIL`) in
+   that provider's allowed domains, because shares and account linking go by email.
 
 Also (PLAN.md, "Tags, slugs, archive and search"):
 
@@ -130,7 +130,8 @@ Also (PLAN.md, "Tags, slugs, archive and search"):
 - Refs stay unambiguous: no slug segment is id-shaped, `p` or `v`.
 - Triggers own `search_vec` and the clearing of `search_text` and
   `archived_at` (migration 0006); migrations stay additive (two revisions run
-  together in a Cloud Run rollover).
+  together in a Cloud Run rollover). Two exceptions, 0005 and 0010: they drop what
+  no revision still in use reads.
 
 ## Conventions
 
