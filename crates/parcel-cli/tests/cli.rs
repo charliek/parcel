@@ -1957,6 +1957,9 @@ fn skill_status_tells_edited_from_outdated() {
     fs::write(&file, &source).unwrap();
     fs::write(dir.join("mine"), "").unwrap();
     states(json!(true), false);
+    let large = fs::File::create(dir.join("mine")).unwrap();
+    large.set_len(5 << 20).unwrap();
+    states(json!(true), false);
     fs::remove_file(dir.join("mine")).unwrap();
     states(json!(false), false);
 
