@@ -117,6 +117,12 @@ struct Claims {
     name: Option<String>,
 }
 
+/// Who a token says it is from.
+#[derive(Deserialize)]
+struct Issuer {
+    iss: String,
+}
+
 /// `null` is a value too: only an absent claim is `None`.
 fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(deserializer).map(Some)
@@ -129,17 +135,33 @@ fn unverified<T: serde::de::DeserializeOwned>(raw: &str) -> Option<T> {
     serde_json::from_slice(&payload).ok()
 }
 
-/// Whether `raw` says it was issued to some provider's command line, or, where
-/// there is one, can't be read. `/mcp` refuses those by name and not by
-/// audience alone, because a token may carry several audiences.
-pub fn is_command_lines(raw: &str, providers: &[ProviderConfig]) -> bool {
-    let clients = || providers.iter().filter_map(|p| p.cli.as_ref());
-    clients().next().is_some()
-        && unverified::<Client>(raw).is_none_or(|client| {
-            client
-                .named()
-                .any(|name| clients().any(|cli| name == cli.client_id.as_str()))
-        })
+/// Why `/mcp` refuses `raw` before its own checks, for the log, if it does:
+/// with a command-line sign-in configured, a token that names any provider's
+/// command line, or that can't be read, goes no further. By name and not by
+/// audience alone, because a token may carry several audiences. The issuer
+/// only tells the reasons apart: it lets nothing in.
+pub fn mcp_refusal(raw: &str, providers: &[ProviderConfig]) -> Option<&'static str> {
+    let clients = || {
+        providers
+            .iter()
+            .filter_map(|p| Some((p.issuer.as_str(), p.cli.as_ref()?.client_id.as_str())))
+    };
+    clients().next()?;
+    let Some(client) = unverified::<Client>(raw) else {
+        return Some("it can't be read");
+    };
+    let mut issuers = clients()
+        .filter(|(_, id)| client.named().any(|name| name == id))
+        .map(|(issuer, _)| issuer)
+        .peekable();
+    issuers.peek()?;
+    let from = unverified::<Issuer>(raw).map(|token| token.iss);
+    Some(
+        match issuers.any(|issuer| from.as_deref() == Some(issuer)) {
+            true => "it is a command line's",
+            false => "it names a command line that its issuer doesn't have",
+        },
+    )
 }
 
 /// The person `raw` was issued to, for a request with this method.
@@ -234,10 +256,6 @@ fn issuer<'a>(
     state: &'a AppState,
     raw: &str,
 ) -> Option<(&'a Provider, &'a CliConfig, &'a CliVerifier)> {
-    #[derive(Deserialize)]
-    struct Issuer {
-        iss: String,
-    }
     let Issuer { iss } = unverified(raw)?;
     state.providers.iter().find_map(|p| {
         let cli = p.config.cli.as_ref().filter(|_| p.config.issuer == iss)?;

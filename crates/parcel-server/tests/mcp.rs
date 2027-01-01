@@ -1105,7 +1105,8 @@ fn with_command_lines(config: &mut Config) {
 }
 
 /// The command line's tokens carry the same scopes as a connector's, so its
-/// client is what tells them apart: also when a token has both audiences.
+/// client is what tells them apart: also when a token has both audiences. The
+/// log says what was refused, by the issuer too.
 #[tokio::test(flavor = "current_thread")]
 async fn a_command_lines_token_is_refused_by_its_client() {
     let app = mcp_app(with_command_lines).await;
@@ -1124,32 +1125,68 @@ async fn a_command_lines_token_is_refused_by_its_client() {
         async move { post_mcp(app, "parcel.test", Some(&token), list).await }
     };
 
-    for claims in [
-        vec![("aud", both.clone()), ("client_id", json!("parcel-cli"))],
-        vec![("client_id", json!("parcel-cli"))],
-        vec![("aud", both.clone()), ("client_id", json!("other-cli"))],
-        vec![("aud", both.clone()), ("azp", json!("parcel-cli"))],
-        vec![("aud", both.clone()), ("cid", json!("parcel-cli"))],
+    let own = "it is a command line's";
+    let anothers = "it names a command line that its issuer doesn't have";
+    let unreadable = "it can't be read";
+    let other = json!("https://other.example");
+    // The payload of the second is no JSON.
+    let garbage = ["nonsense", "eyJhbGciOiJSUzI1NiJ9.bm9uc2Vuc2U.c2ln"];
+    for (raw, reason) in [
+        (
+            vec![("aud", both.clone()), ("client_id", json!("parcel-cli"))],
+            own,
+        ),
+        (vec![("client_id", json!("parcel-cli"))], own),
+        (
+            vec![("aud", both.clone()), ("azp", json!("parcel-cli"))],
+            own,
+        ),
+        (
+            vec![("aud", both.clone()), ("cid", json!("parcel-cli"))],
+            own,
+        ),
         // Named as a connector and as the command line.
-        vec![
-            ("client_id", json!("parcel-claude")),
-            ("cid", json!("parcel-cli")),
-        ],
-    ] {
+        (
+            vec![
+                ("client_id", json!("parcel-claude")),
+                ("cid", json!("parcel-cli")),
+            ],
+            own,
+        ),
+        (
+            vec![("iss", other.clone()), ("client_id", json!("other-cli"))],
+            own,
+        ),
+        // One provider's client, and another's issuer or none that can be read.
+        (
+            vec![("aud", both.clone()), ("client_id", json!("other-cli"))],
+            anothers,
+        ),
+        (
+            vec![("iss", other), ("client_id", json!("parcel-cli"))],
+            anothers,
+        ),
+        (
+            vec![("iss", json!(7)), ("client_id", json!("parcel-cli"))],
+            anothers,
+        ),
+    ]
+    .map(|(claims, reason)| (token(&claims), reason))
+    .into_iter()
+    .chain(garbage.map(|raw| (raw.to_string(), unreadable)))
+    {
         let logs = Captured::default();
         let guard = logs.install();
-        let raw = token(&claims);
         let (status, body, challenge) = ask(raw.clone()).await;
         drop(guard);
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{claims:?}: {body}");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{raw}: {body}");
         // The auth layer's own answer to a token it refuses.
         assert!(challenge.unwrap().contains(r#"error="invalid_token""#));
         let logs = logs.text();
-        assert!(
-            logs.contains("it is a command line's"),
-            "{claims:?}: {logs}"
-        );
-        assert!(!logs.contains(&raw), "{claims:?}");
+        for each in [own, anothers, unreadable] {
+            assert_eq!(logs.contains(each), each == reason, "{raw}: {logs}");
+        }
+        assert!(!logs.contains(&raw), "{raw}");
     }
 
     // The same tokens as a connector's are let in, both audiences too.
@@ -1158,8 +1195,12 @@ async fn a_command_lines_token_is_refused_by_its_client() {
         vec![("client_id", json!("parcel-claude"))],
         vec![],
     ] {
+        let logs = Captured::default();
+        let guard = logs.install();
         let (status, body, _) = ask(token(&claims)).await;
+        drop(guard);
         assert_eq!(status, StatusCode::OK, "{claims:?}: {body}");
+        assert!(!logs.text().contains("credential refused"), "{claims:?}");
     }
 
     // With no credential the answer is still to sign in.

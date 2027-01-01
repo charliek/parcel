@@ -283,7 +283,10 @@ first, so concurrent publishes stay bounded as on the REST API.
 - **Credentials.** The provider's access tokens (`typ: at+jwt`; RS256, or also
   ML-DSA-44 from the provider `slauth`) with `aud` = the resource URL
   (so web-client tokens fail here and MCP tokens fail everywhere else), and
-  nothing else. A command line's token is refused by its client. The token is stripped before any tool runs. A refusal is `401
+  nothing else. A token that names a command line's client is refused,
+  whatever its audience; the log says whether its issuer has that client, and
+  has a reason of its own for a token that can't be read. The token is stripped
+  before any tool runs. A refusal is `401
   invalid_token` (re-authorize) only when the token itself is bad; when the
   check can't be made it is `503` (retry with the same token): the
   provider's JWKS unreachable or its cached set past its TTL (never served

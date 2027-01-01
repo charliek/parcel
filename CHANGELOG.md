@@ -13,6 +13,11 @@
   verify, and asks for the keys again, as the API already did. A 401 would have sent
   every connector back through sign-in for the provider's fault (#66).
 
+### Changed
+- The log says why `/mcp` refused a token before checking it: it is a command line's,
+  it names a command line that its issuer doesn't have, or it can't be read. What is
+  refused, and the answer, stay the same (#65).
+
 ## v2026.12.27.3
 
 ### Rollout notes
