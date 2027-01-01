@@ -6,12 +6,14 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use tempfile::TempDir;
 
-use super::{directory::Directory, inspect, MARKER, SKILL_FILES, STAMP};
+use super::{directory::Directory, inspect, status, MARKER, SKILL_FILES};
 
 pub(super) struct Change<'a> {
     path: &'a Path,
     previous: Option<Metadata>,
     target: Option<&'a Path>,
+    /// Take it away, and put nothing in its place.
+    remove: bool,
 }
 
 impl<'a> Change<'a> {
@@ -20,6 +22,16 @@ impl<'a> Change<'a> {
             path,
             previous,
             target: None,
+            remove: false,
+        }
+    }
+
+    pub fn remove(path: &'a Path, found: &Metadata) -> Self {
+        Self {
+            path,
+            previous: Some(found.clone()),
+            target: None,
+            remove: true,
         }
     }
 
@@ -28,6 +40,7 @@ impl<'a> Change<'a> {
             path,
             previous,
             target: Some(target),
+            remove: false,
         }
     }
 
@@ -43,6 +56,17 @@ impl<'a> Change<'a> {
         let temp = builder.tempdir_in(parent.staging_parent()?)?;
         let workspace = Directory::open(temp.path(), false)?;
         let new = temp.path().join("new");
+        if self.remove {
+            return Ok(Swap {
+                parent,
+                workspace,
+                staged: None,
+                change: self,
+                temp,
+                backed_up: false,
+                installed: false,
+            });
+        }
         if let Some(target) = self.target {
             #[cfg(unix)]
             std::os::unix::fs::symlink(target, &new)?;
@@ -55,12 +79,12 @@ impl<'a> Change<'a> {
                 fs::create_dir_all(path.parent().unwrap())?;
                 fs::write(path, file.contents)?;
             }
-            fs::write(new.join(MARKER), STAMP)?;
+            fs::write(new.join(MARKER), status::marker())?;
         }
         Ok(Swap {
             parent,
             workspace,
-            staged: fs::symlink_metadata(new)?,
+            staged: Some(fs::symlink_metadata(new)?),
             change: self,
             temp,
             backed_up: false,
@@ -72,7 +96,8 @@ impl<'a> Change<'a> {
 struct Swap<'a> {
     parent: Directory,
     workspace: Directory,
-    staged: Metadata,
+    /// What goes in its place. None for a removal.
+    staged: Option<Metadata>,
     change: Change<'a>,
     temp: TempDir,
     backed_up: bool,
@@ -90,40 +115,50 @@ impl Swap<'_> {
             self.backed_up = true;
             self.workspace.check("old", previous)?;
         }
-        self.workspace.move_to("new", &self.parent, "parcel")?;
-        self.installed = true;
+        if self.staged.is_some() {
+            self.workspace.move_to("new", &self.parent, "parcel")?;
+            self.installed = true;
+        }
         Ok(())
     }
 
     fn verify(&self, force: bool) -> Result<()> {
         self.parent.verify()?;
-        self.parent.check("parcel", &self.staged)?;
+        if let Some(staged) = &self.staged {
+            self.parent.check("parcel", staged)?;
+        }
         self.workspace.verify()?;
         // An open handle to the original directory can still be used to
         // add files during staging. Recheck after moving it out of the way.
-        if self.backed_up && self.change.target.is_none() && !force {
-            inspect(&self.workspace.path.join("old"))
-                .context("previous skill changed during install")?;
+        let old = self.workspace.path.join("old");
+        if let (true, Some(found)) = (self.change.remove, &self.change.previous) {
+            if found.is_dir() {
+                status::check_removable(&old, found, self.change.path, force)?;
+            }
+        } else if self.backed_up && self.change.target.is_none() && !force {
+            inspect(&old).context("previous skill changed during install")?;
         }
         Ok(())
     }
 
-    // A forced replacement may intentionally contain arbitrary files.
+    // A forced replacement may intentionally contain arbitrary files. A removal
+    // has just been checked against its fingerprint, and another version may
+    // have written files that this one doesn't know.
     // Every other directory we discard must consist of known files only.
     fn cleanup(&self, rollback: bool, force: bool) -> Result<()> {
         self.workspace.verify()?;
         #[cfg(unix)]
-        if rollback || self.backed_up {
-            let name = if rollback { "new" } else { "old" };
-            let expected = if rollback {
-                &self.staged
-            } else {
-                self.change.previous.as_ref().unwrap()
-            };
+        if let Some((name, expected)) = if rollback {
+            self.staged.as_ref().map(|staged| ("new", staged))
+        } else if self.backed_up {
+            self.change.previous.as_ref().map(|old| ("old", old))
+        } else {
+            None
+        } {
             self.workspace.check(name, expected)?;
             if !expected.is_dir() {
                 self.workspace.unlink(name)?;
-            } else if rollback || !force {
+            } else if rollback || !(force || self.change.remove) {
                 self.workspace.remove_managed(name)?;
             } else {
                 fs::remove_dir_all(self.workspace.path.join(name))?;
@@ -138,14 +173,18 @@ impl Swap<'_> {
 
     fn restore(&self) -> Result<()> {
         if self.installed {
-            self.parent.check("parcel", &self.staged)?;
+            let staged = self.staged.as_ref().context("nothing was staged")?;
+            self.parent.check("parcel", staged)?;
             self.parent.move_to("parcel", &self.workspace, "new")?;
         }
         if self.backed_up {
             self.workspace.move_to("old", &self.parent, "parcel")?;
         }
         self.workspace.verify()?;
-        self.workspace.check("new", &self.staged)?;
+        let Some(staged) = &self.staged else {
+            return Ok(());
+        };
+        self.workspace.check("new", staged)?;
         if self.change.target.is_none() {
             inspect(&self.workspace.path.join("new"))
                 .context("preserving unexpected skill contents")?;
@@ -171,8 +210,14 @@ pub(super) fn commit(
     let result = swaps
         .iter_mut()
         .try_for_each(|swap| {
-            swap.apply()
-                .with_context(|| format!("installing {}", swap.change.path.display()))
+            swap.apply().with_context(|| {
+                let verb = if swap.change.remove {
+                    "removing"
+                } else {
+                    "installing"
+                };
+                format!("{verb} {}", swap.change.path.display())
+            })
         })
         .and_then(|()| verify())
         .and_then(|()| swaps.iter().try_for_each(|swap| swap.verify(force)));
@@ -198,7 +243,7 @@ pub(super) fn commit(
     }
     anyhow::ensure!(
         failures.is_empty(),
-        "installed but could not clean up {}",
+        "done, but could not clean up {}",
         failures.join(", ")
     );
     Ok(())

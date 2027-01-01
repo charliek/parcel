@@ -11,16 +11,12 @@ use super::{agents_skill_dir, home_dir, SKILL_FILES};
 use crate::cli::SkillInstallArgs;
 
 mod directory;
+pub mod status;
 mod transaction;
 use transaction::Change;
 
 const MARKER: &str = ".parcel-managed";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const STAMP: &str = concat!(
-    "managed by parcel skill install (",
-    env!("CARGO_PKG_VERSION"),
-    ")\n"
-);
 
 #[derive(Debug, Serialize)]
 pub struct Report {
@@ -195,11 +191,8 @@ fn plugin_note(root: &Path) -> Option<&'static str> {
 fn inspect(dir: &Path) -> Result<bool> {
     let marker = read_small(&dir.join(MARKER), false)
         .context("missing or unreadable .parcel-managed marker")?;
-    ensure!(
-        marker.starts_with(b"managed by parcel skill install (") && marker.ends_with(b")\n"),
-        "invalid ownership marker"
-    );
-    let mut current = marker == STAMP.as_bytes();
+    ensure!(status::is_marker(&marker), "invalid ownership marker");
+    let mut current = marker == status::marker().as_bytes();
     let mut seen = 0;
     for entry in walkdir::WalkDir::new(dir)
         .min_depth(1)

@@ -19,7 +19,8 @@ call that is cheap to revisit.
   biome + eslint, bun — the slauth stack. OAuth2 Authorization Code + PKCE against
   slauth, tokens in memory, silent `prompt=none` re-auth (the spendwise pattern).
 - CLI (`crates/parcel-cli`, binary `parcel`): login (at the server's sign-in provider), publish, list,
-  info, cat, pull, update, delete, versions, open, whoami, skill install.
+  info, cat, pull, update, delete, versions, open, whoami,
+  skill install/status/uninstall.
   Packaged for brew/apt the way strix (a Rust CLI) is: `cargo deb` + formula template
   + a release workflow (written, not run — no GitHub yet).
 - Skill (`skills/parcel/SKILL.md`), embedded in the CLI with `include_str!` and

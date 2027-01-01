@@ -9,6 +9,7 @@ use anyhow::{ensure, Context, Result};
 
 mod install;
 pub use install::install;
+pub use install::status::{status, uninstall};
 
 /// One file of the skill, relative to the skill directory.
 pub struct SkillFile {

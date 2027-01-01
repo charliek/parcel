@@ -346,3 +346,60 @@ fn last_minute_files_are_never_recursively_removed() {
     assert!(parent.remove_managed("parcel").is_err());
     assert_eq!(fs::read(dir.join("references/notes")).unwrap(), b"keep");
 }
+
+/// The vector in the shared convention, so every CLI computes the same one.
+#[test]
+fn fingerprint_matches_the_shared_vector() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("references")).unwrap();
+    fs::write(root.join("SKILL.md"), "hello\n").unwrap();
+    fs::write(root.join("references/a.md"), "world\n").unwrap();
+    fs::write(root.join("references/.DS_Store"), "").unwrap();
+    fs::write(root.join(MARKER), "ignored").unwrap();
+    assert_eq!(
+        status::tree_fingerprint(root).unwrap().as_deref(),
+        Some("fbd45a481ea0fd73ae4a10f6ad7ecec299c21f96c1cd2a0f27bdb5cf9bfaa297")
+    );
+    symlink("SKILL.md", root.join("link")).unwrap();
+    assert_eq!(status::tree_fingerprint(root).unwrap(), None);
+}
+
+#[test]
+fn a_failed_removal_puts_both_back() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let report = install_at(&root, false, true, false).unwrap();
+    let (dir, link) = (report.dir, report.link.unwrap());
+    let changes = || {
+        [&dir, &link]
+            .map(|path| Change::remove(path, &metadata(path).unwrap().unwrap()))
+            .into()
+    };
+    let gone = || dir.symlink_metadata().is_err() && link.symlink_metadata().is_err();
+    let error = transaction::commit(changes(), false, || {
+        assert!(gone());
+        anyhow::bail!("injected failure")
+    });
+    assert!(format!("{:#}", error.unwrap_err()).contains("injected failure"));
+    assert!(inspect(&dir).unwrap() && same_directory(&link, &dir).unwrap());
+    assert_clean(&root);
+
+    // Edited between the first look and the swap.
+    let error = transaction::commit(changes(), false, || {
+        let moved = fs::read_dir(root.join(".agents"))?
+            .find_map(|entry| {
+                let path = entry.ok()?.path().join("old");
+                path.is_dir().then_some(path)
+            })
+            .unwrap();
+        Ok(fs::write(moved.join("SKILL.md"), "mine")?)
+    });
+    assert!(format!("{:#}", error.unwrap_err()).contains("was edited"));
+    assert_eq!(fs::read_to_string(link.join("SKILL.md")).unwrap(), "mine");
+    assert_clean(&root);
+
+    transaction::commit(changes(), true, || Ok(())).unwrap();
+    assert!(gone());
+    assert_clean(&root);
+}
