@@ -1862,6 +1862,15 @@ fn skill_help_usage_and_redaction() {
         assert_eq!(err["error"]["kind"], "usage");
         assert!(!err.to_string().contains(secret));
     }
+    for verb in ["status", "uninstall"] {
+        let bad = run(sandbox
+            .parcel(unused)
+            .args(["skill", verb, "--json", secret]));
+        assert_code(&bad, 2);
+        let err: Value = serde_json::from_slice(&bad.stdout).unwrap();
+        assert_eq!(err["error"]["kind"], "usage");
+        assert!(!stdout(&bad).contains(secret) && !stderr(&bad).contains(secret));
+    }
 }
 
 #[test]
@@ -1878,6 +1887,192 @@ fn skill_custom_export_preserves_unrelated_files() {
     assert_eq!(fs::read(keep).unwrap(), b"unrelated");
     assert!(!sandbox.root.join(".parcel-managed").exists());
     assert!(!sandbox.home().join(".claude").exists());
+}
+
+/// `parcel skill <verb> --json`, and its one entry in `skills`.
+fn skill_entry(sandbox: &Sandbox, verb: &str, args: &[&str]) -> (Value, Value) {
+    let out = run(sandbox
+        .parcel("http://127.0.0.1:9")
+        .args(["skill", verb, "--json"])
+        .args(args));
+    assert_code(&out, 0);
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["cli"], "parcel");
+    assert_eq!(result["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(result["skills"].as_array().unwrap().len(), 1);
+    let entry = result["skills"][0].clone();
+    assert_eq!(entry["skill"], "parcel");
+    (result, entry)
+}
+
+fn refuses_uninstall(sandbox: &Sandbox, args: &[&str], why: &str) {
+    let out = run(sandbox
+        .parcel("http://127.0.0.1:9")
+        .args(["skill", "uninstall", "--json"])
+        .args(args));
+    assert_code(&out, 1);
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let message = result["error"]["message"].as_str().unwrap();
+    assert!(message.contains(why), "{message}");
+}
+
+#[test]
+fn skill_status_tells_edited_from_outdated() {
+    let sandbox = Sandbox::new();
+    sandbox.write("config/config.toml", b"deliberately broken");
+    let states = |edited: Value, outdated: bool| {
+        let (_, entry) = skill_entry(&sandbox, "status", &[]);
+        assert_eq!(entry["state"], "managed");
+        assert_eq!(
+            (&entry["edited"], &entry["outdated"]),
+            (&edited, &json!(outdated))
+        );
+        entry
+    };
+    let (report, entry) = skill_entry(&sandbox, "status", &[]);
+    assert_eq!(entry["state"], "missing");
+    assert!(entry.get("edited").is_none() && entry.get("link").is_none());
+    assert_eq!(report["scope"], "user");
+    assert_eq!(report["update"], json!(["parcel", "skill", "install"]));
+    assert_eq!(report["remove"], json!(["parcel", "skill", "uninstall"]));
+    assert!(!sandbox.home().join(".agents").exists());
+
+    let installed = skill_json(&sandbox, &[], 0);
+    let entry = states(json!(false), false);
+    for field in ["dir", "link"] {
+        assert_eq!(entry[field], installed[field]);
+    }
+    assert_eq!(entry["installed_version"], installed["version"]);
+
+    let dir = sandbox.home().join(".agents/skills/parcel");
+    let (file, marker) = (dir.join("references/cli.md"), dir.join(".parcel-managed"));
+    let source = fs::read(&file).unwrap();
+    let current = fs::read_to_string(&marker).unwrap();
+    assert!(current.ends_with(")\n"), "older versions check for this");
+    fs::write(&file, "mine").unwrap();
+    states(json!(true), false);
+    fs::remove_file(&file).unwrap();
+    states(json!(true), false);
+    fs::write(&file, &source).unwrap();
+    fs::write(dir.join("mine"), "").unwrap();
+    states(json!(true), false);
+    fs::remove_file(dir.join("mine")).unwrap();
+    states(json!(false), false);
+
+    // Markers from before the fingerprint.
+    fs::write(&marker, "managed by parcel skill install (0.0.1)\n").unwrap();
+    let entry = states(json!(false), false);
+    assert_eq!(entry["installed_version"], "0.0.1");
+    fs::write(&file, "another version's, or an edit").unwrap();
+    states(Value::Null, true);
+
+    // Another version's files, as it wrote them.
+    fs::remove_dir_all(&dir).unwrap();
+    sandbox.write("home/.agents/skills/parcel/SKILL.md", b"hello\n");
+    sandbox.write("home/.agents/skills/parcel/references/a.md", b"world\n");
+    let sum = "fbd45a481ea0fd73ae4a10f6ad7ecec299c21f96c1cd2a0f27bdb5cf9bfaa297";
+    let older = format!("managed by parcel skill install (0.0.1)\nfiles sha256 ({sum})\n");
+    fs::write(&marker, older).unwrap();
+    states(json!(false), true);
+
+    fs::remove_file(sandbox.home().join(".claude/skills/parcel")).unwrap();
+    let (report, entry) = skill_entry(&sandbox, "status", &[]);
+    assert!(entry.get("link").is_none());
+    assert_eq!(report["update"][3], "--no-claude");
+    let (_, gone) = skill_entry(&sandbox, "uninstall", &[]);
+    assert_eq!(gone["status"], "removed");
+
+    sandbox.write("home/.agents/skills/parcel/SKILL.md", b"theirs");
+    let (_, entry) = skill_entry(&sandbox, "status", &[]);
+    assert_eq!(entry["state"], "unmanaged");
+    assert!(entry.get("edited").is_none());
+}
+
+#[test]
+fn skill_project_status_and_uninstall_stay_in_the_project() {
+    let sandbox = Sandbox::new();
+    let dir = sandbox.root.join(".agents/skills/parcel");
+    skill_json(&sandbox, &["--project", "--claude"], 0);
+    let (report, _) = skill_entry(&sandbox, "status", &["--project"]);
+    assert_eq!(report["scope"], "project");
+    assert_eq!(
+        report["update"],
+        json!(["parcel", "skill", "install", "--project", "--claude"])
+    );
+    assert_eq!(
+        report["remove"],
+        json!(["parcel", "skill", "uninstall", "--project"])
+    );
+    let (_, gone) = skill_entry(&sandbox, "uninstall", &["--project"]);
+    assert_eq!(gone["status"], "removed");
+    assert!(!dir.exists());
+    let link = sandbox.root.join(".claude/skills/parcel");
+    assert!(link.symlink_metadata().is_err());
+
+    // Without the link, install never looks at .claude. Neither may these fail
+    // on it, nor follow it out of the project.
+    fs::remove_dir_all(sandbox.root.join(".claude")).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir(outside.path().join("skills")).unwrap();
+    let theirs = outside.path().join("skills/parcel");
+    std::os::unix::fs::symlink(&dir, &theirs).unwrap();
+    std::os::unix::fs::symlink(outside.path(), sandbox.root.join(".claude")).unwrap();
+    skill_json(&sandbox, &["--project"], 0);
+    let (_, entry) = skill_entry(&sandbox, "status", &["--project"]);
+    assert_eq!(entry["state"], "managed");
+    assert!(entry.get("link").is_none());
+    skill_entry(&sandbox, "uninstall", &["--project"]);
+    assert!(!dir.exists() && theirs.is_symlink());
+}
+
+#[test]
+fn skill_uninstall_removes_only_what_parcel_wrote() {
+    let sandbox = Sandbox::new();
+    let dir = sandbox.home().join(".agents/skills/parcel");
+    let link = sandbox.home().join(".claude/skills/parcel");
+    let gone = |args: &[&str], status: &str| {
+        let (_, entry) = skill_entry(&sandbox, "uninstall", args);
+        assert_eq!(entry["status"], status);
+        assert!(dir.symlink_metadata().is_err());
+        if let Ok(left) = fs::read_dir(sandbox.home().join(".agents")) {
+            assert_eq!(left.count(), 1, "only skills");
+        }
+        entry
+    };
+    gone(&[], "absent");
+    assert!(!sandbox.home().join(".agents").exists());
+
+    skill_json(&sandbox, &[], 0);
+    assert_eq!(gone(&[], "removed")["link"], json!(link));
+    assert!(link.symlink_metadata().is_err());
+
+    // A link to where the copy was is still ours. One that leads elsewhere isn't.
+    skill_json(&sandbox, &[], 0);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(gone(&[], "removed")["link"], json!(link));
+    skill_json(&sandbox, &["--no-claude"], 0);
+    std::os::unix::fs::symlink(sandbox.home(), &link).unwrap();
+    assert!(gone(&[], "removed").get("link").is_none());
+    assert_eq!(fs::read_link(&link).unwrap(), sandbox.home());
+    fs::remove_file(&link).unwrap();
+
+    skill_json(&sandbox, &[], 0);
+    let file = dir.join("SKILL.md");
+    fs::write(&file, "mine").unwrap();
+    refuses_uninstall(&sandbox, &[], "was edited");
+    assert_eq!(fs::read_to_string(link.join("SKILL.md")).unwrap(), "mine");
+    let marker = "managed by parcel skill install (0.0.1)\n";
+    fs::write(dir.join(".parcel-managed"), marker).unwrap();
+    refuses_uninstall(&sandbox, &[], "may have been edited");
+    gone(&["--force"], "removed");
+
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(&file, "theirs").unwrap();
+    for args in [&[][..], &["--force"]] {
+        refuses_uninstall(&sandbox, args, "not written by parcel");
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
 }
 
 // ---------------------------------------------------------------- tags, slugs, search, pages

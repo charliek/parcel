@@ -18,12 +18,23 @@ pub fn skill(command: Option<SkillCommand>) -> Result<()> {
     };
     match command {
         SkillCommand::Install(args) => skill_install(args),
+        SkillCommand::Status(args) => report(&skill::status(args.project)?, args.json),
+        SkillCommand::Uninstall(args) => {
+            report(&skill::uninstall(args.project, args.force)?, args.json)
+        }
         SkillCommand::Show => output::print(skill::skill_md()),
         SkillCommand::Path => {
             let path = skill::agents_skill_dir(&skill::home_dir()?).join("SKILL.md");
             output::print(&format!("{}\n", path.display()))
         }
     }
+}
+
+fn report<T: serde::Serialize + std::fmt::Display>(result: &T, json: bool) -> Result<()> {
+    if json {
+        return output::print(&format!("{}\n", serde_json::to_string(result)?));
+    }
+    output::print(&output::printable(&result.to_string()))
 }
 
 fn skill_install(args: SkillInstallArgs) -> Result<()> {

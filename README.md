@@ -34,6 +34,7 @@ parcel share k3m9x2qtw8ra ada@acme.com --role commenter
 parcel comments list k3m9x2qtw8ra         # feedback left in the viewer
 parcel data set k3m9x2qtw8ra stats today '{"visits": 42}'
 parcel skill install                      # install or refresh the bundled agent skill
+parcel skill status                       # is it installed, edited, out of date?
 ```
 
 ## Install the CLI
@@ -80,7 +81,8 @@ The Parcel CLI writes one copy to `~/.agents/skills/parcel/` for agents such as
 Codex and Craze. Claude Code gets a relative link at `~/.claude/skills/parcel`.
 Use `--no-claude` if Claude already gets the skill through the plugin. For
 a checkout, run `parcel skill install --project` (add `--claude` for a link).
-Start a new agent session after installing.
+Start a new agent session after installing. `parcel skill status` says whether
+the copy was edited or is out of date, and `parcel skill uninstall` removes it.
 
 **Upgrading from the old layout?** Previous releases wrote a real directory
 under `.claude` and optionally a second copy under `.agents`. Back up any

@@ -42,9 +42,15 @@ fn main() -> ExitCode {
             );
         }
     };
-    let json = matches!(&cli.command, cli::Command::Skill {
-        command: Some(cli::SkillCommand::Install(args))
-    } if args.json);
+    let json = match &cli.command {
+        cli::Command::Skill { command } => match command {
+            Some(cli::SkillCommand::Install(args)) => args.json,
+            Some(cli::SkillCommand::Status(args)) => args.json,
+            Some(cli::SkillCommand::Uninstall(args)) => args.json,
+            _ => false,
+        },
+        _ => false,
+    };
     match commands::run(cli) {
         Ok(()) => ExitCode::from(error::EXIT_OK),
         Err(err) if error::is_broken_pipe(&err) => ExitCode::from(error::EXIT_OK),

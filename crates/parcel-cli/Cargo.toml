@@ -60,6 +60,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 # Pretty-prints the API's JSON without reordering keys (`--json`), which
 # serde_json::Value would do unless `preserve_order` were enabled workspace-wide.
 serde-transcode = "1"
+sha2 = "0.11"
 time = "0.3"
 # The small runtime `stridelabs-login`'s calls run on.
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }

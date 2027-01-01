@@ -1727,6 +1727,7 @@ dependencies = [
  "serde",
  "serde-transcode",
  "serde_json",
+ "sha2",
  "stridelabs-login",
  "tempfile",
  "time",

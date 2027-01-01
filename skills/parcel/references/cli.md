@@ -91,6 +91,7 @@ id, or `p` or `v`.
 | `parcel data clear <ref> <COLLECTION>` | Delete every item in a collection (owner only) |
 | `parcel skill` | Print help |
 | `parcel skill install` | [Install or refresh the bundled skill](#skill-install) |
+| `parcel skill status` / `parcel skill uninstall` | [Say what is installed, or remove it](#skill-status-and-uninstall) |
 | `parcel skill show` / `parcel skill path` | Print the embedded SKILL.md / the default user path to SKILL.md |
 | `parcel config show` / `parcel config set-server <URL>` | Show settings (never the token) / change the profile's server |
 
@@ -132,6 +133,22 @@ and `target` its relative destination. An optional `note` warns if the
 `parcel@parcel` Claude plugin is enabled too. Errors include `error.message`
 and `error.kind` (`internal` for installation errors, exit 1, or `usage`
 for bad arguments, exit 2).
+
+### skill status and uninstall
+
+Both need a release newer than v0.3.0. They work offline on what
+`skill install` wrote, in the home directory or, with `--project`, in the
+current one. `--json` writes one object to stdout.
+
+`parcel skill status` changes nothing and exits 0 whatever it finds. In JSON,
+`skills` holds one entry with its `state`: `managed`, `missing` or `unmanaged`
+(something Parcel didn't write). A managed copy has `installed_version`,
+`edited` (null when an old marker can't tell) and `outdated` (this CLI ships
+other files). `update` and `remove` are the commands to run, as arrays.
+
+`parcel skill uninstall` removes the copy and the Claude link to it. An edited
+copy needs `--force`. It never removes an unmanaged one. Nothing to remove is
+a success, with `status` `absent` instead of `removed`.
 
 ### publish flags
 

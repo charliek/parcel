@@ -833,6 +833,10 @@ pub struct DataUpdateArgs {
 pub enum SkillCommand {
     /// Install or refresh ~/.agents/skills/parcel and link it into ~/.claude/skills
     Install(SkillInstallArgs),
+    /// Show whether the installed skill was edited or is outdated, and change nothing
+    Status(SkillStatusArgs),
+    /// Remove the skill that parcel installed, and the Claude link to it
+    Uninstall(SkillUninstallArgs),
     /// Print SKILL.md
     Show,
     /// Print where `parcel skill install` writes SKILL.md by default
@@ -857,6 +861,29 @@ pub struct SkillInstallArgs {
     #[arg(long, value_name = "DIR", conflicts_with_all = ["project", "agents", "claude", "no_claude"])]
     pub dir: Option<PathBuf>,
     /// Replace whole skill directories (deletes extra files), files or links
+    #[arg(long)]
+    pub force: bool,
+    /// Print one JSON object on success or failure
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SkillStatusArgs {
+    /// Look at ./.agents/skills/parcel
+    #[arg(long)]
+    pub project: bool,
+    /// Print one JSON object on success or failure
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SkillUninstallArgs {
+    /// Remove ./.agents/skills/parcel
+    #[arg(long)]
+    pub project: bool,
+    /// Remove a copy that was edited. One that parcel didn't write always stays
     #[arg(long)]
     pub force: bool,
     /// Print one JSON object on success or failure
