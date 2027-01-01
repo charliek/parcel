@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2027.01.01
 
 ### Rollout notes
 - Server only, no migration. The way back is to move traffic to `parcel-00017-t8k`
@@ -17,6 +17,10 @@
 - The log says why `/mcp` refused a token before checking it: it is a command line's,
   it names a command line that its issuer doesn't have, or it can't be read. What is
   refused, and the answer, stay the same (#65).
+- Dependencies are up to date: tokio 1.55, rmcp 3.17, uuid 1.30, the web app's packages,
+  and Bun 1.5.0 to build it. `/mcp` now also refuses a request that sends its
+  `MCP-Protocol-Version` or `Mcp-Session-Id` header twice. Radix stays as it was: its
+  newer tooltip breaks opening a comment on another page (#69, #71).
 
 ## v2026.12.27.3
 
