@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.3.1
+
+`parcel` can say whether the agent skill it installed was edited or is out of date, and
+can remove it. Apart from newer dependencies nothing else changes, and nobody has to
+sign in again.
+
+After the upgrade, run `parcel skill install` again wherever you installed the skill
+with `parcel`, with the same options as before. That replaces the skill's files: if you
+edited them, save your copy first.
+
+### Added
+- `parcel skill status` says what is installed, whether it was edited and whether this
+  `parcel` ships other files. It changes nothing; `--json` gives the same as an object,
+  with the commands that update and remove the copy. A copy that an older `parcel`
+  wrote can't show an edit, and reads as "possibly edited" until the skill is installed
+  again (#68).
+- `parcel skill uninstall` removes the copy and the Claude link to it. An edited copy
+  needs `--force`, and one that Parcel didn't write always stays (#68, #70, #72).
+
+Both take `--project` for a checkout. See the
+[reference](skills/parcel/references/cli.md#skill-status-and-uninstall).
+
+### Maintenance
+- Dependencies are up to date (#69).
+
 ## v2027.01.01
 
 ### Rollout notes
