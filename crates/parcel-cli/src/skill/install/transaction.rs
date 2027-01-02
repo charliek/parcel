@@ -1,7 +1,7 @@
 //! Stage on the destination filesystem. Keep both backups until
 //! the caller verifies the final link, including when only its target changed.
 use std::fs::{self, Metadata};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use tempfile::TempDir;
@@ -65,6 +65,7 @@ impl<'a> Change<'a> {
                 temp,
                 backed_up: false,
                 installed: false,
+                checked: Vec::new(),
             });
         }
         if let Some(target) = self.target {
@@ -89,6 +90,7 @@ impl<'a> Change<'a> {
             temp,
             backed_up: false,
             installed: false,
+            checked: Vec::new(),
         })
     }
 }
@@ -102,6 +104,8 @@ struct Swap<'a> {
     temp: TempDir,
     backed_up: bool,
     installed: bool,
+    /// What a removal without `force` found in the copy, and may delete.
+    checked: Vec<(PathBuf, bool)>,
 }
 
 impl Swap<'_> {
@@ -122,7 +126,7 @@ impl Swap<'_> {
         Ok(())
     }
 
-    fn verify(&self, force: bool) -> Result<()> {
+    fn verify(&mut self, force: bool) -> Result<()> {
         self.parent.verify()?;
         if let Some(staged) = &self.staged {
             self.parent.check("parcel", staged)?;
@@ -133,7 +137,7 @@ impl Swap<'_> {
         let old = self.workspace.path.join("old");
         if let (true, Some(found)) = (self.change.remove, &self.change.previous) {
             if found.is_dir() {
-                status::check_removable(&old, found, self.change.path, force)?;
+                self.checked = status::check_removable(&old, found, self.change.path, force)?;
             }
         } else if self.backed_up && self.change.target.is_none() && !force {
             inspect(&old).context("previous skill changed during install")?;
@@ -141,9 +145,9 @@ impl Swap<'_> {
         Ok(())
     }
 
-    // A forced replacement may intentionally contain arbitrary files. A removal
-    // has just been checked against its fingerprint, and another version may
-    // have written files that this one doesn't know.
+    // A forced replacement or removal may intentionally contain arbitrary
+    // files. Another version may have written files that this one doesn't know,
+    // so any other removal deletes what was just checked, and nothing added since.
     // Every other directory we discard must consist of known files only.
     fn cleanup(&self, rollback: bool, force: bool) -> Result<()> {
         self.workspace.verify()?;
@@ -158,10 +162,12 @@ impl Swap<'_> {
             self.workspace.check(name, expected)?;
             if !expected.is_dir() {
                 self.workspace.unlink(name)?;
-            } else if rollback || !(force || self.change.remove) {
-                self.workspace.remove_managed(name)?;
-            } else {
+            } else if !rollback && force {
                 fs::remove_dir_all(self.workspace.path.join(name))?;
+            } else if !rollback && self.change.remove {
+                self.workspace.remove_listed(name, &self.checked)?;
+            } else {
+                self.workspace.remove_managed(name)?;
             }
         }
         #[cfg(unix)]
@@ -220,7 +226,7 @@ pub(super) fn commit(
             })
         })
         .and_then(|()| verify())
-        .and_then(|()| swaps.iter().try_for_each(|swap| swap.verify(force)));
+        .and_then(|()| swaps.iter_mut().try_for_each(|swap| swap.verify(force)));
     if let Err(mut error) = result {
         for mut swap in swaps.into_iter().rev() {
             swap.temp.disable_cleanup(true);

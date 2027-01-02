@@ -279,12 +279,25 @@ fn fingerprint(sums: &BTreeMap<String, String>) -> String {
     sha256(lines.as_bytes())
 }
 
-/// The fingerprint of the files in `root`, or `None` when something there is
-/// not a plain file that this CLI could have written.
-pub(super) fn tree_fingerprint(root: &Path) -> Result<Option<String>> {
-    fn walk(dir: &Path, prefix: &str, sums: &mut BTreeMap<String, String>) -> Result<bool> {
-        let entries = fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
-        for entry in entries {
+/// What is in a skill directory.
+pub(super) struct Tree {
+    pub fingerprint: String,
+    /// Every path in it, the marker too, and whether it is a directory. A
+    /// directory comes before what it holds.
+    pub entries: Vec<(PathBuf, bool)>,
+}
+
+/// The files in `root`, or `None` when something there is not a plain file
+/// that this CLI could have written.
+pub(super) fn read_tree(root: &Path) -> Result<Option<Tree>> {
+    fn walk(
+        dir: &Path,
+        prefix: &str,
+        sums: &mut BTreeMap<String, String>,
+        entries: &mut Vec<(PathBuf, bool)>,
+    ) -> Result<bool> {
+        let found = fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
+        for entry in found {
             let entry = entry?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
@@ -292,8 +305,9 @@ pub(super) fn tree_fingerprint(root: &Path) -> Result<Option<String>> {
             };
             let path = format!("{prefix}{name}");
             let kind = entry.file_type()?;
+            entries.push((PathBuf::from(&path), kind.is_dir()));
             if kind.is_dir() {
-                if !walk(&entry.path(), &format!("{path}/"), sums)? {
+                if !walk(&entry.path(), &format!("{path}/"), sums, entries)? {
                     return Ok(false);
                 }
             } else if !kind.is_file() {
@@ -310,8 +324,12 @@ pub(super) fn tree_fingerprint(root: &Path) -> Result<Option<String>> {
         }
         Ok(true)
     }
-    let mut sums = BTreeMap::new();
-    Ok(walk(root, "", &mut sums)?.then(|| fingerprint(&sums)))
+    let (mut sums, mut entries) = (BTreeMap::new(), Vec::new());
+    let plain = walk(root, "", &mut sums, &mut entries)?;
+    Ok(plain.then(|| Tree {
+        fingerprint: fingerprint(&sums),
+        entries,
+    }))
 }
 
 /// What is at `dir`, where `found` is its own metadata.
@@ -319,52 +337,69 @@ fn inspect_copy(dir: &Path, found: Option<&Metadata>) -> Result<(State, Option<C
     let Some(found) = found else {
         return Ok((State::Missing, None));
     };
-    let marker = dir.join(MARKER);
-    if !found.is_dir() || !marker.symlink_metadata().is_ok_and(|m| m.is_file()) {
+    let Some(marker) = read_marker(dir, found)? else {
         return Ok((State::Unmanaged, None));
-    }
-    let marker = read_small(&marker, false).context("reading the marker")?;
-    let marker = match String::from_utf8(marker) {
-        Ok(text) if is_marker(text.as_bytes()) => text,
-        _ => return Ok((State::Unmanaged, None)),
     };
-    let now = tree_fingerprint(dir)?;
-    let ours = shipped();
-    let (edited, outdated) = match marked_fingerprint(&marker) {
-        Some(wrote) => (Some(now.as_deref() != Some(wrote)), wrote != ours),
-        None if now.as_ref() == Some(&ours) => (Some(false), false),
-        None => (None, true),
-    };
-    let head = marker.lines().next().unwrap_or_default();
-    let copy = Copy {
-        installed_version: head[MANAGED.len()..].trim_end_matches(')').to_owned(),
-        edited,
-        outdated,
-    };
+    let copy = compare(&marker, read_tree(dir)?.as_ref());
     Ok((State::Managed, Some(copy)))
 }
 
+/// The marker of the copy at `dir`, or `None` when this CLI didn't write it.
+fn read_marker(dir: &Path, found: &Metadata) -> Result<Option<String>> {
+    let marker = dir.join(MARKER);
+    if !found.is_dir() || !marker.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Ok(None);
+    }
+    let marker = read_small(&marker, false).context("reading the marker")?;
+    Ok(String::from_utf8(marker)
+        .ok()
+        .filter(|text| is_marker(text.as_bytes())))
+}
+
+fn compare(marker: &str, now: Option<&Tree>) -> Copy {
+    let now = now.map(|tree| tree.fingerprint.as_str());
+    let ours = shipped();
+    let (edited, outdated) = match marked_fingerprint(marker) {
+        Some(wrote) => (Some(now != Some(wrote)), wrote != ours),
+        None if now == Some(ours.as_str()) => (Some(false), false),
+        None => (None, true),
+    };
+    let head = marker.lines().next().unwrap_or_default();
+    Copy {
+        installed_version: head[MANAGED.len()..].trim_end_matches(')').to_owned(),
+        edited,
+        outdated,
+    }
+}
+
 /// An error unless the copy at `at` may be removed. `shown` is where it was
-/// installed.
+/// installed. Without `force`, returns what is in it, so that no more than
+/// that goes. With `force` the marker alone decides: everything goes, files
+/// that can't be read too.
 pub(super) fn check_removable(
     at: &Path,
     found: &Metadata,
     shown: &Path,
     force: bool,
-) -> Result<()> {
+) -> Result<Vec<(PathBuf, bool)>> {
     let shown = shown.display();
-    let (_, Some(copy)) = inspect_copy(at, Some(found))? else {
+    let Some(marker) = read_marker(at, found)? else {
         bail!("{shown} was not written by {CLI}, so it stays");
     };
+    if force {
+        return Ok(Vec::new());
+    }
+    let tree = read_tree(at)?;
+    let copy = compare(&marker, tree.as_ref());
     ensure!(
-        force || copy.edited.is_some(),
+        copy.edited.is_some(),
         "{shown} may have been edited since {CLI} wrote it, use --force to remove it"
     );
     ensure!(
-        force || copy.edited == Some(false),
+        copy.edited == Some(false),
         "{shown} was edited since {CLI} wrote it, use --force to remove it"
     );
-    Ok(())
+    Ok(tree.map(|tree| tree.entries).unwrap_or_default())
 }
 
 /// The commands that bring the copy up to date and take it away. Installing

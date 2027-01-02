@@ -118,7 +118,7 @@ impl Directory {
 }
 
 // An open descriptor to a moved skill still permits new entries after
-// inspection. Unlink only bundled names, then rmdir. An unexpected file
+// inspection. Unlink only the names given, then rmdir. An unexpected file
 // makes rmdir fail and survives in the reported recovery directory.
 #[cfg(unix)]
 impl Directory {
@@ -127,43 +127,43 @@ impl Directory {
         Ok(())
     }
 
+    /// Remove the directory `name`, which holds the bundled files or fewer.
     pub fn remove_managed(&self, name: &str) -> Result<()> {
+        let files = super::SKILL_FILES.iter().map(|file| Path::new(file.path));
+        let mut entries = std::collections::BTreeMap::new();
+        for file in files.chain([Path::new(super::MARKER)]) {
+            let parents = file.ancestors().skip(1);
+            entries.extend(parents.map(|dir| (dir.to_owned(), true)));
+            entries.insert(file.to_owned(), false);
+        }
+        entries.remove(Path::new(""));
+        self.remove_listed(name, &entries.into_iter().collect::<Vec<_>>())
+    }
+
+    /// Remove the directory `name`, and in it only `entries`: relative paths,
+    /// each after its parent, and whether it is a directory.
+    pub fn remove_listed(&self, name: &str, entries: &[(PathBuf, bool)]) -> Result<()> {
         use rustix::fs::unlinkat;
         let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let root = openat(&self.file, name, flags, Mode::empty())?;
-        let mut parents = std::collections::BTreeSet::new();
-        for path in super::SKILL_FILES
-            .iter()
-            .map(|file| file.path)
-            .chain([super::MARKER])
-        {
-            let path = Path::new(path);
-            let mut parent = root.try_clone()?;
-            let mut prefix = PathBuf::new();
-            let mut missing = false;
-            for part in path.parent().unwrap().iter() {
-                prefix.push(part);
-                match openat(&parent, part, flags, Mode::empty()) {
-                    Ok(child) => {
-                        parents.insert(prefix.clone());
-                        parent = child;
-                    }
-                    Err(Errno::NOENT) => {
-                        missing = true;
-                        break;
-                    }
-                    Err(e) => return Err(e.into()),
-                }
+        for (path, is_dir) in entries.iter().rev() {
+            let flag = if *is_dir {
+                AtFlags::REMOVEDIR
+            } else {
+                AtFlags::empty()
+            };
+            let removed = path
+                .parent()
+                .unwrap()
+                .iter()
+                .try_fold(root.try_clone()?, |dir, part| {
+                    openat(&dir, part, flags, Mode::empty())
+                })
+                .and_then(|dir| unlinkat(&dir, path.file_name().unwrap(), flag));
+            match removed {
+                Ok(()) | Err(Errno::NOENT) => (),
+                Err(e) => return Err(e.into()),
             }
-            if !missing {
-                match unlinkat(&parent, path.file_name().unwrap(), AtFlags::empty()) {
-                    Ok(()) | Err(Errno::NOENT) => (),
-                    Err(e) => return Err(e.into()),
-                }
-            }
-        }
-        for parent in parents.iter().rev() {
-            unlinkat(&root, parent, AtFlags::REMOVEDIR)?;
         }
         unlinkat(&self.file, name, AtFlags::REMOVEDIR)?;
         Ok(())
