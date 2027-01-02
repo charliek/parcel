@@ -2070,6 +2070,14 @@ fn skill_uninstall_removes_only_what_parcel_wrote() {
     refuses_uninstall(&sandbox, &[], "may have been edited");
     gone(&["--force"], "removed");
 
+    // With --force, a file that can't be read is no reason to keep the copy.
+    skill_json(&sandbox, &[], 0);
+    fs::write(dir.join("locked"), "").unwrap();
+    let nobody = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+    fs::set_permissions(dir.join("locked"), nobody).unwrap();
+    refuses_uninstall(&sandbox, &[], "");
+    gone(&["--force"], "removed");
+
     fs::create_dir_all(&dir).unwrap();
     fs::write(&file, "theirs").unwrap();
     for args in [&[][..], &["--force"]] {

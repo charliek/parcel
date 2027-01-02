@@ -345,6 +345,24 @@ fn last_minute_files_are_never_recursively_removed() {
     fs::write(dir.join("references/notes"), "keep").unwrap();
     assert!(parent.remove_managed("parcel").is_err());
     assert_eq!(fs::read(dir.join("references/notes")).unwrap(), b"keep");
+
+    // A removal: files of another version, and one that came after the check.
+    fs::remove_dir_all(&dir).unwrap();
+    install_at(&root, false, false, false).unwrap();
+    fs::write(dir.join("references/.DS_Store"), "").unwrap();
+    fs::create_dir(dir.join("empty")).unwrap();
+    let check = || status::check_removable(&dir, &metadata(&dir).unwrap().unwrap(), &dir, false);
+    let checked = check().unwrap();
+    fs::write(dir.join("references/notes"), "keep").unwrap();
+    assert!(parent.remove_listed("parcel", &checked).is_err());
+    assert_eq!(fs::read(dir.join("references/notes")).unwrap(), b"keep");
+    assert!(check().is_err());
+    fs::remove_dir_all(&dir).unwrap();
+    install_at(&root, false, false, false).unwrap();
+    fs::write(dir.join("references/.DS_Store"), "").unwrap();
+    fs::create_dir(dir.join("empty")).unwrap();
+    parent.remove_listed("parcel", &checked).unwrap();
+    assert!(dir.symlink_metadata().is_err());
 }
 
 /// The vector in the shared convention, so every CLI computes the same one.
@@ -358,11 +376,11 @@ fn fingerprint_matches_the_shared_vector() {
     fs::write(root.join("references/.DS_Store"), "").unwrap();
     fs::write(root.join(MARKER), "ignored").unwrap();
     assert_eq!(
-        status::tree_fingerprint(root).unwrap().as_deref(),
-        Some("fbd45a481ea0fd73ae4a10f6ad7ecec299c21f96c1cd2a0f27bdb5cf9bfaa297")
+        status::read_tree(root).unwrap().unwrap().fingerprint,
+        "fbd45a481ea0fd73ae4a10f6ad7ecec299c21f96c1cd2a0f27bdb5cf9bfaa297"
     );
     symlink("SKILL.md", root.join("link")).unwrap();
-    assert_eq!(status::tree_fingerprint(root).unwrap(), None);
+    assert!(status::read_tree(root).unwrap().is_none());
 }
 
 #[test]

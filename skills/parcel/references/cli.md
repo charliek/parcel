@@ -140,11 +140,12 @@ Both need a release newer than v0.3.0. They work offline on what
 `skill install` wrote, in the home directory or, with `--project`, in the
 current one. `--json` writes one object to stdout.
 
-`parcel skill status` changes nothing and exits 0 whatever it finds. In JSON,
-`skills` holds one entry with its `state`: `managed`, `missing` or `unmanaged`
-(something Parcel didn't write). A managed copy has `installed_version`,
-`edited` (null when an old marker can't tell) and `outdated` (this CLI ships
-other files). `update` and `remove` are the commands to run, as arrays.
+`parcel skill status` changes nothing and exits 0 whatever it finds, and 1 only
+when it can't look. In JSON, `skills` holds one entry with its `state`:
+`managed`, `missing` or `unmanaged` (something Parcel didn't write). A managed
+copy has `installed_version`, `edited` (null when an old marker can't tell) and
+`outdated` (this CLI ships other files). `update` and `remove` are the commands
+to run, as arrays.
 
 `parcel skill uninstall` removes the copy and the Claude link to it. An edited
 copy needs `--force`. It never removes an unmanaged one. Nothing to remove is
